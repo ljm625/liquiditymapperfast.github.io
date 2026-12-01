@@ -41,8 +41,6 @@ import { SizeHistoryPane } from './panes/size-history-pane.ts';
 import { LiqPane } from './panes/liq-pane.ts';
 import { setTourDemo } from './tour/demo.ts';
 import { liqLevelsUrl } from './liq-url.ts';
-import { CohortReader } from './cohorts/source.ts';
-import { toggleCohorts } from './cohorts/panel.ts';
 import { DeltaPane, deltaHeldKey } from './panes/delta-pane.ts';
 import { NlnsSource } from './delta/nlns-source.ts';
 import { LsPane, lsIds } from './panes/ls-pane.ts';
@@ -198,14 +196,6 @@ async function main(): Promise<void> {
   // The Scripts lamp and key in the top bar: the key opens the panel (from the pane's own button too), the lamp says what the scripts do.
   toolbar.onOpenScripts = anchor => script.openPanel(anchor); script.onStatus = (note, name) => toolbar.setScriptsStatus(note, name);
   toolbar.onPriceSimulation = anchor => { if (isPhone()) dock.show('map'); heat.openPriceSimulation(anchor); };
-  const cohorts = new CohortReader(source.kind === 'server', import.meta.env.VITE_HLM_COHORTS_URL, location.href);
-  toolbar.onCohorts = anchor => {
-    if (isPhone()) dock.show('map');
-    toggleCohorts(anchor, async signal => {
-      if (hub.mapFirst()) await hub.afterMap();
-      return cohorts.read(signal);
-    });
-  };
   script.panelAnchor = () => toolbar.scriptsAnchor;
   // Tools an agent in the browser may call (agent/): read the chart and the scripts, try one, show one as a draft. Only a browser with page
   // tools loads them; nothing they do saves a script.
