@@ -7,6 +7,7 @@ import { AVAILABLE_LAYERS, autoTheme, flippedTheme, prefersDark, themeChange, ty
 import { VPN_HINT, VenueNotice, blockedVenues, idleText, idleVenues } from './venue-notice.ts';
 import type { VenueEntry } from './source.ts';
 import { clock, usd, zoneName } from './format.ts';
+import { coinText } from './units.ts';
 import { venueLabel } from './panes/ladder-pane.ts';
 import { el } from './dom.ts';
 import { BAR_ZOOM_FLOOR, arrangeBar, type BarFit } from './bar-fit.ts';
@@ -71,6 +72,9 @@ import { buildTradedPanel } from './traded/panel.ts';
 import type { ProfileRoom } from './traded/arrange.ts';
 import { venueMark } from './venue-marks.ts';
 import { readWaveStrength } from './glass/waves.ts';
+import type { Notify } from './notify/notify.ts';
+import { buildNotifyPanel } from './notify/panel.ts';
+import type { DrawController } from './draw/controller.ts';
 import { gridStepFor } from '../shared/grid.ts';
 
 /** How a timeframe is said in a tooltip. */
@@ -155,7 +159,7 @@ const EDIT_THEMES = 'edit-themes';
 export class Toolbar {
   readonly root = el('header', { class: 'toolbar' });
   /** The coin every view shows; choosing another loads the page again for it (app/coin.ts). */
-  #coin = el('button', { type: 'button', class: 'coin-btn', textContent: currentCoin().coin, ariaLabel: t('Coin'), tip: t('Coin: which coin every view shows. Choosing another loads the page again for it.'), onclick: () => { void lazy(() => import('./coin-dialog.ts')).then(m => m?.openCoinDialog()); } });
+  #coin = el('button', { type: 'button', class: 'coin-btn', textContent: currentCoin().coin, ariaLabel: t('Coin'), tip: t('Coin: which coin every view shows. Choosing another loads the page again for it.'), onclick: () => { const liq = this.store.state.liqLevels.on && !!liqLevelsUrl(); void lazy(() => import('./coin-dialog.ts')).then(m => m?.openCoinDialog({ liq })); } });
   /** Says once why the page is on BTC when another coin was asked for. */
   #coinNotice = el('div', { class: 'notice info', role: 'status', hidden: true });
   #market = el('select', { class: 'market', ariaLabel: t('Market'), tip: t("Market: whose candles, footprint and open interest the chart shows. The heatmap always combines every enabled venue's book, whatever is chosen here.") });
@@ -193,6 +197,18 @@ export class Toolbar {
   #venueMenu: Panel | null = null;
   #alerts: Alerts | null = null;
   /**
+   * Notify (notify/): the alerts as a pop-up here and messages to a phone. In the top bar it is one bell beside Highlights, a glyph the size of
+   * a settings key: a labelled split button there pushed the bar onto two rows at common widths in most languages (measured 2026-11-26 over 12
+   * languages, 4 frames and 7 widths: 11 more two-row cases; the bell, none). It opens the panel, where the switch is, and is lit while this tab
+   * sends, amber while Notify is on with nowhere to send or another tab of the coin sends. A phone's or tablet's Settings, which has room for
+   * words, keeps the labelled split button (lamp and key).
+   */
+  #notifyBell = el('button', { type: 'button', class: 'notify-key', ariaLabel: t('Notify'), tip: t('Alerts as a pop-up on this computer and as messages to your phone (Telegram, ntfy or Discord), sent by this tab') });
+  #notifyButton = el('button', { class: 'led-btn notify-btn', textContent: t('Notify'), tip: t('Alerts as a pop-up on this computer and as messages to your phone (Telegram, ntfy or Discord), sent by this tab') });
+  #notifyPanel: Panel | null = null;
+  #notify: Notify | null = null;
+  #draw: DrawController | null = null;
+  /**
    * The features that are switched on and set in a panel: one button each, whose lamp (`.led-btn`) is lit while the feature is on. The Chart
    * and Alerts decks' are split buttons (`splitButton`: the button switches, its key opens the panel). Trades
    * and Absorption mark market orders on the map, Highlights and Sound point out what is unusual, so they stand in those pairs.
@@ -204,9 +220,9 @@ export class Toolbar {
     liquidations: settingsKey(t('Liquidations')), liqLevels: settingsKey(t('Liquidation levels')), traded: settingsKey(t('Volume profile')), absorption: settingsKey(t('Absorption')),
     tpo: settingsKey(t('TPO')), exhaustion: settingsKey(exhaustionTitle()),
   };
-  /** The Alerts deck's settings keys: Highlights, Sound and Waves are switched and set the same way. */
-  #alertKeys = { highlights: settingsKey(t('Highlights')), sound: settingsKey(t('Sounds')), waves: settingsKey(t('Waves')) };
-  #alertSplits: { highlights: HTMLElement; sound: HTMLElement; waves: HTMLElement } | null = null;
+  /** The Alerts deck's settings keys: Highlights, Notify, Sound and Waves are switched and set the same way. */
+  #alertKeys = { highlights: settingsKey(t('Highlights')), notify: settingsKey(t('Notify')), sound: settingsKey(t('Sounds')), waves: settingsKey(t('Waves')) };
+  #alertSplits: { highlights: HTMLElement; notify: HTMLElement; sound: HTMLElement; waves: HTMLElement } | null = null;
   /** The split buttons themselves (the button and its key), built once the buttons and keys exist. */
   #splits: Record<Exclude<Feature, 'highlights'> | 'exhaustion', HTMLElement> | null = null;
   #absorption = el('button', { class: 'led-btn', textContent: t('Absorption'), tip: HELP.absorption.tip });
@@ -325,6 +341,11 @@ export class Toolbar {
   #zoneLocal = el('button', { type: 'button', textContent: t('Local') });
   #zoneUtc = el('button', { type: 'button', textContent: 'UTC' });
   #zoneSeg = el('div', { class: 'seg zone-seg', role: 'group', ariaLabel: t('Time zone') }, this.#zoneLocal, this.#zoneUtc);
+  /** What sizes are written in, dollars or the coin (units.ts): beside the clock, one button naming the units in use; both side by side in a phone's Settings. */
+  #units = el('button', { type: 'button', class: 'units-btn', ariaLabel: t('Units') });
+  #unitsUsd = el('button', { type: 'button', textContent: 'USD' });
+  #unitsCoin = el('button', { type: 'button', textContent: currentCoin().coin });
+  #unitsSeg = el('div', { class: 'seg zone-seg', role: 'group', ariaLabel: t('Units') }, this.#unitsUsd, this.#unitsCoin);
   /** A phone's Settings: how much recorded history it reads when the page opens (app/history-window.ts). */
   #historyChoices = new Map<Exclude<PhoneHistory, 'auto'>, HTMLButtonElement>([['recent', el('button', { type: 'button', textContent: t('3 h') })], ['day', el('button', { type: 'button', textContent: t('Day') })], ['off', el('button', { type: 'button', textContent: t('Off') })]]);
   #historySeg = el('div', { class: 'seg zone-seg', role: 'group', ariaLabel: t('History'), tip: t('How much recorded history this device downloads when the page opens: the last 3 hours (a few MB), the whole day (tens of MB) or none. It applies the next time the page opens.') }, ...this.#historyChoices.values());
@@ -483,7 +504,9 @@ export class Toolbar {
     for (const [key, label] of PANE_TOGGLES) {
       const button = el('button', { textContent: label, tip: HELP[key as HelpId].tip, onclick: () => {
         const on = !this.store.state.show[key];
-        this.store.set({ show: { ...this.store.state.show, [key]: on } });
+        // Depth switched on brings every Depth pane back, the first too where it was closed beside a copy (depth-copies.ts): the switch is
+        // the way back to it, as it is to a pane closed alone.
+        this.store.set({ show: { ...this.store.state.show, [key]: on }, ...(key === 'depth' && on ? { depthFirst: true } : {}) });
         // Flow history sits under the map on a phone's Map tab, which the page opens as it is switched on (main.ts): Settings closes so that
         // it is seen at once.
         if (key === 'sizes' && on && isPhone()) this.#sheet?.close();
@@ -537,7 +560,15 @@ export class Toolbar {
       this.#liqLevelPanel = this.#track(togglePanel(this.#settingsKeys.liqLevels, { title: t('Liquidation levels'), width: 400, align: 'left', onClose: () => { this.#liqLevelPanel = null; releaseLiqLevelPanel(); } }, build), build);
     };
     this.#liqLevels.onclick = () => this.store.set(togglePatch(this.store.state, 'liqLevels'));
-    this.#alertSplits = { highlights: splitButton(this.#highlights, this.#alertKeys.highlights), sound: splitButton(this.#soundButton, this.#alertKeys.sound), waves: splitButton(this.#glass, this.#alertKeys.waves) };
+    this.#alertSplits = { highlights: splitButton(this.#highlights, this.#alertKeys.highlights), notify: splitButton(this.#notifyButton, this.#alertKeys.notify), sound: splitButton(this.#soundButton, this.#alertKeys.sound), waves: splitButton(this.#glass, this.#alertKeys.waves) };
+    this.#alertKeys.notify.onclick = () => this.#openNotify(this.#alertKeys.notify);
+    this.#notifyBell.onclick = () => this.#openNotify(this.#notifyBell);
+    // The lamp switches Notify; with nowhere to send yet it opens the panel instead, where a pop-up or a phone channel is set up.
+    this.#notifyButton.onclick = () => {
+      const notify = this.#notify; if (!notify) return;
+      if (!notify.settings.on && !notify.channels().length) { notify.set({ on: true }); this.#openNotify(this.#alertKeys.notify); return; }
+      notify.set({ on: !notify.settings.on });
+    };
     const k = this.#settingsKeys;
     this.#splits = {
       exhaustion: splitButton(this.#exhaustion, k.exhaustion),
@@ -597,6 +628,9 @@ export class Toolbar {
     this.#zone.onclick = () => this.store.set({ timeZone: this.store.state.timeZone === 'utc' ? 'local' : 'utc' });
     this.#zoneLocal.onclick = () => this.store.set({ timeZone: 'local' });
     this.#zoneUtc.onclick = () => this.store.set({ timeZone: 'utc' });
+    this.#units.onclick = () => this.store.set({ units: this.store.state.units === 'coin' ? 'usd' : 'coin' });
+    this.#unitsUsd.onclick = () => this.store.set({ units: 'usd' });
+    this.#unitsCoin.onclick = () => this.store.set({ units: 'coin' });
     for (const [choice, b] of this.#historyChoices) b.onclick = () => this.store.set({ phoneHistory: choice });
     this.#flip.onclick = () => { const s = this.store.state; this.store.set(themeChange(s, flippedTheme(s), true)); };
     this.#recenter.onclick = () => this.onRecenter();
@@ -816,8 +850,9 @@ export class Toolbar {
   #stackNotices(): void {
     let top = 4;
     for (const notice of this.#notices()) {
-      // One that lies elsewhere (the update notice in the status bar) is not stacked.
-      if (notice.hidden || notice.parentElement !== this.root) { notice.style.top = ''; continue; }
+      // One that lies elsewhere (the update notice in the status bar) is not stacked; nor is the tour's invitation on a phone, which waits above
+      // the tab bar (mobile.css): a phone opens on Liq, whose buttons are right under the bar (2026-11-29).
+      if (notice.hidden || notice.parentElement !== this.root || (notice === this.#invite.root && isPhone())) { notice.style.top = ''; continue; }
       notice.style.top = `calc(100% + ${top}px)`;
       top += notice.offsetHeight + 4;
     }
@@ -873,7 +908,7 @@ export class Toolbar {
         ...(currentCoin().coin === 'BTC' && liqLevelsUrl() ? [this.#mapSimulation] : []), this.#recenter, this.#mapMax); this.#mapHost!.prepend(this.#mapTools); }
       const host = this.#statusHost;
       // With a status bar the connection state and the language and theme buttons live there.
-      host?.replaceChildren(this.#keys, this.#tab, this.#zone, this.#language, this.#theme);
+      host?.replaceChildren(this.#keys, this.#tab, this.#zone, this.#units, this.#language, this.#theme);
       // A console of decks, each a framed group of what belongs together, at most two rows tall, wrapping as whole decks (Karl,
       // 2026-10-16: one wrapping row read as a jumble). The venues are switched from the Venues button, not listed as chips.
       setTip(this.#venuesButton!, t('Venues: switch each exchange on or off for the map, the book and the flow column, or choose which ones feed the page'));
@@ -882,8 +917,14 @@ export class Toolbar {
       // The name of the page is the last deck's title: what it holds is about the page itself (the guide, the author, installing it). The
       // arrow that folds the bar away sits on that deck's bottom edge, taking no width: room kept for it at the bar's end wrapped this deck
       // onto a second row at 1,600 px, doubling the bar, and the top edge holds the title.
-      // Install stands before the screenshot mark, so that the mark keeps its place whether the browser offers installing or not (Install comes in beside Author).
-      const tools = deck('tools', 'LiquidityMapperFast', [...(PLUS_FREE ? [] : [this.#plus]), this.#guide], [this.#author, this.#install.root, this.#shot, ...(host ? [] : [this.#tab, this.#zone, this.#language, this.#theme, this.#status])]);
+      // The Guide and the Author share its first row and the marks its second, Install before the screenshot: offered, the two marks halve the
+      // row, otherwise the screenshot takes it whole (Karl, 2026-11-30: with the Plus button hidden the Guide stood alone, a gap beside it). While
+      // Plus is sold its button stands beside the Guide and Author leads the marks, as before (`.deck-tools-plus`, styles.css).
+      const unhosted = host ? [] : [this.#tab, this.#zone, this.#units, this.#language, this.#theme, this.#status];
+      const tools = PLUS_FREE
+        ? deck('tools', 'LiquidityMapperFast', [this.#guide, this.#author], [this.#install.root, this.#shot, ...unhosted])
+        : deck('tools', 'LiquidityMapperFast', [this.#plus, this.#guide], [this.#author, this.#install.root, this.#shot, ...unhosted]);
+      tools.classList.toggle('deck-tools-plus', !PLUS_FREE);
       tools.append(this.#collapse);
       this.#deckBreaks = []; this.#fitted = null; this.#fittedOrder = '';
       this.#decks = [
@@ -895,7 +936,7 @@ export class Toolbar {
         deck('chart', t('Chart'), [sp.footprint, sp.trades, sp.liquidations, ...(liqLevelsUrl() ? [sp.liqLevels] : []), sp.absorption], [sp.traded, sp.tpo, sp.keyLevels, sp.vwap, sp.exhaustion, this.#scriptsSplit, ...(inCorner ? [] : [this.#range])]),
         // Waves beside Sounds (Karl, 2026-10-30, from the status bar's corner): with Highlights, the three ways the page says that something large
         // happened, marked, heard and seen across the screen.
-        deck('alerts', t('Alerts'), [this.#alertSplits!.highlights], [this.#alertSplits!.sound, this.#alertSplits!.waves]),
+        deck('alerts', t('Alerts'), [this.#alertSplits!.highlights, this.#notifyBell], [this.#alertSplits!.sound, this.#alertSplits!.waves]),
         tools];
       // The update notice is a line of the status bar, where it covers nothing (under the bar it would lie over the map's own buttons);
       // without a status bar it waits under the bar with the others.
@@ -1046,10 +1087,10 @@ export class Toolbar {
           ...(LAYER_CHOICE ? [field(t('Layer'), this.#layer)] : []), field(t('Source'), this.#source), field(t('Colours'), this.#heat.style),
           field(t('Contrast'), this.#heatScale, true), field(t('Colour range'), this.#heat.auto), field(t('Smoothing'), this.#heat.smooth)], helpButton('heatmap')),
         section(t('Venues'), [field(t('Market'), this.#market, true), field(t('Markets'), this.#scope, true), el('div', { class: 'sheet-chips' }, this.#chips, this.#blocked)], this.#venuesButton!),
-        section(t('Alerts'), [el('div', { class: 'sheet-tiles' }, this.#alertSplits!.highlights, this.#alertSplits!.sound),
+        section(t('Alerts'), [el('div', { class: 'sheet-tiles' }, this.#alertSplits!.highlights, this.#alertSplits!.sound, this.#alertSplits!.notify),
           field(t('Waves'), el('label', { class: 'switch', tip: t('Waves: the bars and panels around the chart turn to glass; large orders and large flow changes light it and send waves across the screen') }, this.#glassSwitch, el('i'))),
           field(t('Wave strength'), el('span', { class: 'wave-strength', tip: WAVE_STRENGTH_TIP }, this.#waveStrength, this.#waveStrengthOut))]),
-        section(t('Appearance'), [field(t('Language'), this.#language), field(t('Theme'), this.#theme), field(t('Time zone'), this.#zoneSeg),
+        section(t('Appearance'), [field(t('Language'), this.#language), field(t('Theme'), this.#theme), field(t('Time zone'), this.#zoneSeg), field(t('Units'), this.#unitsSeg),
           ...(wakeLockSupported() ? [field(t('Keep screen on'), el('label', { class: 'switch', tip: t('Stops the screen turning off while this page is open. A screen that sleeps stops the recording, and the map then has a gap where it was.') }, this.#awake, el('i')))] : []),
           field(t('Price in the title'), el('label', { class: 'switch', tip: t('The tab\'s title starts with the price and which way the candle under way is going.') }, this.#tabPrice, el('i'))),
           field(t('Candle as the icon'), el('label', { class: 'switch', tip: t('The tab\'s icon is the candle under way, so a pinned tab, which shows no title, still shows where the price is going. Safari keeps the page\'s own icon.') }, this.#tabIcon, el('i'))),
@@ -1061,7 +1102,8 @@ export class Toolbar {
   }
 
   /** Update controls from state; `window` is the USD range currently mapped onto the colour ramp. Only touches DOM that changed, so open dropdowns and clicks survive 4 Hz data frames. */
-  sync(state: AppState, window: { lo: number; hi: number }): void {
+  /** `window`: the heatmap's colour window, in coins when `coins` says so (the raster it was taken from was; units.ts). */
+  sync(state: AppState, window: { lo: number; hi: number; coins?: boolean }): void {
     const instruments = state.markets.filter(m => m.instrumentId);
     const marketKey = instruments.map(m => m.instrumentId).join(',');
     if (this.#market.dataset.key !== marketKey) {
@@ -1107,11 +1149,12 @@ export class Toolbar {
     setValue(this.#heat.style, state.heat.style); setValue(this.#heat.contrast, String(state.heat.contrast));
     const legendKey = `${state.heat.style}|${themeKey(state.theme)}`;
     if (this.#heat.legend.dataset.key !== legendKey) { this.#heat.legend.dataset.key = legendKey; this.#heat.legend.style.background = legendBackground(state.heat.style, paletteOf(state.theme)); }
-    const lo = usd(window.lo), hi = usd(window.hi);
+    const lo = window.coins ? coinText(window.lo) : usd(window.lo), hi = window.coins ? coinText(window.hi) : usd(window.hi);
     if (this.#heat.lo.textContent !== lo) this.#heat.lo.textContent = lo;
     if (this.#heat.hi.textContent !== hi) this.#heat.hi.textContent = hi;
     this.#showTheme(state.theme);
     this.#showZone(state.timeZone);
+    this.#showUnits(state.units);
     this.#showFlip(state.theme);
     const soundState = !state.sounds.on ? 'off' : state.soundState !== 'running' ? 'locked' : 'on';
     if (this.#soundButton.dataset.state !== soundState) {
@@ -1205,6 +1248,35 @@ export class Toolbar {
   /** The sound engine the Sounds panel controls. */
   attachSounds(sounds: Sounds): void { this.#sounds = sounds; }
   attachAlerts(alerts: Alerts): void { this.#alerts = alerts; }
+  /** Notify and the drawings whose bells its panel lists: its lamp follows it, and its open panel is redrawn when it changes. */
+  attachNotify(notify: Notify, draw: DrawController): void {
+    this.#notify = notify; this.#draw = draw;
+    const refresh = (): void => { if (this.#notifyPanel && openedPanel() === this.#notifyPanel) this.refreshOpenPanel(); };
+    notify.subscribe(() => { this.#syncNotify(); refresh(); });
+    // The panel lists the bells: one put on, switched off or gone off redraws it while it is open.
+    draw.onDrawings = refresh;
+    this.#syncNotify();
+  }
+
+  /** The Notify panel, placed by what opened it (the top bar's bell, or the Settings tile's key). */
+  #openNotify(anchor: HTMLElement): void {
+    const notify = this.#notify, draw = this.#draw; if (!notify || !draw) return;
+    const build = (tools: HTMLElement, body: HTMLElement): void => { tools.append(helpButton('notify')); buildNotifyPanel(notify, draw, this.store, () => this.#notifyPanel?.render(build), tools, body); };
+    this.#notifyPanel = this.#track(togglePanel(anchor, { title: t('Notify'), width: 430, align: 'left', onClose: () => { this.#notifyPanel = null; } }, build), build);
+  }
+
+  /** The Notify lamp: off, lit while this tab sends, amber while it is on with nowhere to send or another tab of the coin sends. */
+  #syncNotify(): void {
+    const notify = this.#notify; if (!notify) return;
+    const s = notify.settings, where = notify.channels().length;
+    const state = !s.on ? 'off' : where && notify.sender.holder ? 'on' : 'locked';
+    const tip = state === 'off' ? t('Notify: off. Alerts as a pop-up on this computer and as messages to your phone, sent by this tab') : state === 'on' ? t('Notify: on, sending from this tab') : !where ? t('Notify is on with nowhere to send: set up a pop-up or a phone channel in its panel') : t('Notify is on; another tab of this coin sends, and this one takes over when it closes');
+    // Said again whenever the words change, not only the state: amber is two cases (nowhere to send, another tab sends).
+    if (this.#notifyBell.dataset.tip === tip) return;
+    this.#notifyBell.dataset.tip = tip;
+    for (const b of [this.#notifyBell, this.#notifyButton]) { b.dataset.state = state; setTip(b, tip); }
+    this.#notifyPanel?.reposition();
+  }
 
   /** Redraw the parts of the toolbar that depend on the palette (the legend ramp) for a previewed theme. */
   previewTheme(id: string): void {
@@ -1235,6 +1307,17 @@ export class Toolbar {
     setTip(this.#zone, zone === 'utc'
       ? t('Times are shown in UTC. Click to show them in your computer\'s time ({zone}).', { zone: zoneName('local') })
       : t('Times are shown in your computer\'s time ({zone}). Click to show them in UTC.', { zone: zoneName('local') }));
+  }
+  /** The units button names what sizes are written in, and says what a click does. */
+  #showUnits(units: AppState['units']): void {
+    this.#unitsUsd.classList.toggle('on', units !== 'coin'); this.#unitsCoin.classList.toggle('on', units === 'coin');
+    if (this.#units.dataset.units === units) return;
+    const coin = currentCoin().coin;
+    this.#units.dataset.units = units;
+    this.#units.textContent = units === 'coin' ? coin : 'USD';
+    setTip(this.#units, units === 'coin'
+      ? t('Sizes are shown in {coin}: each amount over the price it was valued at. Click to show them in dollars.', { coin })
+      : t('Sizes are shown in dollars. Click to show them in {coin}: each amount over the price it was valued at.', { coin }));
   }
   /** Choose the page's language, or let the browser's preference decide. The page is then built again in it. */
   #openLanguages(): void {

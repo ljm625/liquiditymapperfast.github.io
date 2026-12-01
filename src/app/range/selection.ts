@@ -19,8 +19,8 @@ export interface RangeSelection {
   step?: number;
 }
 
-/** The panes under the map, by the name each `TimePane` is made with. */
-export type RangePane = 'depth' | 'oi' | 'lt' | 'bars' | 'delta' | 'ls' | 'funding' | 'script' | 'sizes';
+/** The panes under the map, by the name each `TimePane` is made with (a second Depth pane's is its own, `depth:2`: depth-copies.ts). */
+export type RangePane = 'depth' | `depth:${number}` | 'oi' | 'lt' | 'bars' | 'delta' | 'ls' | 'funding' | 'script' | 'sizes';
 
 export const MINUTE = 60_000;
 

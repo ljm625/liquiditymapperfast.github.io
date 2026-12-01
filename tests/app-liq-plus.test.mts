@@ -377,9 +377,9 @@ test('the levels control: three switches with one always on, Traders only with l
   assert.deepEqual(pressGroup(both, 'profitable', true), { change: { group: 'profitable' } });
   assert.ok(paidPart('stops') && paidPart('takes') && !paidPart('liq'));
   // The live line and the full description say what the curve sums, the take-profit bars beside it, whose.
-  assert.equal(levelsSummary({ liq: true, stops: true, takes: true, group: 'profitable' }), 'Curve: Liq + stops · TP bars · +PnL');
+  assert.equal(levelsSummary({ liq: true, stops: true, takes: true, group: 'profitable' }), 'Curve: Liq + stops · TP curve · +PnL');
   assert.equal(levelsSummary({ liq: false, stops: false, takes: true, group: 'all' }), 'Curve: Take profits');
-  assert.equal(levelsSummary({ liq: false, stops: true, takes: true, group: 'all' }), 'Curve: Stops · TP bars');
+  assert.equal(levelsSummary({ liq: false, stops: true, takes: true, group: 'all' }), 'Curve: Stops · TP curve');
   assert.equal(levelsSummary(FREE_VIEW), 'Curve: Liquidations');
   assert.equal(levelsDescription({ liq: true, stops: true, takes: true, group: 'profitable' }), 'Curve: Liquidation and stop levels. Take-profit bars shown. Traders: +PnL.');
   assert.equal(levelsDescription({ liq: false, stops: false, takes: true, group: 'all' }), 'Curve: Take-profit levels. Traders: Everyone.');
@@ -462,15 +462,15 @@ test('where the server has no profitable orders (404 or 503) they are not availa
     s.src.ensure(BTC, () => {}, stopsOnly); await tick(); s.src.ensure(BTC, () => {}, stopsOnly); await tick();
     assert.equal(s.src.state, 'missing', String(answer.status)); assert.equal(s.src.missing(), 'profitable-orders');
     assert.equal(s.src.levels, null, 'nothing drawn for them');
-    assert.equal(liqWhy(s.src, null), ordersAbsent());
+    assert.equal(liqWhy(s.src, null), ordersAbsent('profitable'));
     assert.ok(!s.asked.some(a => a.url === U.triggers), 'and never everyone\'s in their place');
     // Liq + stops + take profits: their liquidations alone are drawn, the rest is said, nothing borrowed.
     const all = view({ liq: true, stops: true, takes: true, group: 'profitable' });
     s.src.ensure(BTC, () => {}, all); await tick();
     assert.equal(s.src.state, 'ready'); assert.equal(s.src.levels!.kind, 'liq'); assert.deepEqual([...s.src.levels!.k], [7]);
     assert.ok(s.src.ordersAbsent()); assert.equal(s.src.takes, null); assert.equal(s.src.takesState, 'missing');
-    assert.ok(liqNote(s.src, all, AS_OF).includes(ordersAbsent()), 'the note under the legend says it');
-    assert.deepEqual(columnNotes(all, true, false, s.src.ordersAbsent()), [{ text: ordersAbsent(), role: 'warn' }], 'and the column\'s heading, as a warning');
+    assert.ok(liqNote(s.src, all, AS_OF).includes(ordersAbsent('profitable')), 'the note under the legend says it');
+    assert.deepEqual(columnNotes(all, true, false, s.src.ordersAbsent()), [{ text: ordersAbsent('profitable'), role: 'warn' }], 'and the column\'s heading, as a warning');
     // Everyone's view is untouched by it.
     s.src.ensure(BTC, () => {}, view({ liq: true, stops: true })); await tick();
     assert.equal(s.src.levels!.kind, 'both'); assert.ok(!s.src.ordersAbsent());
@@ -643,20 +643,20 @@ test('Liq + stops apart: each part what still stands of it, the two always addin
 });
 
 test('the column\'s heading after its figures: the group where the button had no room for it, first, then that the take profits are not in the curve, each in its role', () => {
-  assert.equal(takesLeftOut(), 'Take profits not included');
+  assert.equal(takesLeftOut(), 'Take profits are dashed, on a scale of their own.');
   const texts = (lines: readonly { text: string }[]): string[] => lines.map(line => line.text);
   const profitable = { liq: true, stops: false, takes: true, group: 'profitable' } as const;
-  assert.deepEqual(columnNotes(profitable, false, true), [{ text: '+PnL traders', role: 'name' }, { text: 'Take profits not included', role: 'note' }], 'both: the group line first, a name, then a note');
-  assert.deepEqual(texts(columnNotes(profitable, true, true)), ['Take profits not included'], 'the group already on the button: not said twice');
+  assert.deepEqual(columnNotes(profitable, false, true), [{ text: '+PnL traders', role: 'name' }, { text: 'Take profits are dashed, on a scale of their own.', role: 'note' }], 'both: the group line first, a name, then a note');
+  assert.deepEqual(texts(columnNotes(profitable, true, true)), ['Take profits are dashed, on a scale of their own.'], 'the group already on the button: not said twice');
   assert.deepEqual(texts(columnNotes({ liq: true, stops: true, takes: false, group: 'profitable' }, false, false)), ['+PnL traders']);
   assert.deepEqual(columnNotes({ liq: true, stops: false, takes: false, group: 'all' }, false, false), [], 'everyone: nothing to add');
-  assert.deepEqual(texts(columnNotes({ liq: false, stops: true, takes: false, group: 'profitable' }, false, true)), ['+PnL traders', 'Take profits not included'], "the profitable traders' stops are theirs too");
+  assert.deepEqual(texts(columnNotes({ liq: false, stops: true, takes: false, group: 'profitable' }, false, true)), ['+PnL traders', 'Take profits are dashed, on a scale of their own.'], "the profitable traders' stops are theirs too");
   // A split chosen with no room for it says so first, a note; a group's orders missing is a warning, last.
   assert.deepEqual(columnNotes(profitable, false, true, true, 'Too narrow to split: Liq + stops'), [{ text: 'Too narrow to split: Liq + stops', role: 'note' }, { text: '+PnL traders', role: 'name' },
-    { text: 'Take profits not included', role: 'note' }, { text: ordersAbsent(), role: 'warn' }]);
+    { text: 'Take profits are dashed, on a scale of their own.', role: 'note' }, { text: ordersAbsent('profitable'), role: 'warn' }]);
   // A drawn split: whose both columns are (a name), what both add up under Everyone | +PnL (a name), then the notes.
   const kinds = splitPair({ liq: true, stops: true, takes: true, group: 'profitable', split: 'kinds' }, true)!, groups = splitPair({ liq: true, stops: true, takes: false, group: 'all', split: 'groups' }, true)!;
-  assert.deepEqual(splitNotes(kinds, true, true), [{ text: '+PnL traders', role: 'name' }, { text: 'Take profits not included', role: 'note' }, { text: ordersAbsent(), role: 'warn' }]);
+  assert.deepEqual(splitNotes(kinds, true, true), [{ text: '+PnL traders', role: 'name' }, { text: 'Take profits are dashed, on a scale of their own.', role: 'note' }, { text: ordersAbsent('profitable'), role: 'warn' }]);
   assert.deepEqual(splitNotes(groups, false, false), [{ text: 'Liquidation and stop levels', role: 'name' }], 'Everyone | +PnL: what both curves add up');
 });
 
@@ -880,7 +880,7 @@ test('the liquidation column follows the order family both ways: its curve, its 
     assert.equal(prof.long[4], amount, `${group}: the liquidations' bar`); assert.equal(liqCurves(prof, 100).long.at(-1)!.usd, amount, `${group}: the curve`);
     assert.equal(tprof.short[9], amount, `${group}: take profits of longs`); assert.equal(tprof.long[1], amount, `${group}: take profits of shorts`);
     assert.equal(readingTexts(onTheWay(s.src.standing()!, 100, 85)!, 100, 85, null).short, `▼ ${dollars(amount)}`, `${group}: the reading`);
-    assert.deepEqual(columnNotes(view({ liq: true, takes: true, group }), true, true, s.src.ordersAbsent()), [{ text: 'Take profits not included', role: 'note' }]);
+    assert.deepEqual(columnNotes(view({ liq: true, takes: true, group }), true, true, s.src.ordersAbsent()), [{ text: 'Take profits are dashed, on a scale of their own.', role: 'note' }]);
   }
 });
 
@@ -977,7 +977,7 @@ test('a 404 or 503 for the profitable traders\' orders after a good answer drops
     lane = laneRows(s.src, 'levels', s.src.levels!, SCREEN, PH, lane);
     assert.equal(lane.rows.find(r => r.p0 === 80), undefined, `${status}: their stops gone from the levels' lane`);
     s.src.ensure(BTC, () => {}, view({ liq: false, stops: true, group: 'profitable' }));
-    assert.equal(s.src.state, 'missing'); assert.equal(liqWhy(s.src, null), ordersAbsent(), `${status}: stops alone say why`);
+    assert.equal(s.src.state, 'missing'); assert.equal(liqWhy(s.src, null), ordersAbsent('profitable'), `${status}: stops alone say why`);
     // Asked again after the wait: still not available while the answer is out, and after a failed read.
     mine = null; s.at(s.now() + 6 * MIN); s.src.ensure(BTC, () => {}, all);
     assert.ok(s.src.ordersAbsent(), `${status}: while asked again`);
@@ -1063,7 +1063,7 @@ test('the Depth pane\'s Range summary says the profitable traders\' orders are m
   const both = view({ liq: true, stops: true, group: 'profitable' });
   await r.ask(both, r.now);
   const s = r.h.series(r.day, r.now, both), mine = held(both, s.rows, s.ordersAbsent), lines = summary.lines(sel, mine, true, mine.key, r.now);
-  assert.ok(lines.some(l => l.key === 'dp-absent' && l.cells[0] === ordersAbsent()), 'said beside what is summed');
+  assert.ok(lines.some(l => l.key === 'dp-absent' && l.cells[0] === ordersAbsent('profitable')), 'said beside what is summed');
   assert.ok(lines.some(l => l.key === 'dp-grid'), 'their liquidations summed');
   const alone = held(MINE_STOPS, [], true), none = summary.lines(sel, alone, true, alone.key, r.now);
   assert.ok(none.some(l => l.key === 'dp-absent'), 'stops alone: said');
@@ -1416,7 +1416,7 @@ test('a split asks for both columns\' files together, each once, and the right c
   absent.src.ensure(BTC, () => {}, kinds.left, kinds.right); await tick(); absent.src.ensure(BTC, () => {}, kinds.left, kinds.right); await tick();
   assert.equal(absent.src.state, 'ready'); assert.deepEqual([...absent.src.levels!.k], [7], 'left: their liquidations');
   assert.equal(absent.src.right!.state, 'missing'); assert.equal(absent.src.right!.missing(), 'profitable-orders'); assert.equal(absent.src.right!.levels, null);
-  assert.equal(liqWhy(absent.src.right!, null), ordersAbsent(), 'right: not available yet');
+  assert.equal(liqWhy(absent.src.right!, null), ordersAbsent('profitable'), 'right: not available yet');
   assert.ok(!absent.asked.some(a => a.url === U.triggers), 'everyone\'s orders never asked for in their place');
   // No split again: no right column, nothing more asked.
   const before = absent.asked.length;
@@ -1441,10 +1441,11 @@ test('every pane asks for a split the same way: the map and the Liq tab asking i
   for (const f of ['src/app/panes/heat-pane.ts', 'src/app/panes/liq-pane.ts']) {
     const src = read(f);
     assert.match(src, /liveAsk\((?:state|this\.store\.state)\.liqLevels\)/, f);
-    // Every ask passes the one series and the right column of the same ask, never a view of its own.
+    // Every ask passes the one series, the right column and the columns drawn from sets of their own of the same ask, never a view of its own,
+    // and the same list kept loaded (`warm`: a phone's Liq tab keeps every group's, so the map beside it asks for the same).
     const asks = src.match(/\.ensure\(currentCoin\(\)[^;]*;/g) ?? [];
     assert.equal(asks.length, 1, `${f}: one place that asks`);
-    assert.match(asks[0]!, /, (?:ask|a)\.view, (?:ask|a)\.right\)/, f);
+    assert.match(asks[0]!, /, (?:ask|a)\.view, (?:ask|a)\.right, (?:ask|a)\.also, (?:ask|a)\.warm\)/, f);
   }
 });
 
@@ -1512,11 +1513,11 @@ test('an RFC 850 date, whose two-digit year names no century, is no Retry-After:
   } finally { stub.restore(); }
 });
 
-test('the phone\'s Liq tab under a split: halves at a phone\'s width, named by the split; narrower, what the split falls back to, said in the foot', async () => {
-  for (const [width, split, title, sub, foot, long] of [
+test('the phone\'s Liq tab under a split: halves at a phone\'s width, named by the split; narrower, what the split falls back to, said under the buttons and not again in the foot', async () => {
+  for (const [width, split, title, sub, note, long] of [
     [390, 'kinds', 'Liq | Stops', '+PnL traders · BTC · Hyperliquid', null, '$10'],
-    [300, 'kinds', 'Liq | Stops', '+PnL traders · BTC · Hyperliquid', 'Too narrow to split: Liq + stops', '$20'],
-    [300, 'groups', 'Everyone | +PnL', 'Liquidation and stop levels · BTC · Hyperliquid', 'Too narrow to split: Everyone', '$200'],
+    [250, 'kinds', 'Liq | Stops', '+PnL traders · BTC · Hyperliquid', 'Too narrow to split: Liq + stops', '$20'],
+    [250, 'groups', 'Everyone | +PnL', 'Liquidation and stop levels · BTC · Hyperliquid', 'Too narrow to split: Everyone', '$200'],
   ] as const) {
     const page = standInPage(width), now = Date.now();
     plus().accept({ key: 'standin-key-0123456789', pass: standInPass(now + 23 * 3_600_000), until: now + 20 * DAY_MS });
@@ -1531,8 +1532,10 @@ test('the phone\'s Liq tab under a split: halves at a phone\'s width, named by t
       page.frames();
       const name = `${split} at ${width} px`;
       assert.equal(page.text('liq-title'), title, name); assert.equal(page.text('liq-sub'), sub, name);
-      const said = page.text('liq-foot') ?? '';
-      if (foot) assert.ok(said.startsWith(`${foot} · `), `${name}: ${said}`); else assert.ok(!said.includes('Too narrow'), `${name}: ${said}`);
+      const said = page.text('liq-note') ?? '', foot = page.text('liq-foot') ?? '';
+      if (note) assert.equal(said, note, name); else assert.ok(!said.includes('Too narrow'), `${name}: ${said}`);
+      // The foot's one line (held sideways) is the levels' time: the fallback said again there pushed it out of sight.
+      assert.ok(foot.length > 0 && !foot.includes('Too narrow'), `${name}, the foot: ${foot}`);
       // The summary weighs what is drawn as one series: the left half (their liquidations), or the fallback (theirs added up; everyone's).
       assert.equal(page.text('liq-usd long'), long, name);
       pane.setShown(false);
@@ -1563,7 +1566,7 @@ test('Sol 2 (P2): the phone\'s right half says the profitable traders\' stops ar
     const right = t.src.right!;
     assert.equal(right.state, 'ready', 'their liquidations stand'); assert.equal(right.ordersAbsent(), true);
     assert.equal(t.page.text('liq-title'), 'Everyone | +PnL');
-    assert.ok((t.page.text('liq-foot') ?? '').includes(ordersAbsent()), `the foot says so: ${t.page.text('liq-foot')}`);
+    assert.ok((t.page.text('liq-foot') ?? '').includes(ordersAbsent('profitable')), `the foot says so: ${t.page.text('liq-foot')}`);
     assert.equal(t.page.text('liq-usd long'), '$200', 'the summary is everyone\'s, the left half');
   } finally { t.done(); }
 });
@@ -1577,6 +1580,19 @@ test('Sol 3 (P2): the phone\'s halves stand on their own: everyone\'s stops load
     const foot = t.page.text('liq-foot') ?? '';
     assert.match(foot, /\+PnL traders' stop orders at \d\d:\d\d/, `the right half's note: ${foot}`);
     assert.ok(foot.length > 0, 'not the empty tab');
+  } finally { t.done(); }
+});
+
+test('Sol r2 2026-11-29 (P1): take profits alone under +PnL | −PnL with only the +PnL traders\' orders read draws their column and says the rest, never throws', async () => {
+  // The source's own view is then the +PnL traders' take profits (the saved group), the column drawn from it; everyone's order file answers
+  // 503, so the summary (everyone's) and the −PnL column wait. The foot's note was written from a spread of the source, which threw.
+  const t = await tabWith({ [U.triggers]: { status: 503, body: null }, [U.triggersGroups]: { status: 200, body: triggerGroups(NEAR.profitable.stops, NEAR.profitable.takes) } },
+    { liq: false, stops: false, takes: true, group: 'profitable', split: 'pnl' });
+  try {
+    assert.equal(t.src.setOf({ liq: false, stops: false, takes: true, group: 'profitable' }).state, 'ready', 'the +PnL column stands');
+    t.page.frames();
+    const foot = t.page.text('liq-foot') ?? '';
+    assert.match(foot, /\+PnL traders' take-profit orders at \d\d:\d\d/, `the standing column's note: ${foot}`);
   } finally { t.done(); }
 });
 
@@ -1631,22 +1647,24 @@ test('Sol r2-3 (P2): a finger on a right-only ladder draws its line and its pric
 // saying its orders are missing, was hidden by them.
 const drawnOf = (): { texts: { t: string; x: number; y: number }[]; lines: { x: number; y: number }[] } => ({ texts: [], lines: [] });
 /** The halves at 390 px: the axis takes 60, the two share the rest either side of a 6 px gap. */
-const HALF = { left: { x0: 0, x1: 162 }, right: { x0: 168, x1: 330 } };
+/** The phone's two columns on a 390 px stand-in (a 330 px ladder): `ladderColumns(330, 2)`, 8 px apart. */
+const HALF = { left: { x0: 0, x1: 161 }, right: { x0: 169, x1: 330 } };
 /** One more frame of the tab, its texts only. */
 const redrawn = (t: { pane: LiqPane; page: { frames(): void } }, drawn: { texts: unknown[] }): void => { drawn.texts.length = 0; t.pane.invalidate(); t.page.frames(); };
 
-test('the phone\'s halves leave out a range\'s own milestone at the top edge, where the captions are, and keep the one at the bottom', async () => {
-  // ±10% (a milestone of its own): liquidations beside stops, both standing.
+test('the phone\'s columns draw no milestones: each says its totals within the range at its top (the shorts) and its foot (the longs) instead', async () => {
+  // ±10%: liquidations beside stops, both standing.
   const drawn = drawnOf();
   const t = await tabWith({ [U.triggers]: { status: 200, body: triggers(NEAR.all.stops, NEAR.all.takes) } }, { liq: true, stops: true, takes: false, group: 'all', split: 'kinds' },
     () => free(NEAR.all.liq), drawn);
   try {
     assert.equal(t.src.state, 'ready'); assert.equal(t.src.right!.state, 'ready');
     redrawn(t, drawn);
-    const halvesWith = (tag: string): number => new Set(drawn.texts.filter(e => e.t === tag).map(e => e.x < HALF.left.x1 ? 'left' : 'right')).size;
-    assert.equal(halvesWith('+10%'), 0, `the top edge's, under the captions: ${JSON.stringify(drawn.texts.filter(e => e.t === '+10%'))}`);
-    assert.equal(halvesWith('−10%'), 2, 'the bottom edge\'s, in each half');
-    assert.equal(halvesWith('+7.5%'), 2, 'and the next one in, clear of the captions, in each');
+    assert.deepEqual(drawn.texts.filter(e => /^[+−]\d/.test(e.t)), [], 'no milestone in a column');
+    for (const half of [HALF.left, HALF.right]) {
+      const totals = drawn.texts.filter(e => e.x === half.x0 + 7 && /^\$/.test(e.t));
+      assert.ok(totals.some(e => e.y < 40) && totals.some(e => e.y > 600), `a total at the top and at the foot of the column at ${half.x0}: ${JSON.stringify(totals)}`);
+    }
   } finally { t.done(); }
 });
 
@@ -1660,7 +1678,8 @@ test('a largest level\'s label that would lie under a half\'s caption is left ou
   try {
     assert.equal(t.src.state, 'ready'); assert.equal(t.pane.framePrice, 100);
     redrawn(t, drawn);
-    const labels = drawn.texts.filter(e => /^(◆ )?\$/.test(e.t) && e.x < HALF.left.x1);
+    // The column's own totals stand at its top and foot, 7 px in (`#paintColumnHead`): the labels are the rest.
+    const labels = drawn.texts.filter(e => /^(◆ )?\$/.test(e.t) && e.x < HALF.left.x1 && e.x !== HALF.left.x0 + 7);
     assert.deepEqual(labels.filter(e => e.y < 40), [], `nothing under the caption: ${JSON.stringify(labels)}`);
     assert.ok(labels.some(e => e.y > 500 && e.y < 530), `the longs' label, in the clear: ${JSON.stringify(labels)}`);
   } finally { t.done(); }
@@ -1677,16 +1696,16 @@ test('a largest level\'s label that would lie under the lines saying a half\'s o
     const right = t.src.right!;
     assert.equal(right.state, 'ready'); assert.equal(right.ordersAbsent(), true);
     redrawn(t, drawn);
-    const note = drawn.texts.filter(e => e.x === HALF.right.x0 + 6 && e.y >= 32);
+    const note = drawn.texts.filter(e => e.x === HALF.right.x0 + 4 && e.y >= 32);
     assert.ok(note.length >= 2, `the lines are there: ${JSON.stringify(note)}`);
     const bottom = Math.max(...note.map(e => e.y)) + 7;
-    const under = drawn.texts.filter(e => /^(◆ )?\$/.test(e.t) && e.x >= HALF.right.x0 && e.x < HALF.right.x1 && e.y < bottom + 10);
+    const under = drawn.texts.filter(e => /^(◆ )?\$/.test(e.t) && e.x >= HALF.right.x0 && e.x < HALF.right.x1 && e.x !== HALF.right.x0 + 7 && e.y < bottom + 10);
     assert.deepEqual(under, [], `nothing under the caption or the lines: ${JSON.stringify(under)}`);
   } finally { t.done(); }
 });
 
-test('a finger on the phone\'s halves: each box kept on the ladder, the left half\'s from its left and the right half\'s to its right, one beside the other', async () => {
-  // Liquidations beside stops, both standing; a finger 120 px above the middle, where both halves read (each box wider than its half).
+test('a finger on the phone\'s columns: one table kept on the ladder, a row for each column under the side and the distance (Sol, review 2026-11-29)', async () => {
+  // Liquidations beside stops, both standing; a finger 120 px above the middle, where both columns read.
   const drawn = drawnOf();
   const t = await tabWith({ [U.triggers]: { status: 200, body: triggers(NEAR.all.stops, NEAR.all.takes) } }, { liq: true, stops: true, takes: false, group: 'all', split: 'kinds' },
     () => free(NEAR.all.liq), drawn);
@@ -1696,39 +1715,30 @@ test('a finger on the phone\'s halves: each box kept on the ladder, the left hal
     canvas.listeners.get('pointerdown')![0]!({ clientY: 200, pointerId: 1 });
     t.page.frames();
     const xR = 390 - 60;
-    // Each box: its title, then its rows to the last one's value (labels from the box's left, values to its inner right edge).
-    const starts = drawn.texts.flatMap((e, i) => e.t === 'Distance' ? [i] : []);
-    assert.equal(starts.length, 2, 'a box for each half');
-    const boxes = starts.map(i => {
-      const end = drawn.texts.findIndex((e, j) => j > i && e.t === 'Same distance, other side'), rows = drawn.texts.slice(i - 1, end + 2);
-      return { title: rows[0]!, rows, top: Math.min(...rows.map(e => e.y)), bottom: Math.max(...rows.map(e => e.y)) };
-    });
-    for (const [n, b] of boxes.entries()) for (const e of b.rows) assert.ok(e.x >= 0 && e.x <= xR, `box ${n}: "${e.t}" at ${e.x}, off the ladder`);
-    assert.ok(boxes[1]!.top > boxes[0]!.bottom || boxes[1]!.bottom < boxes[0]!.top, `one beside the other, not over it: ${JSON.stringify(boxes.map(b => [b.top, b.bottom]))}`);
-    assert.ok(boxes[1]!.title.x > boxes[0]!.title.x, 'the right half\'s further right');
+    assert.equal(drawn.texts.filter(e => e.t === 'Distance').length, 1, 'one box for both columns');
+    const at = drawn.texts.findIndex(e => e.t === 'Distance'), rows = drawn.texts.slice(at);
+    for (const name of ['Liquidations', 'Stops']) assert.ok(rows.some(e => e.t === name), `a row for ${name}: ${JSON.stringify(rows.map(e => e.t))}`);
+    assert.ok(rows.some(e => e.t === 'To price · Here'), 'its header says what the figures are');
+    for (const e of rows) assert.ok(e.x >= 0 && e.x <= xR, `"${e.t}" at ${e.x}, off the ladder`);
   } finally { t.done(); }
 });
 
-test('a finger dragged down the phone\'s halves, at three heights, in both splits: both boxes on the ladder at every step, never one over the other (Sol, review 2026-11-19)', async () => {
+test('a finger dragged down the phone\'s columns, at three heights, in both splits: the one table on the ladder at every step (Sol, review 2026-11-19 and 2026-11-29)', async () => {
   const xR = 390 - 60;
   for (const height of [480, 640, 844]) for (const split of ['kinds', 'groups'] as const) {
-    // Liquidations and stops on: beside each other (kinds), or added up, everyone's beside the profitable traders' (groups: the longer boxes).
     const drawn = { ...drawnOf(), rects: [] as { x: number; y: number; w: number; h: number }[] };
     const t = await tabWith({ [U.groups]: { status: 200, body: groups(NEAR.profitable.liq, null) }, [U.triggers]: { status: 200, body: triggers(NEAR.all.stops, NEAR.all.takes) },
       [U.triggersGroups]: { status: 200, body: triggerGroups(NEAR.profitable.stops, NEAR.profitable.takes) } }, { liq: true, stops: true, takes: false, group: 'all', split }, () => free(NEAR.all.liq), drawn, undefined, height);
     try {
       const canvas = (t.page.parent as unknown as { findTag(tag: string): { listeners: Map<string, ((e: unknown) => void)[]> } | null }).findTag('canvas')!;
       const fire = (type: string, y: number): void => { for (const fn of canvas.listeners.get(type) ?? []) fn({ clientY: y, pointerId: 1 }); };
-      // Put down in the middle and dragged from the top to the bottom, a frame at each step; the outlined boxes are the finger's.
       fire('pointerdown', height / 2); fire('pointermove', height / 2 + 10);
       let steps = 0;
       for (let y = 1; y < height; y += 7) {
         fire('pointermove', y); drawn.rects.length = 0; t.page.frames();
         const where = `${split} at ${height} px, the finger at ${y}`, boxes = drawn.rects;
-        assert.equal(boxes.length, 2, `${where}: a box for each half`);
-        for (const b of boxes) assert.ok(b.x >= 0 && b.y >= 0 && b.x + b.w <= xR && b.y + b.h <= height, `${where}: off the ladder ${JSON.stringify(b)}`);
-        const [p, q] = boxes as [typeof boxes[0], typeof boxes[0]];
-        assert.ok(p.y + p.h <= q.y || q.y + q.h <= p.y || p.x + p.w <= q.x || q.x + q.w <= p.x, `${where}: one over the other ${JSON.stringify(boxes)}`);
+        assert.equal(boxes.length, 1, `${where}: one box`);
+        for (const box of boxes) assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.w <= xR && box.y + box.h <= height, `${where}: off the ladder ${JSON.stringify(box)}`);
         steps++;
       }
       assert.ok(steps > height / 8, `${split} at ${height} px: ${steps} steps`);

@@ -99,7 +99,8 @@ function answered(sets: readonly { id: string; step: number }[], ids: readonly s
   return ids.map(id => byId.get(id) ?? { id, step: 0 });
 }
 
-export interface RasterResult { id: number; w: number; h: number; data: Float32Array; stats: RasterStats; bounds: Bounds }
+/** `coins`: the grid and its percentiles are in coins (app/units.ts), as the request asked; else in dollars. */
+export interface RasterResult { id: number; w: number; h: number; data: Float32Array; stats: RasterStats; bounds: Bounds; coins: boolean }
 
 /** Owns data loading: bootstrap, live socket, candles, OI, recorded columns and the raster worker. */
 /**
@@ -199,7 +200,7 @@ export function defaultMarket(markets: readonly { instrumentId?: string; venue?:
 }
 
 /** The Depth pane's answer: `k` nested bands per pixel column, `bid[x * k + j]` the bid USD within band j (each band holds the inner ones), and the same in coins. */
-export interface DepthAnswer { k: number; bid: Float32Array; ask: Float32Array; bidCoin: Float32Array; askCoin: Float32Array; /** Per pixel column, how many of the markets asked for had a book column there, and whether a price centre was found; the book columns' own length (ms). Absent for liquidation levels. */ present?: Uint16Array; centred?: Uint8Array; stepMs?: number; /** The books as they stand now, per band (`depthNow`): what the table reads at the live edge, whatever the zoom; null where no live book gave a price. */ newest?: DepthNow | null }
+export interface DepthAnswer { k: number; bid: Float32Array; ask: Float32Array; bidCoin: Float32Array; askCoin: Float32Array; /** Per pixel column, how many of the markets asked for had a book column there, and whether a price centre was found; the book columns' own length (ms). Absent for liquidation levels. */ present?: Uint16Array; centred?: Uint8Array; /** Per pixel column, the price its bands were centred on (0 or NaN: none); the map shades the band under the pointer there (depth-zone.ts). Absent for liquidation levels. */ mid?: Float64Array; stepMs?: number; /** The books as they stand now, per band (`depthNow`): what the table reads at the live edge, whatever the zoom; null where no live book gave a price. */ newest?: DepthNow | null }
 
 export class Hub {
   readonly priceHistory: ChartPriceHistory;
@@ -240,7 +241,7 @@ export class Hub {
   /** The wait for the map has ended (`#afterMap` resolved): history no longer waits, whatever the clock says to the last millisecond. */
   #mapWaited = false;
   /** Resolves once history reads no longer wait for the map's first columns (`mapFirst`). */
-  afterMap(): Promise<void> {
+  #afterMap(): Promise<void> {
     return this.#afterMapRead ??= Promise.race([this.columnsArrived, new Promise<void>(resolve => setTimeout(resolve, Math.max(0, MAP_FIRST_MS - (performance.now() - this.#bornAt))))]).then(() => { this.#mapWaited = true; });
   }
   #series = '';
@@ -646,12 +647,12 @@ export class Hub {
         else if (message.type === 'error') console.error('raster worker:', message.message);
         else if (message.type === 'lt') { this.#ltWaiters.get(message.id)?.({ times: message.times, bid: message.bid, ask: message.ask, estimated: message.estimated, stepMs: message.stepMs, ...(message.parts ? { parts: message.parts } : {}), ...(message.approx ? { approx: message.approx } : {}) }); this.#ltWaiters.delete(message.id); }
         else if (message.type === 'cell') { this.#cellWaiters.get(message.id)?.(message.items); this.#cellWaiters.delete(message.id); }
-        else if (message.type === 'depth') { this.#depthWaiters.get(message.id)?.({ k: message.k, bid: message.bid, ask: message.ask, bidCoin: message.bidCoin, askCoin: message.askCoin, present: message.present, centred: message.centred, stepMs: message.stepMs, newest: message.newest }); this.#depthWaiters.delete(message.id); }
+        else if (message.type === 'depth') { this.#depthWaiters.get(message.id)?.({ k: message.k, bid: message.bid, ask: message.ask, bidCoin: message.bidCoin, askCoin: message.askCoin, present: message.present, centred: message.centred, mid: message.mid, stepMs: message.stepMs, newest: message.newest }); this.#depthWaiters.delete(message.id); }
         else {
           const bounds = this.#inflight.get(message.id);
           this.#inflight.delete(message.id);
           this.busyMs = message.busyMs;
-          if (bounds) this.onRaster({ id: message.id, w: message.w, h: message.h, data: message.data, stats: message.stats, bounds });
+          if (bounds) this.onRaster({ id: message.id, w: message.w, h: message.h, data: message.data, stats: message.stats, bounds, coins: message.coins === true });
         }
       };
     });
@@ -959,7 +960,7 @@ export class Hub {
     if (this.mapFirst()) {
       this.#oiGen++;   // a load already out (a phone's, before its map was shown) answers for another market or timeframe
       if (!state.oi.length && !state.oiReading) this.store.set({ oiReading: true });
-      return this.afterMap().then(() => this.loadOi());
+      return this.#afterMap().then(() => this.loadOi());
     }
     const added = oiMarketIds(state, this.flow), venues = added ?? [];
     const key = `${own}|${timeframe}|${state.oiMarkets}|${venues.join(',')}`;
@@ -1387,7 +1388,7 @@ export class Hub {
    */
   async recentPrints(ids: readonly string[], lookbackMs: number, until: number, minUsd: number): Promise<{ prints: Print[]; from: number; holes: [number, number][]; minHole: number } | null> {
     if (!this.source.coverage || !ids.length) return null;
-    if (this.mapFirst()) await this.afterMap();
+    if (this.mapFirst()) await this.#afterMap();
     const end = until - this.#sourceSkew, minHole = TNS_HOLE_MS[this.source.kind];
     let start = end - lookbackMs;
     const answer = await this.source.coverage(ids.slice(0, MAX_COVERAGE_INSTRUMENTS), 'trades', start, end);
@@ -1412,7 +1413,7 @@ export class Hub {
    * recording, never an exchange; on the server's page it waits for the map's first columns, as every history read does.
    */
   async printsIn(from: number, to: number, minUsd: number): Promise<{ prints: Print[]; floor: number }> {
-    if (this.mapFirst()) await this.afterMap();
+    if (this.mapFirst()) await this.#afterMap();
     const skew = this.#sourceSkew, rows = await this.source.prints(from - skew, to - skew, minUsd);
     let floor = minUsd;
     if (rows.length >= PRINTS_PER_ANSWER) { floor = Infinity; for (const r of rows) if (r.usd < floor) floor = r.usd; }
@@ -1429,7 +1430,7 @@ export class Hub {
    */
   async recordingHoles(ids: readonly string[], from: number, to: number): Promise<{ since: number; holes: [number, number][]; sinceOf: Record<string, number> } | null> {
     if (!this.source.coverage || !ids.length) return null;
-    if (this.mapFirst()) await this.afterMap();
+    if (this.mapFirst()) await this.#afterMap();
     const skew = this.#sourceSkew, end = to - skew, start = Math.max(from - skew, end - MAX_COVERAGE_SPAN_MS);
     const answer = await this.source.coverage(ids.slice(0, MAX_COVERAGE_INSTRUMENTS), 'trades', start, end);
     const sinceOf: Record<string, number> = {};
@@ -1900,12 +1901,12 @@ export class Hub {
   /** New minutes may have been recorded: the next `loadColumns` asks again for the windows that could have changed. */
   invalidateColumns(): void { this.#columnsStale = true; }
 
-  /** Ask the worker for a grid covering `bounds`. Returns false when too many requests are already running. */
-  raster(enabled: string[], bounds: Bounds, w: number, h: number, smooth: boolean): boolean {
+  /** Ask the worker for a grid covering `bounds`, in coins with `coins` (app/units.ts). Returns false when too many requests are already running. */
+  raster(enabled: string[], bounds: Bounds, w: number, h: number, smooth: boolean, coins = false): boolean {
     if (this.#inflight.size >= 1) return false;
     const id = ++this.#rasterId;
     this.#inflight.set(id, { ...bounds });
-    this.#post({ type: 'raster', id, enabled, ...bounds, w, h, smooth });
+    this.#post({ type: 'raster', id, enabled, ...bounds, w, h, smooth, coins });
     return true;
   }
 }

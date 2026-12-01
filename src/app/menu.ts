@@ -4,6 +4,8 @@ import { compactBar, onLayoutMode } from './device.ts';
 import { scrimFor } from './sheet.ts';
 
 export interface MenuItem {
+  /** Also a button in the pane's header, beside its menu (layout.ts: a Depth pane's "Add a Depth panel", a plus), where the menu is a pane's. */
+  button?: boolean;
   id: string; label: string; /** Colours drawn as a small swatch beside the label. */ swatch?: readonly string[]; /** Shown but not choosable. */ disabled?: boolean; /** Something to do rather than a choice (it opens a panel): after a line, never ticked. */ action?: boolean;
   /** Ticked or not whatever `current` is: a menu of several choices at once (each group ticks its own, a switch ticks while on). */
   checked?: boolean;

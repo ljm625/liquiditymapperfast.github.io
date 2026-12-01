@@ -14,6 +14,7 @@ store or buy can be (a copy of the code cannot remove a lock the server keeps).
 | The levels of HyperTracker's +PnL traders, live and in the history: their liquidations (`/v1/plus/btc/liquidations-groups.json`, `liquidation-history-groups/<day>.json`), their stops and take profits (`triggers-groups.json`, `trigger-history-groups/<day>.json`, `trigger-history-groups-4h.json`) | Plus |
 | Stop and take-profit levels, live and in the history (`/v1/plus/btc/triggers.json`, `trigger-history/<day>.json`) | Plus |
 | The four-hour rollups a Depth view wider than 120 days reads (`/v1/plus/btc/*-4h.json`) | Plus |
+| Hyperliquid's lines in the Long/Short pane (2026-11-27): each HyperTracker snapshot's wallets and dollars long and short, for everyone and by HyperTracker's PnL and size bands (`/v1/plus/btc/long-short-history/<day>.json`, `long-short-history-4h.json`) | Plus (free while Plus is; without a pass the pane draws the exchanges' lines alone and offers nothing) |
 
 Every path under `/v1/plus/` is paid, whatever the day.
 
@@ -48,14 +49,32 @@ which comes back with Plus (`effectiveView` in `src/app/liq-view.ts`).
   under the legend, the column, the boxes, the Liq tab, the Depth pane and the Range summary), asked again after the server's
   `Retry-After` or five minutes; the +PnL traders' liquidations stay drawn alone meanwhile. Every drawing's cache is keyed by its
   layer and order family. The page reads that group alone from the files and leaves whatever else they hold unread.
-- **Split** (`LiqLevelSettings.split`: `none`, `kinds`, `groups`; Plus) draws the liquidation column as two sub-columns (`liq-split.ts`,
-  `splitPair` in `liq-view.ts`): `kinds` liquidations beside stops of the chosen traders on one shared scale (it turns both kinds on);
-  `groups` everyone's chosen kinds beside the +PnL traders', each on its own scale, Traders hidden and never written. A kind a split
+- **Split** (`LiqLevelSettings.split`: `none`, `kinds`, `groups`, `pnl`, `cohorts`; Plus) draws the liquidation column as two or three
+  sub-columns (`liq-split.ts`, `splitPair` in `liq-view.ts`): `kinds` liquidations beside stops of the chosen traders on one shared scale (it
+  turns both kinds on); `groups` everyone's chosen kinds beside the +PnL traders', each on its own scale; `pnl` (2026-11-27) the +PnL traders'
+  beside the −PnL traders', the two parts of everyone, on one dollar scale (over 511 recorded snapshots on 10 days the smaller part's largest
+  bucket within ±20 % was never under a quarter of the larger's, median 0.72; within ±5 % it was in about a quarter of them), each column with
+  its own take profits (`ownTakes`); `cohorts` (2026-11-27) everyone, the +PnL and the −PnL traders, three columns in the map's column only
+  (`LiqPair.mid`, `pairColumns`, `columnOnly`; 3 x 100 px where the plot keeps `MAP_PLOT_FLOOR`, else everyone's and "Too narrow to
+  split"), on one dollar scale, each column with its own take profits; the stripe and the Liq tab draw its one series, everyone's, and the
+  tab says "Three columns on the map only". Under a split of traders (`traderSplit`) Traders shows no group chosen and a group pressed ends the
+  split (owner, 2026-11-27: hidden, −PnL could not be found under Everyone | +PnL); its one series (`effectiveView`: the stripe without room,
+  the seam, the Depth pane) is everyone's. A column drawn from a set of its own (`leftSet` under `pnl`, the middle column under `cohorts`:
+  `setOf`) is asked for with the view (`liveAsk` `also`), so its files are asked and its snapshot counts where the candles start; columns of a
+  split of traders standing on different snapshots (everyone's file a snapshot ahead of the +PnL and −PnL pair) say so in the heading, the
+  stripe's note and the Liq tab's foot (`snapshotGap`: "+PnL, −PnL: positions as of 09:55"). Each opener of the levels control says what it
+  draws (`oneSeries`): the first Depth pane always one series, the column where too narrow, the Liq tab without room. Its foot offers the
+  Depth panes in words (`levelsOffers`, set in main.ts; owner, 2026-11-27, after neither the Depth pane's menu item nor the plus beside it
+  was found): under a split, from the column's button, the Liq levels panel, the Liq tab or the first Depth pane, "Add Depth panels for
+  +PnL and −PnL", a Depth pane on Levels after the others for each column no Depth pane on Levels draws yet (`columnPanes` in
+  `depth-copies.ts`: each column's traders with the kinds the first pane draws, or each kind under Liquidations | Stops; the first pane's
+  bands; Depth switched on as the top bar does; past `DEPTH_PANES_MAX` it says why instead); from a Depth pane otherwise "Add a Depth
+  panel", as its plus. The popover or sheet closes once it is done; desktop only, as the copies are. A kind a split
   needs switched off keeps the saved split (owner's rule, 2026-11-20; until then every write returned it to `none`): it is drawn as none
   (`splitFor`, the precedent of a map too narrow to split), the levels control keeps it chosen and says what brings it back
   (`keptSplitNote`), with Traders back where the column is drawn as one, and the split is drawn again once the kind is on. The source keeps the right column's view beside the one series and asks both columns'
-  files together, whatever the room (`ensure(coin, onChange, view, right)`; the map and the Liq tab ask through `liveAsk`). The map widens the
-  column to 2 x 100 px only where the plot keeps `MAP_PLOT_FLOOR` (`liqColumnWidth`, the same rule for `gutterAt`), never on a compact map;
+  files together, whatever the room (`ensure(coin, onChange, view, right, also)`; the map and the Liq tab ask through `liveAsk`). The map widens the
+  column to 2 (or 3) x 100 px only where the plot keeps `MAP_PLOT_FLOOR` (`liqColumnWidth`, the same rule for `gutterAt`), never on a compact map;
   with less room it draws the fallback (`narrowView`: the two added up, or everyone's) and says "Too narrow to split". The stripe gives each
   column a lane (`stripePlan`, `splitLanes` in `liq-split.ts`): `kinds` wherever it is chosen; `groups` where the column is drawn split or,
   on a desktop map, switched off (`stripeSplitRoom`), else everyone's alone (too narrow, a compact map). The two group lanes each take their
@@ -72,8 +91,9 @@ which comes back with Plus (`effectiveView` in `src/app/liq-view.ts`).
   (`liq-stripe.ts`), which reports what it painted: a lane is given only where
   it can be painted (`LANE_MIN_W`, 2 px: on a thin stripe the take profits' lane narrows, then goes), and only painted lanes are captioned or
   answer the pointer. Every sub-column is captioned; the take profits stay with the left set. The caption plates keep clear of the map's
-  corner buttons (whichever it shows: the desktop's row, or a phone's Draw key, `cornerSpan`), the legend, both notes, the volume strip's
-  names and each other: in the rows they always stood in where those are clear, else each at the highest free place (a phone held
+  corner buttons (whichever it shows: the desktop's row, or a phone's Draw key, `cornerSpan`), the legend (whose last row says where the
+  recorded depth begins), the note under it, the volume strip's names and each other: in the rows they always stood in where those are
+  clear, else each at the highest free place (a phone held
   sideways; `captionKeepOut`, `placeCaptions`), never past the plot's foot: where one has no room the split's lanes keep theirs and the
   take profits' plate is left out (its lane still answers the pointer). They are painted after the map's lines and bars, so none runs
   across them. The

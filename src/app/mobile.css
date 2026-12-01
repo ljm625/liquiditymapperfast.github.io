@@ -88,6 +88,10 @@ html[data-bar="compact"] .tb-time > button::before { content: ""; width: 20px; h
   html[data-layout="phone"][data-bar="compact"] .tb-time .seg { flex: 1 1 0; min-width: 0; }
   html[data-layout="phone"][data-bar="compact"] .toolbar .notice { left: 10px; right: 10px; }
 }
+/* The tour's invitation on a phone waits above the tab bar, not over the Liq tab's buttons right under the top bar (the toolbar does not stack it:
+   toolbar.ts #stackNotices); the tour's first step is the tab bar itself. */
+html[data-layout="phone"] .toolbar .notice.tour-invite { position: fixed; top: auto; bottom: calc(60px + var(--safe-b, 0px)); }
+html[data-layout="phone-landscape"] .toolbar .notice.tour-invite { position: fixed; top: auto; bottom: 8px; right: calc(70px + env(safe-area-inset-right, 0px)); }
 /* The Tape tab's switch makes eight things on the top row (2026-11-14): 375 px of them at 44 px a key and 8 px between. Under 390 px the gaps
    are 4 px, and under 360 px the keys are 36 px and the edges 8 px, on every tab alike, so nothing moves when the switch comes. */
 @media (max-width: 389px) { html[data-layout="phone"][data-bar="compact"] .tb-main { gap: 4px; } }
@@ -361,34 +365,173 @@ html[data-layout="phone"] main[data-tab="liq"] .pane.heat, html[data-layout="pho
 html[data-layout="phone"]:has(main[data-tab="liq"]) .toolbar .tb-time { display: none; }
 html[data-layout="phone"] main[data-tab="liq"] > .pane.liq { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; order: 0; }
 html[data-layout="phone-landscape"] main[data-tab="liq"] > .pane.liq { display: flex; flex-direction: column; grid-column: 3; grid-row: 1; flex: none !important; min-height: 0; }
-.pane.liq .liq-head { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; padding: 4px var(--ph-edge, 10px) 2px; min-height: 0; }
-.pane.liq .liq-head strong { font-size: 15px; letter-spacing: -.01em; }
-/* The title says what the levels show and opens the menu that chooses it (liq-menu.ts): words with an arrow, a lock while a Plus choice is held back. */
-.pane.liq .liq-head button.liq-title { position: relative; flex: none; display: inline-flex; align-items: center; gap: 5px; height: auto; padding: 2px 18px 2px 0; border: 0; background: none; color: var(--text); font-size: 15px; font-weight: 700; letter-spacing: -.01em; white-space: nowrap; }
-.pane.liq .liq-head button.liq-title::after { content: ""; position: absolute; right: 2px; top: 50%; width: 11px; height: 11px; margin-top: -5px; background: currentColor; -webkit-mask: var(--mark-chevron) center / contain no-repeat; mask: var(--mark-chevron) center / contain no-repeat; }
-.pane.liq .liq-head button.liq-title.locked::before { content: ""; flex: none; width: 12px; height: 12px; background: currentColor; -webkit-mask: var(--mark-lock) center / contain no-repeat; mask: var(--mark-lock) center / contain no-repeat; }
-.pane.liq .liq-head .liq-sub { flex: 1 1 auto; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.pane.liq .liq-head button.help { align-self: center; flex: none; }
-.liq-sum { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 12px; padding: 4px 12px 8px; }
+/* What is drawn, in words, for a screen reader: the buttons say it on screen (liq-pane.ts #syncHead). */
+.pane.liq .liq-head { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; min-height: 0; }
+/* Another coin than BTC (liq-pane.ts `other-coin`): none of the buttons, only the reason and the way to BTC's levels, in the ladder's place
+   (Karl, 2026-11-30: the buttons stood live-looking over "BTC only for now"). Sideways it stands beside the map where the ladder would. */
+.pane.liq.other-coin > :not(.liq-head, .liq-other-coin) { display: none !important; }
+.pane.liq .liq-other-coin { flex: 1 1 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 24px var(--ph-edge, 12px); text-align: center; }
+.pane.liq .liq-other-coin[hidden] { display: none; }
+.pane.liq .liq-other-coin p { margin: 0; max-width: 30ch; color: var(--muted); font-size: 15px; line-height: 1.4; text-wrap: balance; word-break: auto-phrase; }
+.pane.liq .liq-other-coin button { min-height: 44px; padding: 0 20px; font-size: 15px; font-weight: 650; }
+html[data-layout="phone-landscape"] main[data-tab="liq"]:not([data-tab="map"]) .pane.liq.other-coin .liq-other-coin { grid-column: 3; grid-row: 4 / -1; }
+/* The buttons (liq-chips.ts; Karl, 2026-11-29: every option in sight, one press each): whose levels as one segmented grid of six, a group
+   on the first row and groups side by side on the second (a choice of one); what they are as four latched switches, each with the mark the
+   ladder draws it with, lit while on. */
+.liq-ctl { position: relative; display: flex; flex-direction: column; gap: 6px; padding: 6px var(--ph-edge, 10px) 4px; }
+.liq-who { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.liq-who .liq-cell { position: relative; display: flex; align-items: center; justify-content: center; gap: 6px; min-width: 0; min-height: var(--ph-ctl-h, 34px); margin: -1px 0 0 -1px; padding: 0 4px; border-radius: 0; font-size: 13.5px; font-weight: 560; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.liq-who .liq-cell:nth-child(3n + 1) { margin-left: 0; }
+.liq-who .liq-cell:nth-child(-n + 3) { margin-top: 0; }
+.liq-who .liq-cell:nth-child(1) { border-top-left-radius: var(--radius); }
+.liq-who .liq-cell:nth-child(3) { border-top-right-radius: var(--radius); }
+.liq-who .liq-cell:nth-child(4) { border-bottom-left-radius: var(--radius); }
+.liq-who .liq-cell:nth-child(6) { border-bottom-right-radius: var(--radius); }
+.liq-who .liq-cell.side { font-size: 12.5px; }
+.liq-who .liq-cell.on { z-index: 1; background: var(--text); border-color: var(--text); color: var(--panel); font-weight: 700; }
+.liq-who .liq-cell:focus-visible { z-index: 2; }
+.liq-btn-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* The second row's mark: two or three columns, side by side as the ladder will draw them. */
+.liq-who .liq-cell.side::before { content: ""; flex: none; width: 13px; height: 11px; opacity: .8;
+  background: linear-gradient(currentColor, currentColor) left / 5px 100% no-repeat, linear-gradient(currentColor, currentColor) right / 5px 100% no-repeat; }
+.liq-who .liq-cell.side.locked::before { display: none; }
+.liq-who .liq-cell[data-cell="cohorts"]::before { width: 14px; background: linear-gradient(currentColor, currentColor) left / 3.5px 100% no-repeat, linear-gradient(currentColor, currentColor) center / 3.5px 100% no-repeat, linear-gradient(currentColor, currentColor) right / 3.5px 100% no-repeat; }
+.liq-what { display: flex; align-items: stretch; gap: 5px; }
+.liq-what .liq-chip { flex: 1 1 auto; display: flex; align-items: center; justify-content: center; gap: 5px; min-width: 0; min-height: var(--ph-ctl-h, 34px); padding: 0 5px; font-size: 13.5px; font-weight: 560; white-space: nowrap; }
+.liq-what .liq-chip[data-chip="kinds"] { flex-grow: 1.4; position: relative; margin-left: 7px; }
+.liq-what .liq-chip[data-chip="kinds"]::before { content: ""; position: absolute; left: -7px; top: 6px; bottom: 6px; width: 1px; background: var(--line); }
+.liq-what .liq-chip.on { border-color: var(--text); background: color-mix(in srgb, var(--text) 9%, var(--panel)); box-shadow: inset 0 0 0 1px var(--text); color: var(--text); font-weight: 700; }
+.liq-what .liq-chip[data-chip="kinds"].on { background: var(--text); border-color: var(--text); box-shadow: none; color: var(--panel); }
+.liq-what .liq-chip[data-chip="kinds"].kept { border-color: var(--muted); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--muted) 60%, transparent); }
+.liq-what button.help { flex: none; align-self: stretch; }
+html[data-layout^="phone"] .liq-what button.help { width: 34px; height: auto; }
+/* A kind's mark: its two lines, above the price and below it, in the colours the ladder draws them in (liquidations with dot ends, stops
+   with square ends, take profits dashed and the other way round: the sells that close longs above); grey while the kind is off. */
+.liq-mark { flex: none; width: 18px; height: 12px; }
+.liq-chip[data-chip="liq"] .liq-mark { background:
+  radial-gradient(circle at 2.5px 2.5px, var(--candle-up) 2.2px, transparent 2.6px), radial-gradient(circle at 2.5px 9.5px, var(--candle-down) 2.2px, transparent 2.6px),
+  linear-gradient(var(--candle-up), var(--candle-up)) 4px 1.5px / 16px 2px no-repeat, linear-gradient(var(--candle-down), var(--candle-down)) 4px 8.5px / 16px 2px no-repeat; }
+.liq-chip[data-chip="stops"] .liq-mark { background:
+  linear-gradient(var(--candle-up), var(--candle-up)) 0 0 / 5px 5px no-repeat, linear-gradient(var(--candle-down), var(--candle-down)) 0 7px / 5px 5px no-repeat,
+  linear-gradient(var(--candle-up), var(--candle-up)) 5px 1.5px / 15px 2px no-repeat, linear-gradient(var(--candle-down), var(--candle-down)) 5px 8.5px / 15px 2px no-repeat; }
+.liq-chip[data-chip="takes"] .liq-mark { background:
+  repeating-linear-gradient(90deg, var(--candle-down) 0 4px, transparent 4px 7px) 0 1.5px / 100% 2px no-repeat, repeating-linear-gradient(90deg, var(--candle-up) 0 4px, transparent 4px 7px) 0 8.5px / 100% 2px no-repeat; }
+.liq-chip[data-chip="kinds"] .liq-mark { width: 13px; height: 11px; background: linear-gradient(currentColor, currentColor) left / 5px 100% no-repeat, linear-gradient(currentColor, currentColor) right / 5px 100% no-repeat; opacity: .8; }
+.liq-chip:not(.on) .liq-mark { filter: grayscale(1); opacity: .5; }
+@media (max-width: 359px) { .liq-what .liq-mark { display: none; } }
+/* The text-mode frame writes in a monospace face, a third wider: its kinds keep their words up to 430 px and drop their marks. */
+@media (max-width: 429px) { :root[data-frame="textmode"] .liq-what .liq-chip:not([data-chip="kinds"]) .liq-mark { display: none; } }
+:root[data-frame="textmode"][data-layout="phone-landscape"] .liq-who .liq-cell.side::before { display: none; }
+/* Its side-by-side cells too (a phone set to dark opens on it): held upright the mark cut "Everyone | +PnL" to "Everyone | +P…" at every
+   phone's width; the bar in the name already says side by side. Measured inside each cell, lit and not: 360 px also needs the cells' padding
+   and 320 px a smaller letter. English is the longest of the twelve languages. */
+@media (max-width: 479px) { :root[data-frame="textmode"][data-layout="phone"] .liq-who .liq-cell.side::before { display: none; } }
+@media (max-width: 379px) { :root[data-frame="textmode"][data-layout="phone"] .liq-who .liq-cell.side { padding: 0 2px; } }
+@media (max-width: 339px) { :root[data-frame="textmode"][data-layout="phone"] .liq-who .liq-cell.side { font-size: 10.5px; } }
+/* Under 380 px the side-by-side cells keep their words ("Everyone | +PnL" in a third of 360 px) and drop the columns' mark. */
+@media (max-width: 379px) { html[data-layout="phone"] .liq-who .liq-cell.side::before { display: none; } html[data-layout="phone"] .liq-who .liq-cell.side { font-size: 12px; } }
+/* From 380 to 400 px (most phones) the mark stays and the words close up: the lit cell is bold, "Everyone | +PnL" its widest. */
+@media (min-width: 380px) and (max-width: 399px) { html[data-layout="phone"] .liq-who .liq-cell.side { gap: 4px; padding: 0 2px; font-size: 12px; } }
+/* The kinds' marks go where their words would not fit beside them: the pane measures each label (`#fitWhat`), so a longer language on a
+   narrow phone ("Tasfiye | Stop", "清算 | ストップ" at 360 px) keeps its words and English keeps its marks. */
+.liq-what.tight { gap: 4px; }
+.liq-what.tight .liq-chip { padding: 0 3px; }
+.liq-what.tight .liq-mark { display: none; }
+/* Under 340 px (the narrowest phones), measured inside each button in all twelve languages: the lit "Everyone | +PnL" in bold and every
+   look's kinds keep their whole names. */
+@media (max-width: 339px) {
+  html[data-layout="phone"] .liq-who .liq-cell.side { padding: 0 2px; font-size: 11.5px; }
+  html[data-layout="phone"] .liq-what { gap: 4px; }
+  html[data-layout="phone"] .liq-what .liq-chip { padding: 0 3px; font-size: 12.5px; }
+  :root[data-frame="textmode"][data-layout="phone"] .liq-what .liq-chip { font-size: 11px; }
+}
+.liq-ctl .liq-lock { flex: none; }
+.liq-ctl .liq-lock[hidden] { display: none; }
+.liq-flash, .liq-note { margin: 0; font-size: 11.5px; line-height: 1.3; color: var(--muted); }
+.liq-flash[hidden], .liq-note[hidden] { display: none; }
+/* A press that changed nothing, or paused Liq | Stops, says why for a few seconds over the summary: the ladder never moves for it. */
+html[data-layout="phone"] .liq-flash { position: absolute; left: var(--ph-edge, 10px); right: var(--ph-edge, 10px); top: calc(100% - 2px); z-index: 4; padding: 5px 9px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); color: var(--text); box-shadow: 0 2px 8px rgba(0, 0, 0, .18); }
+/* The summary on one line, the longs below left and the shorts above right with their balance between, the range chips and the verdict
+   under them (the range was a row of its own). */
+.liq-sum { display: grid; grid-template-columns: auto minmax(24px, 1fr) auto; align-items: center; gap: 3px 10px; min-height: 30px; padding: 2px var(--ph-edge, 10px) 4px; box-sizing: border-box; }
 .liq-sum[hidden] { display: none; }
-.liq-side { display: flex; flex-direction: column; min-width: 0; }
-.liq-side.short { align-items: flex-end; text-align: right; }
-.liq-side small { font-size: 10.5px; font-weight: 650; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
-.liq-usd { font-size: 24px; font-weight: 760; line-height: 1.15; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.liq-side { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.liq-side.short { justify-content: flex-end; text-align: right; }
+.liq-side.short small { order: 1; }
+/* Never wrapped: Japanese "ロング" broke one letter a line in the tab's narrow column held sideways, the row four lines tall and the ladder
+   too short to draw; on one line it spills instead, and the pane measures that (`#fitSummary`). */
+.liq-side small { font-size: 10.5px; font-weight: 650; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); white-space: nowrap; }
+.liq-usd { font-size: 21px; font-weight: 760; line-height: 1.15; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
 .liq-usd.long { color: var(--candle-down); }
 .liq-usd.short { color: var(--candle-up); }
-.liq-balance { grid-column: 1 / -1; display: flex; gap: 3px; height: 7px; margin: 5px 0 3px; }
+.liq-balance { display: flex; gap: 3px; height: 7px; margin: 0; }
 .liq-balance i { display: block; flex: 1 1 0; min-width: 4px; border-radius: 4px; transition: flex-grow .7s cubic-bezier(.2, .8, .2, 1); }
 .liq-balance .long { background: linear-gradient(90deg, var(--candle-down), color-mix(in srgb, var(--candle-down) 45%, transparent)); box-shadow: 0 0 10px color-mix(in srgb, var(--candle-down) 45%, transparent); }
 .liq-balance .short { background: linear-gradient(90deg, color-mix(in srgb, var(--candle-up) 45%, transparent), var(--candle-up)); box-shadow: 0 0 10px color-mix(in srgb, var(--candle-up) 45%, transparent); }
-.liq-meta { grid-column: 1 / -1; display: flex; justify-content: space-between; gap: 8px; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.liq-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 var(--ph-edge, 10px) 6px; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+/* Over columns the summary is everyone's, a line beside the groups the columns compare: smaller, so the columns' own names and totals lead. */
+.liq-sum.compact .liq-usd { font-size: 16px; }
+/* The side names go where the amounts would not fit beside them (the pane measures: `#fitSummary`); a screen reader still reads them. */
+.liq-sum.tight .liq-side small { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.liq-sum.compact .liq-balance { height: 5px; }
+.liq-sum.compact .liq-balance i { box-shadow: none; }
+.liq-verdict { display: flex; flex-direction: column; align-items: flex-end; min-width: 0; line-height: 1.25; text-align: right; }
+.liq-within { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.liq-whose { font-size: 10.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; white-space: nowrap; }
+.liq-whose:empty { display: none; }
 .liq-ratio { font-weight: 700; white-space: nowrap; color: var(--text); }
 .liq-ratio.long { color: var(--candle-down); }
 .liq-ratio.short { color: var(--candle-up); }
-.pane.liq .liq-range { display: flex; margin: 0 10px 8px; }
-.pane.liq .liq-range[hidden] { display: none; }
-.pane.liq .liq-range button { flex: 1 1 0; min-width: 0; min-height: 34px; font-variant-numeric: tabular-nums; }
+.pane.liq .liq-range { display: flex; flex: 0 1 210px; margin: 0; }
+.pane.liq .liq-range button { flex: 1 1 0; min-width: 0; min-height: calc(var(--ph-ctl-h, 34px) - 4px); padding: 0 2px; font-size: 13px; font-variant-numeric: tabular-nums; }
 .pane.liq .liq-range button.on { background: var(--text); border-color: var(--text); color: var(--panel); font-weight: 650; }
+/* Held sideways (Sol, review 2026-11-29: the tab beside the map had a ladder 119 px tall under its own buttons): the buttons become one strip
+   across the top of both, the kinds with the range and the verdict beside them, and the tab's height goes to its ladder. The pane and its
+   controls are laid out as main's own grid items (display: contents), nothing moved in the page; each rule weighs more than the landscape rules every tab has (main:not([data-tab="map"])). */
+html[data-layout="phone-landscape"] main[data-tab="liq"]:not([data-tab="map"]) { grid-template-rows: auto auto auto auto minmax(0, 1fr) auto; }
+html[data-layout="phone-landscape"] main[data-tab="liq"]:not([data-tab="map"]) > .pane.liq, html[data-layout="phone-landscape"] main[data-tab="liq"]:not([data-tab="map"]) .liq-ctl { display: contents; }
+html[data-layout="phone-landscape"] main[data-tab="liq"]:not([data-tab="map"]) .pane.heat, html[data-layout="phone-landscape"] main[data-tab="liq"]:not([data-tab="map"]) > .dock-grip { grid-row: 4 / -1; }
+/* The six in one row: equal while every name fits, else each at least its name (in the text-mode frame's wider letters, 667 px sideways cut
+   "Everyone | +PnL" to "Everyone | …", which says nothing of what it splits). */
+html[data-layout="phone-landscape"] main[data-tab="liq"]:not([data-tab="map"]) .liq-who { grid-column: 1 / -1; grid-row: 1; grid-template-columns: repeat(6, minmax(min-content, 1fr)); padding: 4px var(--ph-edge) 0; }
+html[data-layout="phone-landscape"] main[data-tab="liq"]:not([data-tab="map"]) .liq-who .liq-cell { min-height: var(--ph-ctl-h, 32px); margin: 0 0 0 -1px; border-radius: 0; }
+html[data-layout="phone-landscape"] main[data-tab="liq"]:not([data-tab="map"]) .liq-who .liq-cell:first-child { margin-left: 0; border-radius: var(--radius) 0 0 var(--radius); }
+html[data-layout="phone-landscape"] main[data-tab="liq"]:not([data-tab="map"]) .liq-who .liq-cell:last-child { border-radius: 0 var(--radius) var(--radius) 0; }
+html[data-layout="phone-landscape"] main[data-tab="liq"]:not([data-tab="map"]) .liq-what { grid-column: 1 / -1; grid-row: 2; justify-self: start; padding: 5px 0 5px var(--ph-edge); }
+html[data-layout="phone-landscape"] main[data-tab="liq"]:not([data-tab="map"]) .liq-what .liq-chip { min-height: var(--ph-ctl-h, 32px); }
+html[data-layout="phone-landscape"] main[data-tab="liq"]:not([data-tab="map"]) .liq-meta { grid-column: 1 / -1; grid-row: 2; justify-self: end; padding: 5px var(--ph-edge) 5px 0; }
+/* Under 800 px sideways the kinds keep their words and drop their marks, so kinds and range share the row whatever the grip. */
+@media (max-width: 799px) { html[data-layout="phone-landscape"] main[data-tab="liq"]:not([data-tab="map"]) .liq-what .liq-chip:not([data-chip="kinds"]) .liq-mark { display: none; } }
+html[data-layout="phone-landscape"] main[data-tab="liq"]:not([data-tab="map"]) .liq-meta .liq-range button { min-height: 30px; }
+html[data-layout="phone-landscape"] main[data-tab="liq"]:not([data-tab="map"]) .liq-meta { gap: 10px; }
+html[data-layout="phone-landscape"] main[data-tab="liq"]:not([data-tab="map"]) .liq-meta > :is(.liq-range, .liq-verdict) { flex: none; }
+html[data-layout="phone-landscape"] main[data-tab="liq"]:not([data-tab="map"]) .liq-meta .liq-range button { flex: none; width: 46px; }
+/* The verdict holds room for its words before the numbers come, so the row's fit (`#fitRow`) is measured with it. */
+html[data-layout="phone-landscape"] main[data-tab="liq"]:not([data-tab="map"]) .liq-verdict { min-width: 12ch; }
+/* Too little room for the kinds and the range on one row (the pane measures it: `#fitRow`): first the kinds close up (compact); then the
+   verdict's words go (crowded: the summary under the range gives both totals; the screen reader's line stays); still too little, the range
+   takes a row of its own under the kinds (stacked), the kinds and the verdict whole again. */
+html[data-layout="phone-landscape"] main[data-tab="liq"]:not([data-tab="map"]) .pane.liq.compact:not(.stacked) .liq-what { gap: 4px; }
+html[data-layout="phone-landscape"] main[data-tab="liq"]:not([data-tab="map"]) .pane.liq.compact:not(.stacked) .liq-what .liq-chip { padding: 0 3px; }
+html[data-layout="phone-landscape"] main[data-tab="liq"]:not([data-tab="map"]) .pane.liq.compact:not(.stacked) .liq-mark { display: none; }
+html[data-layout="phone-landscape"] main[data-tab="liq"]:not([data-tab="map"]) .pane.liq.crowded:not(.stacked) .liq-verdict { min-width: 0; }
+html[data-layout="phone-landscape"] main[data-tab="liq"]:not([data-tab="map"]) .pane.liq.crowded:not(.stacked) .liq-verdict > :is(.liq-whose, .liq-ratio) { display: none; }
+html[data-layout="phone-landscape"] main[data-tab="liq"]:not([data-tab="map"]):has(> .pane.liq.stacked) { grid-template-rows: auto auto auto auto auto minmax(0, 1fr) auto; }
+html[data-layout="phone-landscape"] main[data-tab="liq"]:not([data-tab="map"]):has(> .pane.liq.stacked) .pane.heat, html[data-layout="phone-landscape"] main[data-tab="liq"]:not([data-tab="map"]):has(> .pane.liq.stacked) > .dock-grip { grid-row: 5 / -1; }
+html[data-layout="phone-landscape"] main[data-tab="liq"]:not([data-tab="map"]) .pane.liq.stacked .liq-meta { grid-row: 3; justify-self: stretch; padding: 0 var(--ph-edge) 5px; }
+html[data-layout="phone-landscape"] main[data-tab="liq"]:not([data-tab="map"]) .pane.liq.stacked :is(.liq-note, .liq-flash) { grid-row: 4; }
+/* The range on a row of its own gives up height already: the note keeps to one line (568 px held sideways left the ladder 62 px). */
+html[data-layout="phone-landscape"] main[data-tab="liq"]:not([data-tab="map"]) .pane.liq.stacked .liq-note:not([hidden]) { display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }
+html[data-layout="phone-landscape"] main[data-tab="liq"]:not([data-tab="map"]) .pane.liq.stacked .liq-sum { grid-row: 5; }
+html[data-layout="phone-landscape"] main[data-tab="liq"]:not([data-tab="map"]) .pane.liq.stacked .liq-body { grid-row: 6; }
+html[data-layout="phone-landscape"] main[data-tab="liq"]:not([data-tab="map"]) .pane.liq.stacked .liq-foot { grid-row: 7; }
+html[data-layout="phone-landscape"] main[data-tab="liq"]:not([data-tab="map"]) :is(.liq-note, .liq-flash) { grid-column: 1 / -1; grid-row: 3; padding: 0 var(--ph-edge) 4px; }
+html[data-layout="phone-landscape"] main[data-tab="liq"]:has(.liq-flash:not([hidden])) .liq-note { visibility: hidden; }
+html[data-layout="phone-landscape"] main[data-tab="liq"]:not([data-tab="map"]) .liq-sum { grid-column: 3; grid-row: 4; border-top: 1px solid var(--line); padding-top: 4px; }
+html[data-layout="phone-landscape"] main[data-tab="liq"]:not([data-tab="map"]) .liq-sum .liq-usd { font-size: 16px; }
+html[data-layout="phone-landscape"] main[data-tab="liq"]:not([data-tab="map"]) .liq-body { grid-column: 3; grid-row: 5; }
+html[data-layout="phone-landscape"] main[data-tab="liq"]:not([data-tab="map"]) .liq-foot { grid-column: 3; grid-row: 6; -webkit-line-clamp: 1; }
+html[data-layout="phone-landscape"] main[data-tab="liq"]:not([data-tab="map"]) .liq-foot.wrap { -webkit-line-clamp: 2; }
 .liq-body { position: relative; flex: 1 1 0; min-height: 0; overflow: hidden; background: var(--bg); }
 .liq-body canvas { position: absolute; left: 0; top: 0; touch-action: none; }
 /* The price's pulse: a ring that swells from the price tag and fades, so the ladder reads as live (none for reduced motion). */
@@ -398,8 +541,11 @@ html[data-layout="phone-landscape"] main[data-tab="liq"] > .pane.liq { display: 
 .liq-pulse[hidden] { display: none; }
 @keyframes liq-pulse { 0% { transform: scale(.6); opacity: .7; } 100% { transform: scale(3.4); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .liq-pulse::after { animation: none; opacity: 0; } }
-/* The foot wraps to a second line rather than cutting what it says last (stops as of, the take profits): at most two lines. */
-.liq-foot { padding: 5px 10px 6px; font-size: 11px; line-height: 1.35; color: var(--muted); border-top: 1px solid var(--line); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+/* The foot wraps to a second line rather than cutting what it says last (stops as of, the take profits): at most two lines. It is a step
+   smaller at a time while its words take two (panes/liq-pane.ts `#fitFoot`; Karl, 2026-11-29: "just about one row not two"). */
+.liq-foot.smaller { font-size: 10px; }
+.liq-foot.smallest { font-size: 9px; }
+.liq-foot { padding: 5px 10px 0; margin-bottom: 6px; font-size: 10.5px; line-height: 1.35; color: var(--muted); border-top: 1px solid var(--line); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .liq-foot:empty { display: none; }
 html[data-layout^="phone"] main:is([data-tab="candle"], [data-tab="flow"]) { display: flex; flex-direction: column; }
 html[data-layout^="phone"] main:is([data-tab="candle"], [data-tab="flow"]) .pane.heat, html[data-layout^="phone"] main:is([data-tab="candle"], [data-tab="flow"]) > .dock-grip { display: none; }
@@ -469,6 +615,9 @@ html[data-layout^="phone"] .pane-head strong { font-size: 13px; }
    running delta in the colours of the lines. The map's own span is not among the chips: the view fills the area, with no map to follow. */
 .pane.cvd .pane-head .readout { display: none; }
 html[data-layout^="phone"] .pane.cvd .pane-head { flex-wrap: wrap; gap: 6px 8px; padding: 6px var(--ph-edge) 0; }
+/* The Tape tab's head is one row (its title, Settings, ?): the room above its keys below them too, as the Flow tab's rows under its keys give
+   it (Karl, 2026-11-30: no space between the buttons and the bottom of the row). Sideways the head has its own 4 px above and below. */
+html[data-layout="phone"] .pane.cvd[data-view="trades"] .pane-head { padding-bottom: 6px; }
 html[data-layout^="phone"] .pane.cvd .pane-head strong, html[data-layout^="phone"] .pane.cvd .cvd-span-select, html[data-layout^="phone"] .pane.cvd .cvd-seg button[data-span="map"] { display: none; }
 html[data-layout^="phone"] .pane.cvd .cvd-seg { display: flex; order: 0; flex: 1 1 0; min-width: 0; }
 html[data-layout^="phone"] .pane.cvd .cvd-seg button { flex: 1 1 0; min-width: 0; min-height: var(--ph-ctl-h); padding: 0 2px; font-size: 14px; }
@@ -479,10 +628,18 @@ html[data-layout^="phone"] .pane.bars .pane-head .stats-gear { order: 1; flex: n
 html[data-layout^="phone"] .pane.bars .pane-head:not(.tuned) > strong + button.help { order: 2; margin-left: 0; }
 html[data-layout^="phone"] .pane.cvd .pane-head button.help { order: 2; }
 html[data-layout^="phone"] .pane.cvd .pane-head .readout { display: block; order: 9; flex: 1 0 100%; font-size: 13px; padding: 2px 2px 5px; font-variant-numeric: tabular-nums; }
-/* One view to a tab on a phone (2026-11-14): the Flow tab shows the lines and the Tape tab the list (`CvdPane.phoneView`), so the column's
-   view tabs go (the Flow tab gains their row). The Tape's first row keeps its name before the settings and the help; its menus are the row
-   under it (one row does not fit at 360 px in Italian or Turkish). The readout is the flow lines'. */
+/* A phone's Tape is a tab of its own (2026-11-14; `CvdPane.phoneView`): the Tape's first row keeps its name before the settings and the help;
+   its menus are the row under it (one row does not fit at 360 px in Italian or Turkish). The Flow tab's first row is its two views, Flow and
+   Sizes, as two keys of a finger's size before the settings and the help, and its time spans have the row under them to themselves (Karl,
+   2026-11-29: Sizes "in view", where it was in no menu he could find). The readout is the flow lines'. */
 html[data-layout^="phone"] .pane.cvd .pane-head strong.cvd-views { display: none; }
+html[data-layout^="phone"] .pane.cvd:not([data-view="trades"]) .pane-head strong.cvd-views { display: flex; order: 0; flex: 1 1 0; min-width: 0; max-width: none; overflow: visible; font-size: 15px; }
+html[data-layout^="phone"] .pane.cvd .pane-head strong.cvd-views .cvd-view { flex: 1 1 0; min-width: 0; min-height: var(--ph-ctl-h); padding: 0 6px; font-size: 15px; font-weight: 700; }
+html[data-layout^="phone"] .pane.cvd .pane-head strong.cvd-views .cvd-view[data-view="trades"] { display: none; }
+html[data-layout="phone"] .pane.cvd:not([data-view="trades"]) .cvd-seg { order: 3; flex: 1 0 100%; }
+/* Held sideways the two keys stand at the row's start at their words' width, the spans and the readout after them. */
+html[data-layout="phone-landscape"] .pane.cvd:not([data-view="trades"]) .pane-head strong.cvd-views { flex: 0 0 auto; }
+html[data-layout="phone-landscape"] .pane.cvd .pane-head strong.cvd-views .cvd-view { flex: 0 0 auto; padding: 0 12px; }
 .cvd-phone-title { display: none; }
 html[data-layout^="phone"] .pane.cvd[data-view="trades"] .pane-head .cvd-phone-title { display: block; order: 0; flex: 1 1 0; min-width: 0; align-self: center; padding-left: 2px; font-size: 16px; font-weight: 700; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 html[data-layout^="phone"] .pane.cvd .pane-head .readout[hidden], html[data-layout^="phone"] .pane.cvd .cvd-seg[hidden] { display: none; }
@@ -512,11 +669,11 @@ html[data-layout^="phone"] .pane-head .ctl:has(input[type=checkbox]) { flex-dire
 html[data-layout^="phone"] .pane-head .ctl input[type=checkbox] { width: 20px; height: 20px; margin: 0; }
 html[data-layout^="phone"] .pane-head :is(select, button:not(.help)) { font-size: 14px; min-height: var(--ph-ctl-h); padding: 0 8px; border-radius: var(--radius); }
 /* The "?" is a key like the others, not a small box beside them. */
-html[data-layout^="phone"] :is(.pane-head, .liq-head) button.help { box-sizing: border-box; width: var(--ph-key-w); height: var(--ph-ctl-h); min-height: 0; margin: 0; padding: 0; font-size: 0; line-height: 0; }
+html[data-layout^="phone"] :is(.pane-head, .liq-head, .liq-what) button.help { box-sizing: border-box; width: var(--ph-key-w); height: var(--ph-ctl-h); min-height: 0; margin: 0; padding: 0; font-size: 0; line-height: 0; }
 /* A "?" right after the title goes to the end of the title's line, where it is on every tab (the controls under it, when they do not fit beside it). */
 html[data-layout^="phone"] .pane-head:not(.tuned) > strong + button.help { margin-left: auto; }
 /* It is a key of full size: its touch area is the key itself (the small "?" elsewhere reaches 9 px around it, here over its neighbour). */
-html[data-layout^="phone"] :is(.pane-head, .liq-head) button.help::after { inset: 0; }
+html[data-layout^="phone"] :is(.pane-head, .liq-head, .liq-what) button.help::after { inset: 0; }
 html[data-layout^="phone"] .pane-head .ctl .size-ctl .size-value { width: 76px; min-height: 32px; font-size: 16px; font-weight: 400; letter-spacing: 0; text-transform: none; }
 html[data-layout^="phone"] .pane-head .ctl .size-ctl .size-menu { width: 30px; padding: 0 2px; }
 /* The Order Book's own header: the tab already says "Book", and its choices wrap onto the rows their words need (five side by side cut every value). */

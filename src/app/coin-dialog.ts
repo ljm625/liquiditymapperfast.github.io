@@ -21,9 +21,11 @@ export const scaleText = (scale: number): string => `×${Number(scale.toPrecisio
 
 /**
  * The coin picker: the coins on most of the markets, largest first, with a search. Choosing one loads the page again on it (app/coin.ts),
- * so nothing here changes the running page.
+ * so nothing here changes the running page. `liq`: Liquidation levels are on and have an address to be read from (the Liq tab's own
+ * condition). The picker then says before the choice that they are BTC's alone, above the list, and BTC's row carries their name (Karl,
+ * 2026-11-30: "make it clear upfront that only Bitcoin is supported for certain features").
  */
-export async function openCoinDialog(): Promise<void> {
+export async function openCoinDialog(opts: { liq?: boolean } = {}): Promise<void> {
   const dialog = el('dialog', { class: 'venues coins' });
   const close = el('button', { textContent: t('Close'), onclick: () => dialog.close() });
   dialog.append(el('h3', { textContent: t('Coin') }), el('p', { class: 'muted', textContent: t('Loading…') }));
@@ -39,7 +41,7 @@ export async function openCoinDialog(): Promise<void> {
   const search = el('input', { type: 'search', placeholder: t('Search coins'), ariaLabel: t('Search coins'), autocomplete: 'off', spellcheck: false });
   const rows = el('div', { class: 'coin-list', role: 'listbox' });
   const row = (c: Coin): HTMLElement => el('button', { type: 'button', class: c.coin === here ? 'coin-row on' : 'coin-row', role: 'option', ariaSelected: String(c.coin === here), onclick: () => { dialog.close(); switchCoin(c.coin); } },
-    el('span', { class: 'coin-name', textContent: c.coin }),
+    el('span', { class: 'coin-name' }, c.coin, ...(opts.liq && c.coin === 'BTC' ? [el('span', { class: 'coin-tag', textContent: t('Liq levels') })] : [])),
     el('span', { class: 'muted', textContent: t('{n} of {total} markets', { n: COIN_VENUES.filter(v => c.markets[v]).length, total }) }),
     el('span', { class: 'muted coin-volume', textContent: c.volumeUsd > 0 ? `$${usd(c.volumeUsd)}` : '' }));
   const show = (): void => {
@@ -57,6 +59,7 @@ export async function openCoinDialog(): Promise<void> {
     notes.push(el('p', { class: 'muted', textContent: t('Coins on at least {min} of the {total} markets, largest 24 h volume first. List of {date}.', { min: MIN_MARKETS, total, date: built }) }));
   } else notes.push(el('p', { class: 'muted', textContent: t('The coin list could not be read, so only BTC is offered.') }));
   if (here !== 'BTC') notes.push(el('p', { class: 'muted', textContent: t("Size settings (trade bubbles, absorption, sounds, size rows) follow the coin's volume: on {coin} they are {factor} of BTC's.", { coin: here, factor: scaleText(sizeScale()) }) }));
-  dialog.replaceChildren(el('h3', { textContent: t('Coin') }), search, rows, ...notes, el('div', { class: 'row' }, close));
+  const liqNote = opts.liq ? [el('p', { class: 'coin-liq-note', textContent: t('Liquidation levels are for BTC only for now.') })] : [];
+  dialog.replaceChildren(el('h3', { textContent: t('Coin') }), ...liqNote, search, rows, ...notes, el('div', { class: 'row' }, close));
   if (!compactBar()) search.focus();
 }

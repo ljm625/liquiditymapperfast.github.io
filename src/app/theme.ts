@@ -98,8 +98,12 @@ export const THEME_ORDER = ['light', 'classic', 'latte', 'parchment', 'newsprint
  * (store.ts `autoTheme`) and the Plus page both read it here.
  */
 export const DEFAULT_THEME = 'daylight';
-/** The theme a phone set to dark opens in, and the dark one its light-or-dark key brings first (Karl, 2026-11-01). */
-export const PHONE_DARK_THEME = 'terminal';
+/**
+ * The theme a phone set to dark opens in, and the dark one the light-or-dark key brings first: Dark (Karl, 2026-11-30: "the mobile view should
+ * use the dark mode by default instead of the terminal theme"; Terminal from 2026-11-01). A phone's save from before reads Terminal as it once
+ * (store.ts, revision 9).
+ */
+export const PHONE_DARK_THEME = 'dark';
 
 /** Ids written by earlier builds, mapped to the current ones so a saved choice survives the rename. */
 const THEME_ALIASES: Readonly<Record<string, string>> = { legacyLight: 'light', darkSurf: 'dark', darkTerminal: 'terminal', darkerDark: 'darker' };

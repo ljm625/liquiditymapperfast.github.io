@@ -15,8 +15,8 @@
  * where price will go.
  */
 import { DUE_EVERY_MS, MAX_LEAD_MS, ON_TIME_MS, clockSetBack, nextAskAt, placeSnapshot } from './liq-schedule.ts';
-import { liqLevelsUrl, plusUrls } from './liq-url.ts';
-import { FREE_VIEW, curveOf, ordersShown, takesBeside, viewKey, type LiqView } from './liq-view.ts';
+import { liqLevelsUrl, plusUrls, type LiqGroup } from './liq-url.ts';
+import { FREE_VIEW, curveOf, ordersFamilyOf, ordersShown, takesBeside, viewKey, type LiqView } from './liq-view.ts';
 import { dataLink, withLink } from './plus/link.ts';
 
 /**
@@ -295,6 +295,56 @@ export function addParts(a: HistPart, b: HistPart): HistPart {
   return { long, short };
 }
 
+/** Everyone's part less a group's, bucket by bucket, never under nothing (the files round to whole dollars). */
+export function subtractParts(a: HistPart, b: HistPart): HistPart {
+  const long = new Float64Array(a.long.length), short = new Float64Array(a.short.length);
+  for (let i = 0; i < long.length; i++) { long[i] = Math.max(0, a.long[i]! - (b.long[i] ?? 0)); short[i] = Math.max(0, a.short[i]! - (b.short[i] ?? 0)); }
+  return { long, short };
+}
+
+/**
+ * The −PnL traders' rows (`LiqGroup` 'losing'): for each snapshot both lists hold (by `createdAt`, with the same mark and as many parts),
+ * everyone's row less the profitable traders', part by part; a part either lacks is null, so it draws nothing (never everyone's under their
+ * name). A snapshot only one list holds has no row. A rollup's row is each family's last snapshot of its block, which may not be the same
+ * one: such a block has no row here either. Placed where everyone's row is.
+ */
+export function subtractRows(all: readonly HistRow[], group: readonly HistRow[]): HistRow[] {
+  const theirs = new Map<number, HistRow>();
+  for (const row of group) theirs.set(row.createdAt, row);
+  const out: HistRow[] = [];
+  for (const row of all) {
+    const g = theirs.get(row.createdAt);
+    if (!g || g.mark !== row.mark || g.parts.length !== row.parts.length) continue;
+    out.push({ asOf: row.asOf, createdAt: row.createdAt, fetchedAt: row.fetchedAt, mark: row.mark, parts: row.parts.map((p, i) => { const q = g.parts[i]; return p && q ? subtractParts(p, q) : null; }) });
+  }
+  return out;
+}
+
+/** The families a group's liquidations come from: everyone's, the profitable traders', or both for the −PnL traders (`subtractRows`), everyone's first. */
+export function liqFamiliesOf(group: LiqGroup): LiqFamily[] {
+  switch (group) {
+    case 'all': return ['free'];
+    case 'profitable': return ['groups'];
+    case 'losing': return ['free', 'groups'];
+  }
+}
+/** The same for a group's stops and take profits. */
+export function orderFamiliesOf(group: LiqGroup): LiqFamily[] {
+  switch (group) {
+    case 'all': return ['orders'];
+    case 'profitable': return ['orderGroups'];
+    case 'losing': return ['orders', 'orderGroups'];
+  }
+}
+/** A group's rows of one kind from everyone's and the profitable traders' lists: one of them, or the −PnL traders' made from both. */
+function groupRows(group: LiqGroup, all: readonly HistRow[] | undefined, profitable: readonly HistRow[] | undefined): readonly HistRow[] {
+  switch (group) {
+    case 'all': return all ?? [];
+    case 'profitable': return profitable ?? [];
+    case 'losing': return subtractRows(all ?? [], profitable ?? []);
+  }
+}
+
 /** A day's rows of all positions, checked against the index's buckets: a row of the wrong shape is left out, never drawn. Ordered by fetch time. */
 export function readDay(raw: unknown, edges: readonly number[]): LiqRow[] {
   return readHistRows(raw, edges.length, 'free').map(r => cumulate(r, r.parts[0]!, edges));
@@ -322,12 +372,15 @@ export function bandOnEdge(edges: readonly number[], radius: number): number {
   return i >= 0 && Math.abs(edges[i]! - radius * 100) <= 1e-6 * Math.max(1, radius * 100) ? i : -1;
 }
 
-/** The families a view reads, the first being the one its levels come from: its liquidations' (all positions or groups), and the orders' for stops and take profits. */
+/**
+ * The families a view reads, the first being the one its levels come from: its liquidations' (all positions or groups; both for the −PnL
+ * traders), and the orders' for stops and take profits.
+ */
 export function familiesFor(view: LiqView): LiqFamily[] {
   const out: LiqFamily[] = [];
-  if (view.liq) out.push(view.group !== 'all' ? 'groups' : 'free');
-  // The profitable traders' orders come from their own family, never everyone's under their name.
-  if (ordersShown(view)) out.push(view.group !== 'all' ? 'orderGroups' : 'orders');
+  if (view.liq) out.push(...liqFamiliesOf(view.group));
+  // The profitable traders' orders come from their own family, never everyone's under their name; the −PnL traders' from both.
+  if (ordersShown(view)) out.push(...orderFamiliesOf(view.group));
   return out;
 }
 
@@ -352,6 +405,32 @@ export interface HistShape { edges: readonly number[] | null; holdMs: number; wi
 interface DayEntry { rows: HistRow[]; at: number; busy: boolean; failed: number; wait: number; newest: number; created: number; lead: number; due: number; missing?: boolean; absent?: boolean }
 /** A rollup held. `unreadable`: no read has given a file of it that could be used yet (refused whole, or failed); it is asked again meanwhile. */
 interface RollupEntry { edges: readonly number[]; hours: number; rows: HistRow[]; at: number; busy: boolean; failed: number; wait: number; absent?: boolean; unreadable?: boolean }
+
+/**
+ * Whether two rollups can be read together: the same blocks and the same buckets (the −PnL traders' are one less the other, bucket by bucket;
+ * Liq + stops adds two). One writer makes them all on one grid; a file on another is not put beside them.
+ */
+const sameGrid = (a: Pick<RollupEntry, 'edges' | 'hours'>, b: Pick<RollupEntry, 'edges' | 'hours'>): boolean =>
+  a.hours === b.hours && a.edges.length === b.edges.length && a.edges.every((v, i) => v === b.edges[i]);
+/**
+ * The order families a view goes without while the profitable traders' orders' rollup is not on the server: theirs, and for the −PnL traders
+ * everyone's too, which nothing can be made of without theirs (review: a failed read of everyone's blanked their liquidations in Liq + stops).
+ */
+const skippedWhenAbsent = (view: LiqView, family: LiqFamily): boolean => family === 'orderGroups' || (view.group === 'losing' && family === 'orders');
+/**
+ * The families in the order their files are asked for: the profitable traders' orders first, so that the one file a pass's first probe reads
+ * can tell they are not on the server (their absence decides what a −PnL view draws; Sol r2: everyone's file failing was probed again and
+ * again, and theirs never asked).
+ */
+const probeFirst = (families: readonly LiqFamily[]): LiqFamily[] => [...families.filter(f => f === 'orderGroups'), ...families.filter(f => f !== 'orderGroups')];
+/**
+ * A file with a pass to be asked for (`LiqHistory.#askPaid`): its day (each rollup's counts as the newest), which file it is to the probe
+ * (`key`: a family's days, or its rollup, apart: a failed day leaves the rollup to be tried), and how to ask it (`probe`: the probe's number, 0
+ * when it is not one).
+ */
+interface PaidAsk { day: number; key: string; go: (probe: number) => void }
+/** How long a file a view asked for in probe mode counts as wanted (`LiqHistory.#wanted`): two of the probe's minutes. */
+const WANTED_MS = 2 * RETRY_MS;
 
 /** The rows in force over [t0, t1] of rows ordered by fetch time: every row fetched in it, and the last one before it. */
 function inForce<T extends { fetchedAt: number }>(all: readonly T[], t0: number, t1: number): T[] {
@@ -379,6 +458,11 @@ export class LiqHistory {
   #rollups = new Map<LiqFamily, RollupEntry>();
   /** The rows of a view worked out from the parts held, kept while the parts they came from are the same (`#memo`). */
   #cum = new Map<string, { deps: readonly unknown[]; rows: LiqRow[] }>();
+  /**
+   * The views asked for in the last minute (by key, when), so the rows kept are sized for every pane that reads this history: a second Depth
+   * pane shows another view (depth-copies.ts), and a cap sized for one would be passed, and the rows cleared, on every frame.
+   */
+  #views = new Map<string, number>();
   /** Whether the last `ensure` read the rollups (a view wider than `MAX_DAYS` days, with Plus). */
   #wide = false;
   /**
@@ -395,6 +479,21 @@ export class LiqHistory {
    */
   #paid: 'probe' | 'probing' | 'open' = 'probe';
   #probeWait = -Infinity;
+  /**
+   * The probe on its way: its number and the file it asked for. A reset (the pass changed, the clock stepped back) retires it, and its answer
+   * then changes nothing (Sol r4: a late failure of the old probe closed what the new one had opened, a late success opened it early).
+   */
+  #probeOf: { token: number; key: string } | null = null;
+  #probes = 0;
+  /** The files (`PaidAsk.key`) whose probe failed since the last answered one: the next probe asks another (`#askPaid`). */
+  #probeMissed = new Set<string>();
+  /**
+   * When each file was last due for a view in probe mode: a view whose files have all failed waits while another view wants one that has not
+   * (Sol r4: a second Depth pane's healthy history was never asked, the first pane's broken file probed every minute).
+   */
+  #wanted = new Map<string, number>();
+  /** Goes up at each reset: a failed read asked before one leaves no retry time of the old pass or clock behind. */
+  #resets = 0;
   /** The page's clock minus HyperTracker's, once a snapshot was seen appear (`placeSnapshot`). */
   #offset: number | null = null;
   /** Goes up whenever something new has come. */
@@ -425,12 +524,19 @@ export class LiqHistory {
   accessChanged(): void {
     for (const entry of this.#days.values()) { entry.failed = -Infinity; entry.wait = -Infinity; }
     for (const entry of this.#rollups.values()) { entry.failed = -Infinity; entry.wait = -Infinity; }
-    this.#paid = 'probe'; this.#probeWait = -Infinity;
+    this.#paid = 'probe'; this.#probeWait = -Infinity; this.#probeMissed.clear(); this.#wanted.clear(); this.#probeOf = null; this.#resets++;
     this.version++;
   }
-  /** The first file with a pass after the pass changed was answered (all of them may follow), or not (the next waits a minute). */
-  #probed(ok: boolean, now: number): void {
-    if (ok) { if (this.#paid !== 'open') { this.#paid = 'open'; this.version++; } return; }
+  /**
+   * The probe numbered `token` was answered (all files may follow), or not (the next waits a minute, and asks another file); a probe retired
+   * since, or a file that was not one (0), changes nothing.
+   */
+  #probed(token: number, ok: boolean, now: number): void {
+    const probe = this.#probeOf;
+    if (!token || probe?.token !== token) return;
+    this.#probeOf = null;
+    if (ok) { this.#probeMissed.clear(); if (this.#paid !== 'open') { this.#paid = 'open'; this.version++; } return; }
+    this.#probeMissed.add(probe.key);
     this.#paid = 'probe'; this.#probeWait = now + RETRY_MS;
   }
 
@@ -448,18 +554,23 @@ export class LiqHistory {
       // Every day is read once more: a day the old clock (ahead) counted as read after it ended may not have been, and no read times of the old
       // clock may bracket a snapshot.
       this.#offset = null; this.#indexAt = -Infinity; this.#indexFailed = -Infinity; this.#steps++; this.#probeWait = -Infinity;
+      // The probe on its way is retired: a new one may go at once, and the old one's answer, timed on the old clock, changes nothing (Sol r4).
+      this.#resets++; this.#probeOf = null; this.#wanted.clear(); if (this.#paid === 'probing') this.#paid = 'probe';
       for (const entry of this.#days.values()) { entry.created = now; entry.lead = MAX_LEAD_MS; entry.due = now; entry.failed = -Infinity; entry.wait = -Infinity; entry.at = -Infinity; }
       for (const entry of this.#rollups.values()) { entry.at = -Infinity; entry.failed = -Infinity; entry.wait = -Infinity; }
     }
     this.#lastNow = now;
     const families = familiesFor(view), pass = this.access.pass(now);
+    this.#views.set(viewKey(view), now);
+    for (const [key, at] of this.#views) if (now - at > 60_000 || at > now) this.#views.delete(key);
+    this.#views.set(viewKey(view), now);
     // Nothing paid is asked for without a pass: a Plus view without one is not drawn (the page shows the free view then).
     const wide = pass !== null && !!plusAt && t1 - t0 > MAX_DAYS * DAY_MS;
     if (wide !== this.#wide) { this.#wide = wide; this.version++; }
     // Files with a pass: every one once the first after a change was answered, else the newest alone (`#paid`).
-    const asks: { day: number; go: (probe: boolean) => void }[] = [];
+    const asks: PaidAsk[] = [];
     if (wide) {
-      for (const family of families) if (this.#rollupDue(family, now)) asks.push({ day: Infinity, go: probe => this.#ensureRollup(family, plusAt!.rollup[family === 'orders' ? 'triggers' : family === 'orderGroups' ? 'triggersGroups' : family], pass!, now, changed, probe) });
+      for (const family of probeFirst(families)) if (this.#rollupDue(family, now)) asks.push({ day: Infinity, key: `rollup:${family}`, go: probe => this.#ensureRollup(family, plusAt!.rollup[family === 'orders' ? 'triggers' : family === 'orderGroups' ? 'triggersGroups' : family], pass!, now, changed, probe) });
       this.#askPaid(asks, now);
       return;
     }
@@ -485,7 +596,7 @@ export class LiqHistory {
     const lead = Math.min(lastDay, Math.floor((real - 1) / DAY_MS) * DAY_MS);
     const leadEntry = this.#days.get(`free|${lead}`);
     const waitLead = !onSale && pass === null && lead >= firstDay && lead >= refused && !((leadEntry?.at ?? -Infinity) > -Infinity || leadEntry?.missing === true);
-    for (const family of families) {
+    for (const family of probeFirst(families)) {
       if (family !== 'free' && (pass === null || !plusAt)) continue;
       const dayUrl = family === 'free' ? urls.day : family === 'groups' ? plusAt!.groupsDay : family === 'orderGroups' ? plusAt!.triggersGroupsDay : plusAt!.triggersDay;
       for (let day = firstDay; day <= lastDay; day += DAY_MS) {
@@ -495,11 +606,11 @@ export class LiqHistory {
         // boundary is not asked for at all (the pane says it is closed, `closedBefore`); not on sale it is asked, and only the gate's
         // refusal closes it.
         const paid = family !== 'free' || day < real || day < refused;
-        if (paid && pass !== null) { asks.push({ day, go: probe => this.#ensureDay(family, day, dayUrl, pass, index.edges, now, changed, probe) }); continue; }
+        if (paid && pass !== null) { asks.push({ day, key: `day:${family}`, go: probe => this.#ensureDay(family, day, dayUrl, pass, index.edges, now, changed, probe) }); continue; }
         if (day < refused && day !== recheck) continue;
         if (day < real && onSale && day >= refused) continue;
         if (waitLead && family === 'free' && day < lead) continue;
-        this.#ensureDay(family, day, dayUrl, null, index.edges, now, changed, false);
+        this.#ensureDay(family, day, dayUrl, null, index.edges, now, changed, 0);
       }
     }
     this.#askPaid(asks, now);
@@ -512,22 +623,38 @@ export class LiqHistory {
         this.#days.delete(key);
       }
     }
-    if (this.#cum.size > 4 * (MAX_DAYS + 4)) this.#cum.clear();
+    if (this.#cum.size > 4 * (MAX_DAYS + 4) * Math.max(1, this.#views.size)) this.#cum.clear();
   }
 
-  /** The files with a pass that are due: all of them once the first after a change was answered, else only the newest (and not while it waits). */
-  #askPaid(asks: { day: number; go: (probe: boolean) => void }[], now: number): void {
+  /**
+   * The files with a pass that are due: all of them once the first after a change was answered, else only the newest (and not while it waits).
+   * A probe that failed (a 5xx, no answer) is followed by the newest due file of a family not tried since, so one family's broken file does
+   * not keep the others waiting (Sol r3: the +PnL traders' orders failing, probed again and again, left their liquidations empty). Still one
+   * file at a time and a minute apart; once every family due has failed, they are tried again in turn.
+   */
+  #askPaid(asks: PaidAsk[], now: number): void {
     if (!asks.length) return;
-    if (this.#paid === 'open') { for (const a of asks) a.go(false); return; }
+    if (this.#paid === 'open') { for (const a of asks) a.go(0); return; }
+    for (const a of asks) this.#wanted.set(a.key, now);
     if (this.#paid === 'probing' || now < this.#probeWait) return;
-    this.#paid = 'probing';
-    asks.reduce((best, a) => a.day > best.day ? a : best).go(true);
+    let left = asks.filter(a => !this.#probeMissed.has(a.key));
+    if (!left.length) {
+      // Every file this view asks for failed its probe: a file another view asked for lately that has not goes first, when that view asks
+      // (Sol r4: two Depth panes); with none, these are tried again in turn.
+      for (const [key, at] of this.#wanted) if (now - at > WANTED_MS) this.#wanted.delete(key);
+      if ([...this.#wanted.keys()].some(key => !this.#probeMissed.has(key))) return;
+      this.#probeMissed.clear(); left = asks;
+    }
+    const pick = left.reduce((best, a) => a.day > best.day ? a : best), token = ++this.#probes;
+    this.#paid = 'probing'; this.#probeOf = { token, key: pick.key };
+    pick.go(token);
   }
 
   /**
    * Whether the view asks for the profitable traders' orders and the server has none for some of [t0, t1]: a 404 or a 503 for one of their days,
    * or for their rollup in a wide view. The Depth pane and its Range summary say so and draw the rest of the view (Liq + stops: their
-   * liquidations alone), never everyone's orders in their place. `series` also says it where a snapshot it draws comes from such a day.
+   * liquidations alone), never everyone's orders in their place. `series` also says it where a snapshot it draws comes from such a day. The
+   * −PnL traders' orders are made from theirs, so they are missing there too.
    */
   ordersAbsent(view: LiqView, t0: number, t1: number): boolean {
     if (view.group === 'all' || !ordersShown(view)) return false;
@@ -545,13 +672,13 @@ export class LiqHistory {
     return !(held && (held.busy || now - held.failed < RETRY_MS || now < held.wait || settled || now < held.due));
   }
 
-  #ensureDay(family: LiqFamily, day: number, dayUrl: (day: string) => string, pass: string | null, edges: readonly number[], now: number, changed: () => void, probe: boolean): void {
+  #ensureDay(family: LiqFamily, day: number, dayUrl: (day: string) => string, pass: string | null, edges: readonly number[], now: number, changed: () => void, probe: number): void {
     const key = `${family}|${day}`, held = this.#days.get(key);
     const entry: DayEntry = held ?? { rows: [], at: -Infinity, busy: false, failed: 0, wait: -Infinity, newest: -Infinity, created: 0, lead: 0, due: 0 };
     entry.busy = true; this.#days.set(key, entry);
-    const steps = this.#steps, before = entry.at, onTime = entry.due > 0 && now - entry.due <= ON_TIME_MS && !(entry.failed > entry.at);
+    const steps = this.#steps, resets = this.#resets, before = entry.at, onTime = entry.due > 0 && now - entry.due <= ON_TIME_MS && !(entry.failed > entry.at);
     this.get(dayUrl(dayText(day)), pass).then(raw => {
-      if (probe) this.#probed(true, now);
+      this.#probed(probe, true, now);
       if (this.#index?.edges !== edges || steps !== this.#steps) return;
       // Their orders' file refused (not theirs, or malformed): a failed read, asked again in a minute; what was read of the day before stays.
       const rows = readHistRows(raw, edges.length, family);
@@ -573,14 +700,16 @@ export class LiqHistory {
       // The profitable traders' orders not on the server: none of that day is drawn (what was read of it before included), and that is said
       // until a file comes; asked again when the server says, else in five minutes.
       if (absentAnswer(family, error)) {
-        if (probe) this.#probed(true, now);
+        this.#probed(probe, true, now);
         if (steps !== this.#steps) return;
         entry.absent = true; entry.rows = NONE; entry.wait = absentUntil(error, now); entry.due = 0; this.version++; changed();
         return;
       }
-      entry.failed = now;
       const missing = answeredMissing(error);
-      if (probe) this.#probed(missing, now);
+      this.#probed(probe, missing, now);
+      // Asked before the pass changed or the clock stepped back: no retry time of the old pass or clock is left behind (Sol r4).
+      if (resets !== this.#resets) return;
+      entry.failed = now;
       const wait = (error as { retryAfter?: unknown } | null)?.retryAfter;
       if (typeof wait === 'number' && wait >= 0) entry.wait = now + Math.min(WAIT_MAX_MS, Math.max(WAIT_MIN_MS, wait * 1_000));
       if (missing) { entry.missing = true; entry.wait = Math.max(entry.wait, now + REFUSAL_HOLDS_MS); this.version++; changed(); return; }
@@ -605,12 +734,12 @@ export class LiqHistory {
     return !(held && (held.busy || now - held.failed < RETRY_MS || now < held.wait || now - held.at < ROLLUP_EVERY_MS));
   }
 
-  #ensureRollup(family: LiqFamily, url: string, pass: string, now: number, changed: () => void, probe: boolean): void {
+  #ensureRollup(family: LiqFamily, url: string, pass: string, now: number, changed: () => void, probe: number): void {
     const entry: RollupEntry = this.#rollups.get(family) ?? { edges: [], hours: 4, rows: [], at: -Infinity, busy: false, failed: 0, wait: -Infinity };
     entry.busy = true; this.#rollups.set(family, entry);
-    const steps = this.#steps;
+    const steps = this.#steps, resets = this.#resets;
     this.get(url, pass).then(raw => {
-      if (probe) this.#probed(true, now);
+      this.#probed(probe, true, now);
       if (steps !== this.#steps) return;
       const read = readRollup(raw, family);
       // Refused whole (malformed, or not the family asked for): a failed read, asked again in a minute, and said where nothing else can be drawn
@@ -621,14 +750,16 @@ export class LiqHistory {
     }, (error: unknown) => {
       // Their orders' rollup not on the server: held as none (`series` draws the rest of the view and says it), asked again as a day is.
       if (absentAnswer(family, error)) {
-        if (probe) this.#probed(true, now);
+        this.#probed(probe, true, now);
         if (steps !== this.#steps) return;
         entry.absent = true; entry.rows = NONE; entry.at = -Infinity; entry.wait = absentUntil(error, now); this.version++; changed();
         return;
       }
-      entry.failed = now;
       const missing = answeredMissing(error);
-      if (probe) this.#probed(missing, now);
+      this.#probed(probe, missing, now);
+      // Asked before the pass changed or the clock stepped back: no retry time of the old pass or clock is left behind (Sol r4).
+      if (resets !== this.#resets) return;
+      entry.failed = now;
       const wait = (error as { retryAfter?: unknown } | null)?.retryAfter;
       if (typeof wait === 'number' && wait >= 0) entry.wait = now + Math.min(WAIT_MAX_MS, Math.max(WAIT_MIN_MS, wait * 1_000));
       if (missing) entry.wait = Math.max(entry.wait, now + REFUSAL_HOLDS_MS);
@@ -655,11 +786,8 @@ export class LiqHistory {
    */
   #viewRows(view: LiqView, by: Partial<Record<LiqFamily, HistRow[]>>, edges: readonly number[], block: number | null, absent = false): { rows: LiqRow[]; takes: LiqRow[] } {
     const liq: { row: HistRow; part: HistPart }[] = [];
-    if (view.liq) {
-      const fam = view.group !== 'all' ? 'groups' : 'free';
-      for (const row of by[fam] ?? []) { const part = row.parts[0]; if (part) liq.push({ row, part }); }
-    }
-    const orders = by[view.group !== 'all' ? 'orderGroups' : 'orders'] ?? [], curve = curveOf(view);
+    if (view.liq) for (const row of groupRows(view.group, by.free, by.groups)) { const part = row.parts[0]; if (part) liq.push({ row, part }); }
+    const orders = groupRows(view.group, by.orders, by.orderGroups), curve = curveOf(view);
     const takes = (): LiqRow[] => orders.flatMap(row => row.parts[1] ? [cumulate(row, row.parts[1], edges, true)] : []);
     if (curve === 'takes') return { rows: takes(), takes: [] };
     let main: { row: HistRow; part: HistPart }[];
@@ -683,11 +811,13 @@ export class LiqHistory {
   shape(view: LiqView = FREE_VIEW): HistShape {
     if (!this.#wide) return { edges: this.#index?.edges ?? null, holdMs: LIQ_HOLD_MS, wide: false, failed: null };
     // The profitable traders' orders' rollup not on the server is left out (`series`): the rest of the view is drawn, or it says they are missing.
-    const absent = this.#rollups.get('orderGroups')?.absent === true, families = familiesFor(view).filter(f => !(absent && f === 'orderGroups'));
+    const absent = this.#rollups.get('orderGroups')?.absent === true, families = familiesFor(view).filter(f => !(absent && skippedWhenAbsent(view, f)));
     const held = families.map(f => this.#rollups.get(f)), first = held[0];
-    const ready = !!first && held.every(e => e && e.at > -Infinity && e.edges.length === first.edges.length);
-    // A rollup the view needs that no read has given a usable file of yet: which one, so it is said as not read rather than as loading.
-    const failed = ready ? null : families.find((_f, i) => held[i]?.at === -Infinity && held[i]?.unreadable === true) ?? null;
+    const ready = !!first && held.every(e => e && e.at > -Infinity && sameGrid(e, first));
+    // A rollup the view needs that no read has given a usable file of yet: which one, so it is said as not read rather than as loading; and one
+    // read on another grid than the first (never seen: one writer makes them all), which cannot be put beside it.
+    const failed = ready ? null : families.find((_f, i) => held[i]?.at === -Infinity && held[i]?.unreadable === true)
+      ?? families.find((_f, i) => !!first && first.at > -Infinity && !!held[i] && held[i]!.at > -Infinity && !sameGrid(held[i]!, first)) ?? null;
     return { edges: ready ? first.edges : null, holdMs: first ? first.hours * 3_600_000 + LIQ_HOLD_MS : LIQ_HOLD_MS, wide: true, failed };
   }
 
@@ -695,20 +825,22 @@ export class LiqHistory {
   series(t0: number, t1: number, view: LiqView = FREE_VIEW): HistSeries {
     // Take profits beside the curve are an overlay of their own; on alone they are the rows (Sol, review 2026-11-19: the overlay was cached
     // under one key for both, so a change between them kept an empty or a doubled overlay). Keyed by the order family it reads.
-    const families = familiesFor(view), vk = viewKey(view), beside = takesBeside(view), of: LiqFamily = view.group !== 'all' ? 'orderGroups' : 'orders';
+    // The take profits are keyed by the family their orders come from (the −PnL traders' by both of theirs: `ordersFamilyOf`), and kept while
+    // the lists they are made from are the same.
+    const families = familiesFor(view), vk = viewKey(view), beside = takesBeside(view), of = ordersFamilyOf(view.group), ofs = orderFamiliesOf(view.group);
     if (this.#wide) {
       // The profitable traders' orders' rollup not on the server: held as none, so the rest of the view is drawn rather than waited for (Sol,
       // review 2026-11-19, round 2: wide views stayed "loading").
-      const absent = this.ordersAbsent(view, t0, t1), used = families.filter(f => !(absent && f === 'orderGroups'));
+      const absent = this.ordersAbsent(view, t0, t1), used = families.filter(f => !(absent && skippedWhenAbsent(view, f)));
       const held = used.map(f => this.#rollups.get(f)), first = held[0];
-      if (!first || held.some(e => !e || e.at === -Infinity) || held.some(e => e!.edges.length !== first.edges.length)) return { rows: [], takes: beside ? [] : null, edges: first && first.at > -Infinity ? first.edges : null, holdMs: first ? first.hours * 3_600_000 + LIQ_HOLD_MS : LIQ_HOLD_MS, wide: true, ordersAbsent: absent };
+      if (!first || held.some(e => !e || e.at === -Infinity) || held.some(e => !sameGrid(e!, first))) return { rows: [], takes: beside ? [] : null, edges: first && first.at > -Infinity ? first.edges : null, holdMs: first ? first.hours * 3_600_000 + LIQ_HOLD_MS : LIQ_HOLD_MS, wide: true, ordersAbsent: absent };
       const by: Partial<Record<LiqFamily, HistRow[]>> = {};
       used.forEach((f, i) => { by[f] = held[i]!.rows; });
       if (absent) by.orderGroups = NONE;
       const block = first.hours * 3_600_000, mark = absent ? '|absent' : '';
       const deps = families.map(f => by[f]);
       const rows = this.#memo(`4h|${vk}${mark}`, deps, () => this.#viewRows(view, by, first.edges, block, absent).rows);
-      const takes = beside ? this.#memo(`4h|takes|${of}${mark}`, [by[of]], () => this.#viewRows(view, by, first.edges, block, absent).takes) : null;
+      const takes = beside ? this.#memo(`4h|takes|${of}${mark}`, ofs.map(f => by[f]), () => this.#viewRows(view, by, first.edges, block, absent).takes) : null;
       return { rows: inForce(rows, t0, t1), takes: takes ? inForce(takes, t0, t1) : null, edges: first.edges, holdMs: block + LIQ_HOLD_MS, wide: true, ordersAbsent: absent };
     }
     const index = this.#index;
@@ -725,7 +857,7 @@ export class LiqHistory {
       const by: Partial<Record<LiqFamily, HistRow[]>> = {}, deps: unknown[] = [];
       for (const f of families) { const e = this.#days.get(`${f}|${day}`); by[f] = e?.rows ?? []; deps.push(e?.rows); }
       const dayRows = this.#memo(`${day}|${vk}${mark}`, deps, () => this.#viewRows(view, by, index.edges, null, absent).rows);
-      const dayTakes = beside ? this.#memo(`${day}|takes|${of}${mark}`, [by[of]], () => this.#viewRows(view, by, index.edges, null, absent).takes) : [];
+      const dayTakes = beside ? this.#memo(`${day}|takes|${of}${mark}`, ofs.map(f => by[f]), () => this.#viewRows(view, by, index.edges, null, absent).takes) : [];
       rows.push(...dayRows); takes.push(...dayTakes);
       if (absent) for (const row of [...dayRows, ...dayTakes]) missing.add(row);
     }

@@ -183,3 +183,17 @@ test('a phone\'s Tape tab shows the list of every order by default; the chart is
   saved({ defaultsRev: DEFAULTS_REV, phoneTape: 'waves' }, () => assert.equal(initialState(true, true).phoneTape, 'list', 'anything else'));
   assert.ok(!(LAYOUT_KEYS as readonly string[]).includes('phoneTape'));
 });
+
+test('revision 8: a phone opens with Waves on (Karl, 2026-11-29), and a phone\'s save from before it reads them on once; a desktop keeps solid', () => {
+  assert.ok(DEFAULTS_REV >= 8);
+  saved(null, () => {
+    assert.equal(initialState(true, true).material, 'glass', 'a first visit on a phone');
+    for (const [phone, touch, what] of [[false, false, 'a desktop'], [true, false, 'a narrow window'], [false, true, 'a tablet in the desktop arrangement']] as const) assert.equal(initialState(phone, touch).material, 'solid', what);
+  });
+  saved({ defaultsRev: 7, material: 'solid' }, () => {
+    assert.equal(initialState(true, true).material, 'glass', 'a phone\'s save of revision 7, which wrote solid down unasked, once');
+    assert.equal(initialState(false, false).material, 'solid', 'a desktop\'s save of revision 7');
+  });
+  saved({ defaultsRev: DEFAULTS_REV, material: 'solid' }, () => assert.equal(initialState(true, true).material, 'solid', 'switched off under the new revision: kept'));
+  saved({ defaultsRev: DEFAULTS_REV, material: 'glass' }, () => assert.equal(initialState(false, false).material, 'glass', 'chosen on a desktop: kept'));
+});

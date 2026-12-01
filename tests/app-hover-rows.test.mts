@@ -89,6 +89,17 @@ test('the band says which side is heavier in one line, its totals only where no 
   assert.deepEqual(phone[1]!.runs!.map(r => r.color), ['below', 'below', 'muted', 'above', 'above']);
 });
 
+test('the liquidation card says the take profits on the way to the pointer where the column draws their curve, in the colour of what they do (2026-11-30)', () => {
+  const f = { kind: 'both' as const, side: 'long' as const, lo: 51_850, hi: 51_900, step: 50, level: 53_944_068, total: 53_944_068, split: null, positions: 30, top: 51_861_076,
+    below: 277e6, above: 173e6, pct: '12.1%', totals: false, bandSplit: null };
+  assert.ok(!liqCardLines(f).some(l => l.label === 'Take profits'), 'no curve drawn, no line');
+  const below = liqCardLines({ ...f, takes: 41.5e6 }).at(-1)!;
+  assert.deepEqual([below.label, below.text, below.color], ['Take profits', '$41.5M', 'buy'], 'below the price the shorts\' take profits buy');
+  const above = liqCardLines({ ...f, side: 'short', takes: 12e6 }).at(-1)!;
+  assert.deepEqual([above.label, above.text, above.color], ['Take profits', '$12M', 'sell'], 'above it the longs\' sell');
+  assert.equal(liqCardLines({ ...f, takes: 0 }).at(-1)!.text, '$0', 'none on the way: said as none');
+});
+
 test('the liquidation card: the row\'s levels, what still stands there, the snapshot\'s count and largest, then which side of the band is heavier', () => {
   const f = { kind: 'liq' as const, side: 'long' as const, lo: 51_850, hi: 51_900, step: 50, level: 53_944_068, total: 53_944_068, split: null, positions: 30, top: 51_861_076,
     below: 277e6, above: 173e6, pct: '12.1%', totals: false, bandSplit: null };
@@ -210,8 +221,13 @@ test('the map draws these boxes: the profile from its row and band, the band fro
   assert.match(body('#paintSeam'), /seamSpan\(v\.p0, v\.p1, price, d, step, Math\.min\(MAX_BINS, LIQ_PROFILE_ROWS\)\)/, 'the whole band, within what both groupings hold');
   assert.match(body('#paintSeam'), /const clipped = past && !span;/);
   assert.match(body('#paintLiqColumnMirror'), /standingBins\(s, side, row\.kLo, row\.kHi\)/);
-  assert.match(body('#paintLiqColumnMirror'), /binsBetween\(set\.levels, side, row\.kLo, row\.kHi\)/);
-  assert.match(body('#paintLiqSplit'), /mirrorFrame\(ctx, box\.lines, h => liqSubBoxFrame\(at, subs\[at\]\.x0, pw, ph, this\.#liqHeadH, h\)\)/, 'measured as drawn, wrapped to its frame');
+  // The largest is found by the dollars and said in the page's units (`binsBetween`'s last argument, the levels' coin twin in coins).
+  assert.match(body('#paintLiqColumnMirror'), /binsBetween\(set\.levels, side, row\.kLo, row\.kHi, levels\)/);
+  // In coins the same bins over their own prices (app/units.ts): the levels the card counts are the set's, or their coin twin.
+  assert.match(body('#paintLiqColumnMirror'), /levels = set\.levels && coins \? levelsInCoins\(set\.levels\) : set\.levels/);
+  assert.match(body('#paintLiqSplit'), /mirrorFrame\(ctx, box\.lines, h => liqSubBoxFrame\(at, atSub\.x0, pw, ph, this\.#liqHeadH, h\)\)/, 'measured as drawn, wrapped to its frame');
+  // The sub-column under the pointer, of two or three (Everyone | +PnL | −PnL): its box keeps left of it, as the right half's does.
+  assert.match(body('#paintLiqSplit'), /at = hv\?\.x !== undefined \? subIndexAt\(hv\.x, x0, W, n\) : 0, ms = stands\[at\] \?\? null, mset = sets\[at\] \?\? null, atSub = subs\[at\]!;/);
   // The book's band reaches the verdict the right way round: the bids below the price, the asks above it (`depthBand`'s below and above).
   assert.match(profile, /const G = b\.grid, \{ above, below, loBin, hiBin \} = b;/);
   assert.match(profile, /depthBandLines\(\{ bid: below, ask: above, /);

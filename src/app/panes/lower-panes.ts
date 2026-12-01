@@ -5,7 +5,7 @@ import { TIMEFRAMES, type DepthAnswer, type Hub } from '../hub.ts';
 import { DEPTH_PRESETS, LENS_KINDS, LENS_MAX, bandEditText, bandText, bandsOf, parseBands, type DepthPreset, type DepthSettings, type LensKind } from '../depth-settings.ts';
 import { DEFAULT_BAR_STATS, type Store, type AppState, type OiBar, type CandleRow } from '../store.ts';
 import { chainedOi, heldOiAt, oiChangeByTime, oiDeltas, oiPartsUntil, oiSumOf, oiUsdChangeByTime, oiVenuesAt, type OiPart, type OiVenue } from '../oi-change.ts';
-import { anomalies, type HighlightOptions } from '../anomaly.ts';
+import { anomalies, type Anomalies, type HighlightOptions } from '../anomaly.ts';
 import { venueLabel } from '../venues.ts';
 import { kindOf } from '../scope.ts';
 import { bookCountOutOf, bookEmptyMessage, bookIds, bookMarketIds } from '../book-markets.ts';
@@ -14,7 +14,7 @@ import { ASKS, BIDS, DepthBars, fitsBars, neededBars, pixelFlags, sideFlags } fr
 import type { View } from '../view.ts';
 import { clock, price as fmtPrice, usd } from '../format.ts';
 import { gutter, leftGutter, timeTicks, AXIS_W, type HeatPane } from './heat-pane.ts';
-import { BAR_STATS, GROUP_SHORT, GROUP_TITLES, HEAD_H, PRESETS, coverageOf, csvCell, dayStartOf, deviation, enabledStats, liquidationBuckets, pinnedLines, pinsAfterClick, rowScale, statCellLines, statDef, strength, tableBands, viewCellLines, type StatCell, type StatDef, type StatGroup, type StatInput, type StatTone, type TableBand, type ViewCell } from './bar-stats.ts';
+import { BAR_STATS, GROUP_SHORT, GROUP_TITLES, HEAD_H, PRESETS, coverageOf, csvCell, csvHead, statTitle, dayStartOf, deviation, enabledStats, liquidationBuckets, pinnedLines, pinsAfterClick, readsRows, coinRunOf, rowScale, statCellLines, statDef, strength, tableBands, viewCellLines, type StatCell, type StatDef, type StatGroup, type StatInput, type StatTone, type TableBand, type ViewCell } from './bar-stats.ts';
 import { resolveZone } from '../traded/settings.ts';
 import { resetKeys } from '../delta/candles.ts';
 import { liquidationCover, type LiquidationDays } from '../liq-days.ts';
@@ -25,30 +25,34 @@ import { barAt, columnAt, depthCardLines, depthColumns, depthKey, depthRankBrief
 import { LiqHistory, bandIndex, bandOnEdge, type LiqRow } from '../liq-history.ts';
 import { TAKE_DASH, type LevelsKind } from '../liq-levels.ts';
 import { bidAskKey, depthBuyLessSell, depthOrderSides, levelsOrderSide, type DepthSides } from '../order-side.ts';
-import { curveOf, groupTitle, kindName, levelsDescription, liveDepthView, liveSplit, viewKey, type LiqView } from '../liq-view.ts';
-import { toggleLevels } from '../levels-control.ts';
-import { ordersAbsent, readFailed } from '../liq-words.ts';
+import { curveOf, groupTitle, kindName, levelsDescription, viewKey, type LiqView } from '../liq-view.ts';
+import { closeLevels, levelsOpen, toggleLevels } from '../levels-control.ts';
+import { firstDepthSetup, type DepthSetup } from '../depth-setup.ts';
+import { depthName } from '../depth-copies.ts';
+import { depthUnderSplit, ordersAbsent, readFailed } from '../liq-words.ts';
 import { wrapText } from '../text-fit.ts';
 import { FREE_DAYS, FREE_PASS, freeFrom, plusFree, plusOnSale } from '../plus/config.ts';
 import { plus } from '../plus/pass.ts';
 import { togglePlus } from '../plus/panel.ts';
 import type { StatOptions } from '../stat-options.ts';
 import { el } from '../dom.ts';
-import { addTune, settingsIcon } from '../pane-tune.ts';
+import { addTune, settingsIcon, type Tune } from '../pane-tune.ts';
 import { PaneTable, headed, ratioCell, ratioFigure, sideRatio, tableInk, tableLines, tableRowCap, type TableCell, type TablePlace, type TableRoom } from './pane-table.ts';
 import { isPhone } from '../device.ts';
 import { BandLayer, LitPainter, bandUnder, depthLook, type LitBand } from './depth-look.ts';
+import { depthZoneOn, ringOf, sameZone, type DepthZone } from '../depth-zone.ts';
 import { lensWeights, logBend, logShare, logValue, moneyAt, warpColumns, type LensSpec } from './depth-lens.ts';
 import { DepthHistory, RANK_FINE_MS, cannotRank, rankAt, rankKind, rankValue, type BandRank, type RankSide } from '../depth-history.ts';
 import { niceTicks } from '../cvd/hero.ts';
 import { button, checkRow, heading, note, numberRow, selectRow, sizeControl, sizeRow, sortableList, switchRow, togglePanel, type Panel } from '../ui.ts';
 import { COMMON_SIZES, SIZE_FLOOR_USD, SIZE_MAX_USD, sizeText } from '../sizes.ts';
-import { imbalanceAxis, ltPartAt, shownBy, type LtParts, type LtSeries } from '../lt.ts';
+import { imbalanceAxis, ltInCoins, ltPartAt, ltPrices, shownBy, type LtParts, type LtSeries } from '../lt.ts';
 import { LT_HALF_LIVES } from '../../shared/lt-sample.ts';
 import { GestureRecognizer, bindTouch, type GestureHandlers, type Pt } from '../touch.ts';
 import { panelSwitchRow, panelSwitchOn, panelSwitchTip, setPanelSwitch } from '../sound/panel.ts';
 import { t, tn } from '../i18n.ts';
 import { currentCoin, scaledUsd, unscaledUsd } from '../coin.ts';
+import { inCoins, unitFloor, unitName, units as pageUnits } from '../units.ts';
 import { fetchOiHistory, webGet } from '../../shared/history.ts';
 import { aggregateOi } from '../../shared/series.ts';
 import { BAR_CUT_H, BAR_CUT_PX, barScale, cutGap } from '../bar-scale.ts';
@@ -56,17 +60,18 @@ import { OiLongHistory, oiLongChain, oiLongPeriod, oiLongSeamOf, type OiLongAnch
 import { binanceOiArchive } from '../../shared/oi-archive.ts';
 import { drawnStart, groupChanges, groupCandles, groupParts, groupUsd, groupVenues, groupWho, takerSidedShare, type OiGrouped } from './oi-group.ts';
 import { stripTimeframe } from '../measures/volume-strip.ts';
-import { DRAG_MIN_PX, selects } from '../range/selection.ts';
+import { DRAG_MIN_PX, selects, type RangePane } from '../range/selection.ts';
 import type { RangeTool } from '../range/tool.ts';
 import type { FlowBook } from '../flow-book.ts';
 import { buildOiMarketsPanel, marketPicker } from '../market-picker.ts';
 import { pageNow, replaying } from '../replay/clock.ts';
 import { coinSize, coinText, nlnsWhoLines, whoParts, type NlnsCandle } from '../delta/nlns.ts';
 import type { NlnsSource } from '../delta/nlns-source.ts';
-import { pixelRatio, sharpens } from '../pixel-ratio.ts';
+import { pixelRatio, sharpens, unsharpen } from '../pixel-ratio.ts';
 import { candleSplitStyles, emphasisFloor, medianRow } from '../traded/emphasis.ts';
 import type { OiPaneHeld } from '../range/oi-lines.ts';
 import type { BarsPaneHeld } from '../range/bars-lines.ts';
+import type { Bar } from './footprint.ts';
 import { ltHeldKey, type LtPaneHeld } from '../range/lt-lines.ts';
 import { depthHeldKey, type DepthPaneHeld } from '../range/depth-lines.ts';
 
@@ -110,6 +115,20 @@ export abstract class TimePane {
   }
   /** Let go of a finger's pin and of the pointer: the pane's card goes at its next drawing (a pane left drawn under a maximized map, review r3). */
   dismiss(): void { if (this.#pinned) this.#unpin(); this.pointer = null; this.invalidate(); }
+  /** Its name for the hover and the Range tool (`id`). */
+  protected get paneSource(): RangePane { return this.#source; }
+  /**
+   * Take the pane off the page for good (a second Depth pane closed, depth-copies.ts): nothing of it is sized, drawn or watched any more, and its
+   * cards go with it.
+   */
+  protected dispose(): void {
+    this.#covered = true; this.#endPan();
+    if (this.#frame) { cancelAnimationFrame(this.#frame); this.#frame = 0; }
+    if (this.#pinned) this.#unpin();
+    this.undrawn();
+    this.#resizer.disconnect(); unsharpen(this.#sharp);
+    this.root.remove();
+  }
   get #left(): number { return leftGutter(this.store.state); }
   protected palette = PALETTES.light!;
   #frame = 0;
@@ -123,7 +142,10 @@ export abstract class TimePane {
    */
   #pan: { id: number; x0: number; x: number; moved: boolean } | null = null;
   #pinned: Pt | null = null;
-  #source: 'depth' | 'oi' | 'lt' | 'bars' | 'delta' | 'ls' | 'funding' | 'script' | 'sizes';
+  #source: RangePane;
+  /** What sizes and draws it for a sharp picture, and what watches its canvas's size: let go of when the pane is taken off the page (`dispose`). */
+  readonly #sharp: { resize(): void; paint(): void };
+  readonly #resizer: ResizeObserver;
   /** Where the pointer (or the pinned finger) is, in the page, for a popup that is a page element rather than canvas drawing. */
   protected pointer: { x: number; y: number } | null = null;
   /** The Range tool (set by the page), and a stretch of time being selected here: where the drag began, and where a finger last was. */
@@ -131,14 +153,20 @@ export abstract class TimePane {
   #selecting: { x: number; id: number } | null = null;
   #touchSelect: { start: Pt; at: Pt } | null = null;
 
-  constructor(host: HTMLElement, protected store: Store, protected view: View, cls: string) {
+  /**
+   * `cls` names its kind (its class and, unless `id` is given, its name for the hover and the Range tool); a second pane of a kind has a name of
+   * its own (`id`: a Depth pane's copy, `depth:2`, depth-copies.ts), so the pointer over one is not taken for the pointer over the other.
+   */
+  constructor(host: HTMLElement, protected store: Store, protected view: View, cls: string, id: RangePane = cls as RangePane) {
     this.root.className = `pane ${cls}`; this.head.className = 'pane-head';
     this.root.append(this.head, this.canvas); host.append(this.root);
     this.ctx = this.canvas.getContext('2d')!;
-    new ResizeObserver(() => this.#resize()).observe(this.canvas);
+    this.#resizer = new ResizeObserver(() => this.#resize());
+    this.#resizer.observe(this.canvas);
     // A pane that is not shown keeps its canvas of no size: drawing it would draw nothing.
-    sharpens({ resize: () => this.#resize(), paint: () => { if (!this.#covered && this.canvas.getBoundingClientRect().width > 0) this.#prepare(); } });
-    const source = this.#source = cls as 'depth' | 'oi' | 'lt' | 'bars' | 'delta' | 'ls' | 'funding' | 'script' | 'sizes';
+    this.#sharp = { resize: () => this.#resize(), paint: () => { if (!this.#covered && this.canvas.getBoundingClientRect().width > 0) this.#prepare(); } };
+    sharpens(this.#sharp);
+    const source = this.#source = id;
     // A drag across a pane selects a stretch of time for the Range tool while it is armed, or with Ctrl (Cmd on a Mac) held. Otherwise a drag with
     // the main button moves the time axis the panes share with the map, as a finger's does: not from a table's rows it chooses (`ownsPress`), and
     // only once it has gone DRAG_MIN_PX, so a click (a table's row, a Bar stats candle) and a double click (maximize) stay what they were.
@@ -399,6 +427,8 @@ type LiqSeries = {
   key: string; series: { t0: number; t1: number; w: number; radii: readonly number[]; answer: DepthAnswer }; rowAt: Int32Array; rows: LiqRow[];
   /** The history bucket each band reads (-1: none), and the bands asked beyond its reach (or, from the rollups, not one of their bands). */
   idx: number[]; omitted: number[];
+  /** The buckets' outer edges (percentages of the mark): a band's figure reaches `edges[idx[j]]`, where the map shades it (depth-zone.ts). */
+  edges: readonly number[];
   /** The stretch of the view whose history is Plus and closed to this visitor (`LiqHistory.closedBefore`), from where the recording begins, or null. */
   closed: { from: number; to: number } | null;
   /** Where what is closed to this visitor ends (`LiqHistory.closedBefore`, not cut to the view, so a view wholly closed draws and reads nothing), or -Infinity. */
@@ -412,8 +442,11 @@ type LiqSeries = {
   /** The take profits' rows, which the table and the header read at a moment as they read `rows` (null: none drawn). */
   takeRows: LiqRow[] | null;
 };
-/** A difference as the Depth pane writes it, with its sign (a minus sign, not a hyphen). */
-const signedText = (value: number): string => `${value >= 0 ? '+' : '−'}${usd(Math.abs(value))}`;
+/**
+ * A difference as the Depth pane and the Liquidity Tracker's header write it, with its sign (a minus sign, not a hyphen): in the page's units
+ * (units.ts), dollars as the page writes them, coins as the tables do (`tableSigned`: three significant figures, a fraction never 0).
+ */
+const signedText = (value: number): string => inCoins() ? tableSigned(value) : `${value >= 0 ? '+' : '−'}${usd(Math.abs(value))}`;
 /** A readout figure's class where it is buying less selling: the buy colour above zero, the sell colour below, none at zero (never the plain text
  * colour for a figure that leans: in Terminal that is the buy colour whatever the sign; Karl, 2026-11-22). */
 const leanClass = (value: number): string => value > 0 ? ' class="bid"' : value < 0 ? ' class="ask"' : '';
@@ -461,6 +494,12 @@ function lensIcon(): SVGSVGElement {
  * lightest outside, with the widest band's edge outlined. The table at the right reads every band at the pointer's time (else the newest), a
  * click on a row brings that band forward (drawn with the ones inside it, at its own scale, and judged by Highlights), and the header reads it.
  */
+/** The liquidation levels' history every Depth pane reads (made at the first one's start), and the panes told when an answer lands. */
+let sharedDepthHistory: LiqHistory | null = null;
+const depthHistoryListeners = new Set<() => void>();
+const depthHistory = (): LiqHistory => sharedDepthHistory ??= new LiqHistory(undefined, { freeFrom, onSale: plusOnSale, pass: now => plusFree() ? FREE_PASS : plus().pass(now), refused: pass => { if (!plusFree()) plus().refused(pass); } });
+const depthHistoryChanged = (): void => { for (const listener of depthHistoryListeners) listener(); };
+
 export class DepthPane extends TimePane {
   #series: { t0: number; t1: number; w: number; radii: readonly number[]; answer: DepthAnswer; ids?: readonly string[]; answeredAt?: number } | null = null;
   /** How far the liquidation history's buckets reach (a fraction of the price), once its index is read: bands past it are not drawn. */
@@ -472,21 +511,22 @@ export class DepthPane extends TimePane {
   /** What the pane drew last, for its Range summary (range/depth-lines.ts): the same object while that does not change. */
   #held: DepthPaneHeld | null = null;
   get rangeHeld(): DepthPaneHeld | null { return this.#held; }
-  /** What a snapshot of the pane is for, now: the source, the books counted (the order book's: Venues) and the bands. */
+  /** What a snapshot of the pane is for, now: the source, the books counted (the order book's: Venues, the page's one choice) and the bands. */
   rangeKey(state: AppState): string {
-    if (state.depthSource !== 'liq') return depthHeldKey('book', bookIds(state), bandsOf(state.depthBands));
+    const setup = this.setup;
+    if (setup.source() !== 'liq') return depthHeldKey('book', bookIds(state), bandsOf(setup.bands('book')));
     // Liquidation levels: what they show, and the bands the pane draws: those within the history's reach once it is known, or as last drawn
     // for this view and these bands (the rollups have bands of their own: `#liqSeries`).
-    const reach = this.#liqReach, bands = bandsOf(state.liqBands), view = viewKey(liveDepthView(state.liqLevels)), drawn = this.#liqDrawn;
+    const reach = this.#liqReach, bands = bandsOf(setup.bands('liq')), view = viewKey(setup.view()), drawn = this.#liqDrawn;
     const radii = drawn?.key === `${view}|${bands.join(',')}` ? drawn.radii : reach === null ? bands : bands.filter(r => r <= reach * (1 + 1e-9));
     return depthHeldKey('liq', [], radii, view);
   }
   /** Why the liquidation levels have nothing to sum up, or '': another coin, or every band beyond the history's reach. */
-  rangeEmpty(state: AppState, coin: string): string {
-    if (state.depthSource !== 'liq') return '';
+  rangeEmpty(coin: string): string {
+    if (this.setup.source() !== 'liq') return '';
     if (coin !== 'BTC') return t('Liquidation levels are for BTC only for now.');
     const reach = this.#liqReach;
-    if (reach !== null && !bandsOf(state.liqBands).some(r => r <= reach * (1 + 1e-9))) return t('Liquidation levels reach ±{pct} % at most.', { pct: reach * 100 });
+    if (reach !== null && !bandsOf(this.setup.bands('liq')).some(r => r <= reach * (1 + 1e-9))) return t('Liquidation levels reach ±{pct} % at most.', { pct: reach * 100 });
     return this.#liqSay;
   }
   #publish(held: DepthPaneHeld | null): void { if (held !== this.#held) { this.#held = held; this.rangeChanged(); } }
@@ -508,6 +548,8 @@ export class DepthPane extends TimePane {
   /** The band under the pointer, lit with its neighbours (depth-look.ts), and the one lit last (kept while the pointer stays near its edges). */
   readonly #litPainter = new LitPainter();
   #lit: LitBand | null = null;
+  /** The lit band as the map shades it (depth-zone.ts), worked out by this drawing (null: none lit) and shared once it is done (`#shareZone`). */
+  #zone: DepthZone | null = null;
   /** Each band's history at a fixed step (depth-history.ts), read once the order book's table or card wants a rank, for where a reading stands in it. */
   readonly #bandHistory = new DepthHistory((ids, from, to, step) => this.hub.source.columns(ids, from, to, step, true), () => this.invalidate(), () => this.hub.sourceNow());
   get bandHistory(): DepthHistory { return this.#bandHistory; }
@@ -518,7 +560,6 @@ export class DepthPane extends TimePane {
   readonly #preset = document.createElement('select');
   readonly #edit = document.createElement('button');
   readonly #scale = document.createElement('select');
-  readonly #units = document.createElement('select');
   readonly #tableBox = document.createElement('input');
   /** The lens (depth-lens.ts) on the plot's top left: its switch, its kind and its strength, the strength's figure beside it. */
   readonly #lensRoot = el('div', { class: 'depth-lens' });
@@ -540,7 +581,9 @@ export class DepthPane extends TimePane {
   /** The liquidation levels' history (liq-history.ts), read a UTC day at a time while the pane shows Liquidation levels. */
   // The server's boundary decides what goes with a pass, sale or no sale. While Plus is not on sale the page closes nothing by itself: every
   // day is asked for, and only the gate's own refusal closes one (and the days before it).
-  readonly #history = new LiqHistory(undefined, { freeFrom, onSale: plusOnSale, pass: now => plusFree() ? FREE_PASS : plus().pass(now), refused: pass => { if (!plusFree()) plus().refused(pass); } });
+  // One history for every Depth pane (depth-copies.ts): they share the map's time axis and read the same files, so a second pane asks for
+  // nothing the first holds; an answer that lands redraws them all (`depthHistoryChanged`).
+  readonly #history = depthHistory();
   /** The Liquidation levels series last built, with the row in force in each pixel column, kept until the history, the view or the bands change. */
   #liq: LiqSeries | null = null;
   /**
@@ -549,18 +592,37 @@ export class DepthPane extends TimePane {
    */
   readonly #lock = el('button', { type: 'button', class: 'plus-lock', hidden: true });
   #lockAt: number | null = null;
-  constructor(host: HTMLElement, store: Store, view: View, private hub: Hub) {
-    super(host, store, view, 'depth');
+  /**
+   * Its setup (depth-setup.ts): the page's own keys for the first Depth pane, its own record for a copy (depth-copies.ts). Nothing of the pane's
+   * setup is read but through here.
+   */
+  readonly setup: DepthSetup;
+  /** What a copy lets go of when it is taken off the page (`destroy`): the membership's listener and the header's fold. */
+  #offPlus: () => void = () => {};
+  #tune: Tune | null = null;
+  readonly #onHistory = (): void => this.invalidate();
+  constructor(host: HTMLElement, store: Store, view: View, private hub: Hub, setup: DepthSetup = firstDepthSetup(store)) {
+    super(host, store, view, 'depth', setup.id);
+    this.setup = setup;
+    depthHistoryListeners.add(this.#onHistory);
     this.#bars = new DepthBars((ids, from, to, stepMs) => hub.source.columns(ids, from, to, stepMs));
-    this.head.innerHTML = `<strong>${t('Depth')}</strong><span class="readout"></span>`;
+    // A copy is named by its number ("Depth 2"), so the panes, the Range tool's list and a closed pane's undo tell them apart.
+    const name = depthName(setup.n);
+    this.head.innerHTML = `<strong></strong><span class="readout"></span>`;
+    this.head.querySelector('strong')!.textContent = name;
     this.head.querySelector('strong')!.after(helpButton('depthPane'));
     // What the bands add up: the order book's resting orders, or the liquidation levels of Hyperliquid's BTC positions.
     const source = el('label', { class: 'ctl', tip: t('What the bands add up: the order book\'s resting bids and asks, or the liquidation levels of Hyperliquid\'s BTC positions (longs below the price, shorts above), from HyperTracker about every 30 minutes.') }, t('Source'));
     this.#source.append(new Option(t('Order book'), 'book'), new Option(t('Levels'), 'liq'));
-    this.#source.onchange = () => this.store.set({ depthSource: this.#source.value === 'liq' ? 'liq' : 'book' });
+    this.#source.onchange = () => this.setup.setSource(this.#source.value === 'liq' ? 'liq' : 'book');
     source.append(this.#source);
     this.#levelsButton.setAttribute('aria-haspopup', 'dialog'); this.#levelsButton.setAttribute('aria-expanded', 'false');
-    this.#levelsButton.onclick = () => { toggleLevels(this.#levelsButton, this.store); };
+    // The first pane opens the page's one choice (the liquidation column's too); a copy its own, which has no columns to split.
+    // The first pane draws one series whatever the split (`depthView`): its control says what, and under a split of traders why. Either's
+    // foot offers more Depth panes in words (`levelsOffers`: a pane for each column of a split, or another like this one).
+    this.#levelsButton.onclick = () => {
+      toggleLevels(this.#levelsButton, this.setup.levels(), this.setup.first ? { oneSeries: () => { const under = this.setup.allUnder(); return under ? depthUnderSplit(under) : ''; }, depthFrom: this.setup.id } : { hideSplit: true, depthFrom: this.setup.id });
+    };
     // Whose books: the venues switched on, the chart market's, or the markets chosen (shared with the Liquidity Tracker).
     this.#venues = new BookVenues(store);
     // The bands: a preset, or the person's own (Edit… opens them in a panel).
@@ -580,10 +642,7 @@ export class DepthPane extends TimePane {
     this.#scale.append(new Option(t('Linear'), 'linear'), new Option(t('Detail'), 'detail'));
     this.#scale.onchange = () => this.#set({ scale: this.#scale.value === 'detail' ? 'detail' : 'linear' });
     scale.append(this.#scale);
-    const units = el('label', { class: 'ctl', tip: t('Dollars, or the coin: each price level\'s dollars over its own price.') }, t('Units'));
-    this.#units.append(new Option('USD', 'usd'), new Option(currentCoin().coin, 'coin'));
-    this.#units.onchange = () => this.#set({ units: this.#units.value === 'coin' ? 'coin' : 'usd' });
-    units.append(this.#units);
+    // Dollars or the coin is the page's choice (units.ts, issue 9: the top bar's USD / coin button), not the pane's.
     const table = el('label', { class: 'ctl', tip: `${t('Each band\'s bids, asks and their difference in a table on the pane, at the pointer\'s time or the newest. Click a row to bring that band forward.')} ${t('× in the table is how many times the larger side is the smaller, in its colour: 2.50× is two and a half times as much on that side; ∞, the other side has none.')}` });
     this.#tableBox.type = 'checkbox'; this.#tableBox.onchange = () => this.#set({ table: this.#tableBox.checked });
     table.append(this.#tableBox, t('Table'));
@@ -609,15 +668,28 @@ export class DepthPane extends TimePane {
     bell.append(this.#bell, t('Sound')); setTip(bell, panelSwitchTip('depthPane'));
     this.#bellLabel = bell;
     // The switches last, the table's at the right end (as on every pane).
-    this.head.append(source, this.#levelsButton, this.#venues.root, group, scale, units, bell, table);
+    this.head.append(source, this.#levelsButton, this.#venues.root, group, scale, bell, table);
     this.root.append(this.#lensRoot);
     this.syncSound(); this.#sync(); this.#placeLens();
     // On a phone the source stays in the row and the rest waits behind the key (pane-tune.ts); on a desktop the venues fold last.
-    addTune(this.head, [this.#venues.root, group, scale, units, bell, table], t('Depth'), { fold: true });
+    this.#tune = addTune(this.head, [this.#venues.root, group, scale, bell, table], name, { fold: true });
     this.#lock.onclick = () => { togglePlus(this.#lock); };
     this.root.append(this.#lock);
     // A pass that comes or goes opens or closes the older days: the series is built again from what may now be read.
-    plus().subscribe(() => { this.#history.accessChanged(); this.#liq = null; this.invalidate(); this.rangeStale(); });
+    this.#offPlus = plus().subscribe(() => { this.#history.accessChanged(); this.#liq = null; this.invalidate(); this.rangeStale(); });
+  }
+  /** Its name: "Depth", or a copy's "Depth 2". */
+  get title(): string { return depthName(this.setup.n); }
+  /**
+   * Take a copy off the page for good (closed: depth-copies.ts): its levels control and its bands' panel close, it stops listening for the
+   * membership and the shared history, and nothing of it is drawn or watched any more.
+   */
+  destroy(): void {
+    if (levelsOpen(this.#levelsButton)) closeLevels(false);
+    this.#panel?.close();
+    this.#offPlus(); depthHistoryListeners.delete(this.#onHistory);
+    this.#tune?.dispose(); this.#card.remove(); this.#venues.close();
+    this.dispose();
   }
   /** The lock at the near end of the closed stretch, under the header and inside the plot; out of sight when nothing in view is closed. */
   #placeLock(): void {
@@ -641,24 +713,25 @@ export class DepthPane extends TimePane {
   /** Show the depth sound's switch as the settings have it (it is also in the Sounds panel). */
   syncSound(): void { this.#bell.checked = panelSwitchOn(this.store, 'depthPane'); }
   /** The bands of the source shown. */
-  #settings(): DepthSettings { const state = this.store.state; return state.depthSource === 'liq' ? state.liqBands : state.depthBands; }
+  #settings(): DepthSettings { return this.setup.bands(this.setup.source()); }
   #sync(): void {
-    const liq = this.store.state.depthSource === 'liq', s = this.#settings();
+    const liq = this.setup.source() === 'liq', s = this.#settings();
     this.#source.value = liq ? 'liq' : 'book';
     // The levels show what the page's one choice says (`liq-view.ts`) as with no split (`depthView`): the button beside the Source names the
     // curve and opens the choice.
-    const view = liveDepthView(this.store.state.liqLevels), caption = kindName(curveOf(view));
+    const view = this.setup.view(), caption = kindName(curveOf(view));
     this.#levelsButton.hidden = !liq;
     if (this.#levelsButton.textContent !== caption) this.#levelsButton.textContent = caption;
     // Split is the column's and the stripe's (owner's rule, 2026-11-20): Liquidations | Stops draws here as Liq + stops, and Everyone |
     // Profitable as everyone's levels, which the tip says.
-    const split = liveSplit(this.store.state.liqLevels)?.split === 'groups' ? `${t("Under Everyone | +PnL the Depth pane draws everyone's levels.")} ` : '';
+    const under = this.setup.allUnder(), split = under ? `${depthUnderSplit(under)} ` : '';
     setTip(this.#levelsButton, `${split}${levelsDescription(view)} ${t('Press to choose what the levels show.')}`);
     // The depth sound and the venues are the order book's: they have nothing to say about liquidation levels.
-    if (this.#bellLabel) this.#bellLabel.hidden = liq;
+    // The depth sound is judged on the first pane's bands: a copy has no switch for it (it is in the Sounds panel too).
+    if (this.#bellLabel) this.#bellLabel.hidden = liq || !this.setup.first;
     this.#venues.root.hidden = liq; this.#venues.sync();
     this.#preset.value = s.preset; this.#edit.hidden = s.preset !== 'custom';
-    this.#scale.value = s.scale; this.#units.value = s.units; this.#tableBox.checked = s.table;
+    this.#scale.value = s.scale; this.#tableBox.checked = s.table;
     // The lens: lit while on; its kind and strength shown only then.
     this.#lensLive = null;
     const lensState = s.lens ? 'on' : 'off';
@@ -676,8 +749,8 @@ export class DepthPane extends TimePane {
     if (box.top !== top) box.top = top;
   }
   #set(patch: Partial<DepthSettings>): void {
-    if (this.store.state.depthSource === 'liq') this.store.set({ liqBands: { ...this.store.state.liqBands, ...patch } });
-    else this.store.set({ depthBands: { ...this.store.state.depthBands, ...patch } });
+    const source = this.setup.source();
+    this.setup.setBands(source, { ...this.setup.bands(source), ...patch });
   }
   /** The person's own bands, typed as percentages in a panel by the bands' select. */
   #openEdit(): void {
@@ -691,7 +764,7 @@ export class DepthPane extends TimePane {
         const parsed = parseBands(input.value);
         if ('error' in parsed) { error.textContent = bandError(parsed.error); error.hidden = false; return; }
         const reach = this.#history.index?.edges.at(-1) ?? 25;
-        if (this.store.state.depthSource === 'liq' && parsed.bands.some(r => r * 100 > reach * (1 + 1e-9))) {
+        if (this.setup.source() === 'liq' && parsed.bands.some(r => r * 100 > reach * (1 + 1e-9))) {
           error.textContent = t('Liquidation levels reach ±{pct} % at most.', { pct: reach }); error.hidden = false; return;
         }
         error.hidden = true;
@@ -709,13 +782,24 @@ export class DepthPane extends TimePane {
     this.#lines = null;
     this.#table.clear();
     this.#lockAt = null;
+    this.#zone = null;
     this.#paint();
+    this.#shareZone(this.#zone);
     this.#placeLens();
     this.#placeLock();
     const at = this.pointer;
     if (this.#lines && at) this.#card.show(this.#lines, at.x, at.y); else this.#card.hide();
   }
-  protected override undrawn(): void { this.#lines = null; this.#table.clear(); this.#card.hide(); this.#lockAt = null; this.#placeLens(); this.#placeLock(); }
+  protected override undrawn(): void { this.#lines = null; this.#table.clear(); this.#card.hide(); this.#lockAt = null; this.#zone = null; this.#shareZone(null); this.#placeLens(); this.#placeLock(); }
+  /**
+   * Share the band lit here with the map (`depthHover`), which shades where its money lies, or let go of it where this pane shared it: another
+   * Depth pane's is never let go of from here (each pane draws at its own times). The page is told only when the zone changed.
+   */
+  #shareZone(zone: DepthZone | null): void {
+    const cur = this.store.state.depthHover;
+    if (zone === null ? cur === null || cur.pane !== this.paneSource : cur !== null && sameZone(cur, zone)) return;
+    this.store.set({ depthHover: zone });
+  }
   protected override ownsPoint(x: number): boolean { return this.#table.owns(x, this.pointer); }
   protected override ownsPress(x: number): boolean { return this.#table.takesPress(x, this.pointer); }
   protected override claimTap(p: Pt): boolean { return this.#table.tap(p); }
@@ -728,8 +812,8 @@ export class DepthPane extends TimePane {
    */
   #liqSeries(pw: number, asked: readonly number[]): string | LiqSeries {
     let radii = asked;
-    const v = this.view, now = Date.now(), view = liveDepthView(this.store.state.liqLevels), vk = viewKey(view);
-    this.#history.ensure(v.t0, v.t1, now, () => this.invalidate(), view);
+    const v = this.view, now = Date.now(), view = this.setup.view(), vk = viewKey(view);
+    this.#history.ensure(v.t0, v.t1, now, depthHistoryChanged, view);
     const index = this.#history.index, shape = this.#history.shape(view);
     if (!shape.wide) {
       if (!index) return t('The liquidation levels\' history is loading…');
@@ -738,7 +822,7 @@ export class DepthPane extends TimePane {
     const edges = shape.edges;
     // A wide view with no buckets to read: a rollup it needs that could not be read is said so (round 3), their orders alone not on the server
     // too (round 2); only a read still to come is loading (Sol, review 2026-11-19).
-    if (!edges) return shape.failed ? readFailed(shape.failed, view) : this.#history.ordersAbsent(view, v.t0, v.t1) ? ordersAbsent() : t('The liquidation levels\' history is loading…');
+    if (!edges) return shape.failed ? readFailed(shape.failed, view) : this.#history.ordersAbsent(view, v.t0, v.t1) ? ordersAbsent(view.group) : t('The liquidation levels\' history is loading…');
     // The history's buckets end at its last edge (±25 %): a wider band would leave out what lies past it, so it is not drawn. The rollups'
     // thirteen buckets end on the presets' bands: a band between two of their edges would read a narrower one, so it is not drawn either.
     const reach = edges[edges.length - 1]! / 100, bucket = (r: number): number => shape.wide ? bandOnEdge(edges, r) : bandIndex(edges, r);
@@ -771,7 +855,7 @@ export class DepthPane extends TimePane {
       return { bid, ask, bidCoin, askCoin, rowAt };
     };
     const main = build(s.rows);
-    this.#liq = { key, series: { t0, t1, w, radii, answer: { k, bid: main.bid, ask: main.ask, bidCoin: main.bidCoin, askCoin: main.askCoin } }, rowAt: main.rowAt, rows: s.rows, idx, omitted, closed,
+    this.#liq = { key, series: { t0, t1, w, radii, answer: { k, bid: main.bid, ask: main.ask, bidCoin: main.bidCoin, askCoin: main.askCoin } }, rowAt: main.rowAt, rows: s.rows, idx, omitted, edges, closed,
       view, holdMs: s.holdMs, wide: s.wide, absent: s.ordersAbsent, takes: s.takes ? build(s.takes) : null, takeRows: s.takes, closedTo: closedTo ?? -Infinity };
     return this.#liq;
   }
@@ -790,11 +874,10 @@ export class DepthPane extends TimePane {
 
   #paint(): void {
     const { ctx, palette: p, view: v } = this, pw = this.plotW, ph = this.h;
-    const state = this.store.state, liq = state.depthSource === 'liq', settings = this.#settings(), radii = bandsOf(settings);
+    const state = this.store.state, liq = this.setup.source() === 'liq', settings = this.#settings(), radii = bandsOf(settings);
     const readout = this.head.querySelector('.readout');
     const say = (text: string): void => { ctx.fillStyle = p.muted; ctx.textAlign = 'left'; ctx.fillText(text, 12, ph / 2); setHtml(readout, ''); };
-    const coin = currentCoin().coin, coinOption = this.#units.options[1];
-    if (coinOption && coinOption.text !== coin) coinOption.text = coin;
+    const coin = currentCoin().coin;
     let s: { t0: number; t1: number; w: number; radii: readonly number[]; answer: DepthAnswer } | null;
     let liqHeld: LiqSeries | null = null;
     if (liq) {
@@ -824,8 +907,9 @@ export class DepthPane extends TimePane {
       s = this.#series;
       if (!s) { say(t('Depth history is collecting…')); return; }
     }
-    // Until the answer for new bands arrives, the one there is is drawn with its own bands.
-    const k = s.answer.k, coins = settings.units === 'coin';
+    // Until the answer for new bands arrives, the one there is is drawn with its own bands. The page's units (units.ts): the answer carries its
+    // bands in coins beside its dollars (each price bin's dollars over its own price), and Highlights keep judging the dollars.
+    const k = s.answer.k, coins = inCoins();
     if (!(k > 0)) return;
     const bid = coins ? s.answer.bidCoin : s.answer.bid, ask = coins ? s.answer.askCoin : s.answer.ask;
     const top = settings.focus !== null && settings.focus < k ? settings.focus : k - 1, focused = top < k - 1 || settings.focus !== null;
@@ -870,7 +954,7 @@ export class DepthPane extends TimePane {
       if (closed) { say(t('This stretch of the liquidation levels\' history is part of Plus.')); this.#lockAt = closedX; return; }
       const kind = liqHeld ? curveOf(liqHeld.view) : 'liq';
       // The profitable traders' orders the server does not have yet: said so, never everyone's drawn under their name.
-      if (liqHeld?.absent) { say(ordersAbsent()); return; }
+      if (liqHeld?.absent) { say(ordersAbsent(liqHeld.view.group)); return; }
       say(kind === 'takes' ? t('No take-profit levels recorded for this stretch of time.') : kind === 'stops' ? t('No stop levels recorded for this stretch of time.') : kind === 'both' ? t('No snapshot with both liquidations and stops in this stretch of time.')
         : t('No liquidation levels recorded for this stretch of time.'));
       return;
@@ -982,7 +1066,7 @@ export class DepthPane extends TimePane {
     }
     // The band under the pointer, in this pane, lit with its neighbours and the same band across the price; the table lights its row and its
     // lines speak of it (Karl, 2026-11-22). Over bare ground, past the newest column or in another pane, nothing is lit.
-    const overPlot = pointed && hv!.source === 'depth' && under >= 0 && hv!.y >= 0 && hv!.y <= ph;
+    const overPlot = pointed && hv!.source === this.paneSource && under >= 0 && hv!.y >= 0 && hv!.y <= ph;
     const lit = this.#lit = overPlot ? bandUnder({ k, top, bid: dBid, ask: dAsk, mid, yOf }, under, hv!.y, this.#lit, ph > 320 ? 3 : 1.5) : null;
     if (lit) this.#litPainter.paint(ctx, { look: 'terraces', palette: p, up: upInk, down: downInk, w: s.w, k, top, bid: dBid, ask: dAsk, xs, mid, yOf, pw, ph }, lit, this.dpr);
     // The take profits of the watched band: a dashed line in the text's ink each side (`TAKE_DASH`, their look everywhere), so they read apart
@@ -1041,7 +1125,7 @@ export class DepthPane extends TimePane {
     // alone, or nothing beside them), on a plate so it reads over the bands, on up to three lines as the column says it (Sol, review 2026-11-19,
     // round 2).
     if (liqHeld?.absent) {
-      const measure = (text: string): number => ctx.measureText(text).width, lines = wrapText(measure, ordersAbsent(), Math.max(40, pw - 24), 3);
+      const measure = (text: string): number => ctx.measureText(text).width, lines = wrapText(measure, ordersAbsent(liqHeld.view.group), Math.max(40, pw - 24), 3);
       ctx.save(); ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
       // Under the lens's controls at the plot's top left.
       const below = this.#lensRoot.offsetHeight > 0 ? this.#lensRoot.offsetHeight + 6 : 0;
@@ -1062,13 +1146,30 @@ export class DepthPane extends TimePane {
       if (live) { readTime = liveNow!.at; if (pointed) this.cursorT = newestT; }
       foot = Number.isFinite(readTime) ? (pointed && !live ? clock(readTime, true) : `${t('newest')} ${clock(readTime)}`) : '';
     }
+    // The lit band, shaded on the map where its money lies (depth-zone.ts): its ring from the band inside it to its own edge, measured from the
+    // price its figure was. The order book's on each column's own centre (the books now where the table reads them); the levels' from the read
+    // snapshot's mark out to the bucket edges their figures reach, with the newest snapshot's across the stripe (not in a replay, which has none).
+    if (lit && depthZoneOn()) {
+      const inkOf = (side: 'up' | 'down'): 'bid' | 'ask' => bidAskKey(side === 'up' ? sides.above : sides.below);
+      const ink = inkOf(lit.side), across = inkOf(lit.side === 'up' ? 'down' : 'up'), m0 = colT(under), m1 = colT(under + 1);
+      const ring = ringOf(s.radii, lit.j, liqHeld ? { edges: liqHeld.edges, idx: liqHeld.idx } : undefined);
+      if (ring && liqHeld) {
+        const row = readRow ?? liqHeld.rows[liqHeld.rowAt[under] ?? -1] ?? null, newest = liqRead(null).row;
+        if (row) this.#zone = { pane: this.paneSource, source: 'liq', side: lit.side, ...ring, ink, across, moment: { t0: m0, t1: m1, centre: row.mark }, ribbon: null,
+          now: newest && !replaying() ? { centre: newest.mark, strong: newest === row } : null };
+      } else if (ring) {
+        const mids = s.answer.mid ?? null, centre = live && liveNow ? liveNow.mid : mids?.[under] ?? NaN;
+        if (centre > 0) this.#zone = { pane: this.paneSource, source: 'book', side: lit.side, ...ring, ink, across, moment: { t0: m0, t1: m1, centre },
+          ribbon: mids ? { t0: s.t0, t1: s.t1, w: s.w, mid: mids, cut: cutW } : null, now: null };
+      }
+    }
     // The card of the moment read, whose lines the rows do not say are the table's too: the watched band's balance and rank, the take profits.
     let card: InfoLine[] | null = null, brief: InfoLine[] = [];
     if (!pointed && !settings.table) { /* neither the card nor the table's lines are wanted */ }
     else if (liq) {
       const tk = readTake ? { bid: liqFigure(readTake, 'long', top), ask: liqFigure(readTake, 'short', top) } : null;
-      if (readRow) card = liqCardLines({ asOf: readRow.asOf, bands: rows, watched: top, units: settings.units, coin, view: liqHeld!.view, takes: tk });
-      if (readRow && tk) brief = [liqTakesLine(tk, settings.units, coin)];
+      if (readRow) card = liqCardLines({ asOf: readRow.asOf, bands: rows, watched: top, units: pageUnits(), coin, view: liqHeld!.view, takes: tk });
+      if (readRow && tk) brief = [liqTakesLine(tk, pageUnits(), coin)];
     }
     // Where each band's reading stands in its own history (depth-history.ts): the order book's, once the table or a card wants it, at the moment
     // the table reads, in the units shown.
@@ -1079,15 +1180,15 @@ export class DepthPane extends TimePane {
     // every 16 minutes, for nothing.
     const counted = liq ? [] : bookIds(state), ruledOut = !liq && cannotRank(null, false, this.hub.source.depthSince?.(counted) ?? null, this.hub.sourceNow());
     const history = !liq && !ruledOut && (pointed || settings.table) ? this.#bandHistory.get(counted, s.radii) : null;
-    const inCoins = settings.units === 'coin', fine = live || (s.answer.stepMs ?? Infinity) <= RANK_FINE_MS;
-    const rankSide = (b: 'bid' | 'ask'): RankSide => inCoins ? (b === 'bid' ? 'bidCoin' : 'askCoin') : b;
+    const fine = live || (s.answer.stepMs ?? Infinity) <= RANK_FINE_MS;
+    const rankSide = (b: 'bid' | 'ask'): RankSide => coins ? (b === 'bid' ? 'bidCoin' : 'askCoin') : b;
     // The moment ranked: the books now, or the column read (only where its books agreed on a price); in a coarser view the pointer's own moment
     // (not its column's start, which the zoom moves), or the newest with no pointer.
     const fineMoment = live && liveNow ? liveNow.at : readX >= 0 && (s.answer.centred?.[readX] ?? 1) > 0 ? colT(readX) : NaN;
     const presentNow = live && liveNow ? liveNow.present : readX >= 0 ? s.answer.present?.[readX] ?? null : null;
     const rankMoment = fine ? fineMoment : pointed ? Math.min(hv!.t, newestT) : newestT;
     // Worked out again only when the reading or the history changes, not on every frame the pointer moves within a column.
-    const rankKey = history ? `${history.version}|${history.key}|${counted.join(',')}|${inCoins}|${fine}|${rankMoment}|${presentNow}|${rows.map(r => `${r.bid},${r.ask}`).join(';')}` : '';
+    const rankKey = history ? `${history.version}|${history.key}|${counted.join(',')}|${coins}|${fine}|${rankMoment}|${presentNow}|${rows.map(r => `${r.bid},${r.ask}`).join(';')}` : '';
     if (this.#ranks.key !== rankKey) this.#ranks = { key: rankKey, ranks: history && Number.isFinite(rankMoment) ? s.radii.map((_, j) => fine
       ? { bid: rankValue(history, rankSide('bid'), j, rankMoment, rows[j]!.bid, counted, null, presentNow), ask: rankValue(history, rankSide('ask'), j, rankMoment, rows[j]!.ask, counted, null, presentNow) }
       : { bid: rankAt(history, rankSide('bid'), j, rankMoment, counted), ask: rankAt(history, rankSide('ask'), j, rankMoment, counted) }) : [] };
@@ -1104,11 +1205,11 @@ export class DepthPane extends TimePane {
         const here = rows[said]!.bid + rows[said]!.ask;
         let rank = 1, of = 0;
         for (let x = 0; x < cutW; x++) { const total = bid[at(x, said)]! + ask[at(x, said)]!; if (total > 0) { of++; if (total > here) rank++; } }
-        card = depthCardLines({ time: readTime, bands: rows, watched: said, units: settings.units, coin, rank, of });
+        card = depthCardLines({ time: readTime, bands: rows, watched: said, units: pageUnits(), coin, rank, of });
       } else {
         // Where the band stands in its history takes the place of its rank among the columns in view (which changed with the zoom).
         const placeOf = { bid: ranks[said]?.bid ?? null, ask: ranks[said]?.ask ?? null, loading: !history, whole };
-        card = depthCardLines({ time: readTime, bands: rows, watched: said, units: settings.units, coin, rank: null, of: 0, history: placeOf });
+        card = depthCardLines({ time: readTime, bands: rows, watched: said, units: pageUnits(), coin, rank: null, of: 0, history: placeOf });
         brief = depthRankBrief(s.radii[said]!, placeOf);
       }
     }
@@ -1188,12 +1289,13 @@ export const oiHeldKey = (state: Pick<AppState, 'marketId' | 'timeframe' | 'oiMa
 /**
  * What the Bar stats pane's Range summary is worked out for (range/bars-lines.ts): the chart and candle markets, the timeframe, the markets
  * the footprint counts, the OI pane's markets, the statistics chosen in their order and the options their arithmetic uses (not how the cells
- * look, nor where the running sums start: the summary adds up each candle's own increment).
+ * look, nor where the running sums start: the summary adds up each candle's own increment), and in coins the units (units.ts: the table's
+ * sizes are worked out in them, so a snapshot of the other units is not this one).
  */
 export const barStatsHeldKey = (state: Pick<AppState, 'marketId' | 'seriesInstrument' | 'timeframe' | 'barStats' | 'barStatOptions' | 'oiMarkets' | 'oiParts' | 'oiInstrument'>, markets: readonly string[]): string => {
   const o = state.barStatOptions;
   return [state.marketId, state.seriesInstrument, state.timeframe, markets.join(','), state.oiMarkets, state.oiParts.length > 1 ? state.oiParts.map(part => part.id).join(',') : state.oiInstrument,
-    enabledStats(state.barStats).map(def => def.id).join(','), o.imbRatio, o.imbMinUsd, o.stackedN, o.imbZeros, o.retailUsd, o.whaleUsd, o.oiUnits].join('|');
+    enabledStats(state.barStats).map(def => def.id).join(','), o.imbRatio, o.imbMinUsd, o.stackedN, o.imbZeros, o.retailUsd, o.whaleUsd, o.oiUnits].join('|') + (inCoins() ? '|coins' : '');
 };
 
 /** The chart market's coin ("BTC"), for amounts of it. */
@@ -1722,8 +1824,11 @@ export class LtPane extends TimePane {
   /** What the pane drew last, for its Range summary (range/lt-lines.ts): the same object while that does not change. */
   #held: LtPaneHeld | null = null;
   get rangeHeld(): LtPaneHeld | null { return this.#held; }
-  /** What a snapshot of the pane is for, now: the books counted (Venues), the half-life, the size filters and the mode. */
-  rangeKey(state: AppState): string { return ltHeldKey(bookIds(state), state.lt); }
+  /**
+   * What a snapshot of the pane is for, now: the books counted (Venues), the half-life, the size filters and the mode; in coins the timeframe of
+   * the candles that price it (the chart's, or the one before while its candles still stand: store.ts `candlesTimeframe`).
+   */
+  rangeKey(state: AppState): string { return ltHeldKey(bookIds(state), state.lt, state.candlesTimeframe ?? state.timeframe); }
   #publish(held: LtPaneHeld | null): void { if (held !== this.#held) { this.#held = held; this.rangeChanged(); } }
   #key = ''; #busy = false; #lastAt = 0;
   #sync: (() => void)[] = [];
@@ -1741,7 +1846,7 @@ export class LtPane extends TimePane {
     this.hub.onLtLane = () => this.invalidate();
     this.head.innerHTML = `<strong>${t('Liquidity Tracker')}</strong><span class="readout"></span>`;
     this.head.querySelector('strong')!.after(helpButton('ltPane'));
-    setTip(this.head.querySelector('strong')!, t("Weighted USD liquidity near the touch: each venue counted (Venues) measured from its own best bid and best ask, then added up. A level weighs 1 at the touch and halves every half-life. The size filter applies to a venue's aggregated size at one price bin, not to individual orders."));
+    this.#titleTip();
     const lt = () => this.store.state.lt;
     const patch = (change: Partial<AppState['lt']>) => this.store.set({ lt: { ...lt(), ...change } });
     // One group, so the header's rule that puts its last control at the right edge moves them all together (each went on its own, so only the last
@@ -1803,10 +1908,32 @@ export class LtPane extends TimePane {
   }
   /** Recompute on the next draw and reflect persisted settings in the controls. */
   refresh(): void { this.#key = ''; for (const sync of this.#sync) sync(); this.invalidate(); this.rangeStale(); }
+  /** The units the title's tip was written in (it names them). */
+  #tipUnits = '';
+  #titleTip(): void {
+    const now = pageUnits(); if (now === this.#tipUnits) return;
+    this.#tipUnits = now;
+    setTip(this.head.querySelector('strong')!, inCoins()
+      ? t("Weighted {unit} liquidity near the touch: each venue counted (Venues) measured from its own best bid and best ask, then added up. A level weighs 1 at the touch and halves every half-life. The size filter applies to a venue's aggregated size at one price bin, not to individual orders.", { unit: unitName() })
+      : t("Weighted USD liquidity near the touch: each venue counted (Venues) measured from its own best bid and best ask, then added up. A level weighs 1 at the touch and halves every half-life. The size filter applies to a venue's aggregated size at one price bin, not to individual orders."));
+  }
+  /**
+   * The series in coins (lt.ts `ltInCoins`, each window at the chart candles overlapping it, `tfMs` long: none, no coin figure), worked out once
+   * per series, candles and timeframe, and only in coins.
+   */
+  #coinSeries: { series: object; candles: unknown; tfMs: number; prices: Float64Array; value: ReturnType<typeof ltInCoins> } | null = null;
+  #inCoins(s: LtSeries & { stepMs: number }, candles: AppState['candles'], tfMs: number): { prices: Float64Array; value: ReturnType<typeof ltInCoins> } {
+    const held = this.#coinSeries;
+    if (held && held.series === s && held.candles === candles && held.tfMs === tfMs) return held;
+    const prices = ltPrices(s.times, s.stepMs, candles, tfMs);
+    this.#coinSeries = { series: s, candles, tfMs, prices, value: ltInCoins(s, prices) };
+    return this.#coinSeries;
+  }
 
   protected draw(): void {
     this.#lines = null;
     this.#table.clear();
+    this.#titleTip();
     this.#paint();
     const at = this.pointer;
     if (this.#lines && at) this.#card.show(this.#lines, at.x, at.y); else this.#card.hide();
@@ -1842,27 +1969,37 @@ export class LtPane extends TimePane {
     let n = s.times.length;
     // In a replay only the windows that had ended by its moment: one under way then is the mean of samples taken after it.
     if (replaying()) n = shownBy(s.times, s.stepMs, pageNow());
+    // In coins (units.ts) the figures and the lines are each window's dollars over its price (lt.ts `ltInCoins`); the filters stay dollars, and
+    // the imbalance is the same in either units.
+    // The candles are priced at their own timeframe (store.ts `candlesTimeframe`: right after a switch they can be the one before's).
+    const coins = inCoins(), pricedBy = state.candlesTimeframe ?? state.timeframe;
+    const inCoin = coins ? this.#inCoins(s, state.candles, TIMEFRAMES[pricedBy] ?? 3_600_000) : null, bidS = inCoin?.value.bid ?? s.bid, askS = inCoin?.value.ask ?? s.ask;
     {
-      // The snapshot of what is drawn: a new one only for a new answer, a replay's cut moving, or its minute.
+      // The snapshot of what is drawn: a new one only for a new answer, a replay's cut moving, or its minute; in coins also new prices (the
+      // candles), and either way other units (the key holds them).
       // No book to ask for (none yet, or the books counted away from the feed for a moment: book-markets.ts): nothing is asked and the old
       // series stays drawn, but it stands for no book now.
+      // A toggle either way changes the coin arrays held (none in dollars), so it republishes, under the key of the units now.
       const replayAt = replaying() ? Math.floor(pageNow() / MINUTE) * MINUTE : null, was = this.#held;
       if (!ids.length) this.#publish(null);
-      else if (!was || was.times !== s.times || was.shown !== n || was.replayAt !== replayAt) {
+      else if (!was || was.times !== s.times || was.shown !== n || was.replayAt !== replayAt || (was.coins?.bid ?? null) !== (inCoin?.value.bid ?? null)) {
         const a = s.asked;
-        this.#publish({ key: ltHeldKey(s.ids, a), ids: s.ids, names: bookNames(s.ids, state.markets), halfLifeBp: a.halfLifeBp, minUsd: a.minUsd, maxUsd: a.maxUsd,
+        this.#publish({ key: ltHeldKey(s.ids, a, pricedBy), ids: s.ids, names: bookNames(s.ids, state.markets), halfLifeBp: a.halfLifeBp, minUsd: a.minUsd, maxUsd: a.maxUsd,
           minApplied: scaledUsd(a.minUsd), maxApplied: scaledUsd(a.maxUsd), average: a.average,
-          times: s.times, bid: s.bid, ask: s.ask, parts: s.parts ?? null, approx: s.approx ?? null, stepMs: s.stepMs, shown: n, replayAt, answeredAt: s.answeredAt });
+          times: s.times, bid: s.bid, ask: s.ask, parts: s.parts ?? null, approx: s.approx ?? null, stepMs: s.stepMs, shown: n, replayAt, answeredAt: s.answeredAt,
+          ...(inCoin ? { coins: { bid: inCoin.value.bid, ask: inCoin.value.ask, coin: unitName() } } : {}) });
       }
     }
     if (!n) { setText(readout, ''); return; }
-    const step = s.stepMs, xOf = (t: number) => v.xOf(t + step / 2, pw), gap = step * 2.5;
+    const step = s.stepMs, xOf = (t: number) => v.xOf(t + step / 2, pw);
     let max = 0;
-    for (let i = 0; i < n; i++) if (s.times[i]! + step >= v.t0 && s.times[i]! <= v.t1) max = Math.max(max, s.bid[i]!, s.ask[i]!);
+    // A window with no price to value it at in coins (NaN: no candle at all) is drawn as a gap, never read into the scale.
+    for (let i = 0; i < n; i++) if (s.times[i]! + step >= v.t0 && s.times[i]! <= v.t1 && bidS[i] === bidS[i] && askS[i] === askS[i]) max = Math.max(max, bidS[i]!, askS[i]!);
     ctx.fillStyle = p.muted; ctx.textAlign = 'left';
     if (lt.view === 'lines') {
-      const hi = Math.max(max, 1) * 1.08, y = (value: number) => ph - 6 - value / hi * (ph - 12);
-      this.scaleAt = at => usd(Math.max(0, (ph - 6 - at) / (ph - 12) * hi));
+      // The dollar floor is a dollar's worth of the coin in coins (units.ts `unitFloor`, at the newest window's price): the same lines either way.
+      const hi = Math.max(max, unitFloor(inCoin?.prices[n - 1] ?? 0)) * 1.08, y = (value: number) => ph - 6 - value / hi * (ph - 12);
+      this.scaleAt = at => amountText(Math.max(0, (ph - 6 - at) / (ph - 12) * hi), coins);
       // On a phone the lines have round gridlines to read their height by and a tag at their ends with the newest figure, as the map's price has;
       // the desktop keeps its two numbers (Karl, 2026-10-26: the tracker is the pane that is looked at).
       const phone = isPhone(), ticks = phone ? niceTicks(0, hi, 3).values.filter(value => value > 0) : [];
@@ -1873,36 +2010,30 @@ export class LtPane extends TimePane {
       }
       if (state.highlight.on) { // the gap between the lines takes the colour of the side with more, stronger the larger the imbalance
         for (let i = 0; i < n; i++) {
-          const t = s.times[i]!, b = s.bid[i]!, a = s.ask[i]!, total = b + a; if (t + step < v.t0 - step || t > v.t1 + step || total <= 0) continue;
+          const t = s.times[i]!, b = bidS[i]!, a = askS[i]!, total = b + a; if (t + step < v.t0 - step || t > v.t1 + step || !(total > 0)) continue;
           const x0 = xOf(t - step / 2), x1 = xOf(t + step / 2), imbalance = Math.abs(b - a) / total, top = y(Math.max(a, b)), bottom = y(Math.min(a, b));
           ctx.globalAlpha = 0.06 + 0.4 * Math.min(1, imbalance / 0.4); ctx.fillStyle = b >= a ? p.bid : p.ask;
           ctx.fillRect(x0, top, Math.max(1, x1 - x0 - 0.3), Math.max(1, bottom - top));
         }
         ctx.globalAlpha = 1;
       }
-      for (const [data, color] of [[s.bid, p.bid], [s.ask, p.ask]] as const) {
+      for (const [data, color] of [[bidS, p.bid], [askS, p.ask]] as const) {
         ctx.strokeStyle = color; ctx.lineWidth = 1.5; ctx.beginPath();
-        let prev = -Infinity;
-        for (let i = 0; i < n; i++) {
-          const t = s.times[i]!; if (t + step < v.t0 - step || t > v.t1 + step) continue;
-          const px = xOf(t), py = y(data[i]!);
-          if (t - prev > gap) ctx.moveTo(px, py); else ctx.lineTo(px, py);
-          prev = t;
-        }
+        ltLinePath(ctx, s.times, data, n, step, v, xOf, y);
         ctx.stroke();
       }
       ctx.lineWidth = 1; ctx.fillStyle = p.muted;
-      if (!phone) { ctx.fillText(usd(hi), this.w - AXIS_W + 6, 10); ctx.fillText('0', this.w - AXIS_W + 6, ph - 8); }
+      if (!phone) { ctx.fillText(amountText(hi, coins), this.w - AXIS_W + 6, 10); ctx.fillText('0', this.w - AXIS_W + 6, ph - 8); }
       else {
         // The newest figure of each line, in a tag at its end (the ask above the bid, never one over the other), and the round numbers between the tags.
         const last = n - 1, tags: { y: number; text: string; color: string }[] = [];
-        if (last >= 0 && s.times[last]! + step >= v.t0 && s.times[last]! <= v.t1 + step) tags.push({ y: y(s.ask[last]!), text: usd(s.ask[last]!), color: p.ask }, { y: y(s.bid[last]!), text: usd(s.bid[last]!), color: p.bid });
+        if (last >= 0 && s.times[last]! + step >= v.t0 && s.times[last]! <= v.t1 + step && bidS[last] === bidS[last] && askS[last] === askS[last]) tags.push({ y: y(askS[last]!), text: amountText(askS[last]!, coins), color: p.ask }, { y: y(bidS[last]!), text: amountText(bidS[last]!, coins), color: p.bid });
         tags.sort((a, b) => a.y - b.y);
         for (let k = 1; k < tags.length; k++) if (tags[k]!.y - tags[k - 1]!.y < 15) tags[k]!.y = tags[k - 1]!.y + 15;
         // Two lines near zero push the lower tag below the plot: the pair is lifted back up from the floor.
         for (let k = tags.length - 1, floor = ph - 8; k >= 0; k--, floor = tags[k + 1]!.y - 15) if (tags[k]!.y > floor) tags[k]!.y = floor;
         ctx.textAlign = 'left';
-        for (const value of [0, ...ticks]) { const gy = y(value); if (!tags.some(tag => Math.abs(tag.y - gy) < 9)) ctx.fillText(value === 0 ? '0' : usd(value), this.w - AXIS_W + 6, value === 0 ? ph - 8 : gy); }
+        for (const value of [0, ...ticks]) { const gy = y(value); if (!tags.some(tag => Math.abs(tag.y - gy) < 9)) ctx.fillText(value === 0 ? '0' : amountText(value, coins), this.w - AXIS_W + 6, value === 0 ? ph - 8 : gy); }
         for (const tag of tags) {
           ctx.fillStyle = tag.color; ctx.fillRect(this.w - AXIS_W + 1, tag.y - 7, AXIS_W - 2, 14);
           ctx.fillStyle = textOn(tag.color, 1, p); ctx.font = `600 10px ui-monospace, SFMono-Regular, Menlo, monospace`; ctx.textAlign = 'center'; ctx.fillText(tag.text, this.w - AXIS_W / 2, tag.y + 0.5);
@@ -1933,28 +2064,54 @@ export class LtPane extends TimePane {
     // Readout follows the cursor, else the newest point.
     let at = n - 1;
     if (state.hover) { at = 0; for (let i = 0; i < n; i++) if (s.times[i]! <= state.hover.t) at = i; }
-    const b = s.bid[at]!, a = s.ask[at]!, total = b + a, r = sideRatio(b, a), imb = total > 0 ? Math.round((b - a) / total * 100) : 0;
+    // In coins the window's own figures, and the coin named after them (the header's numbers are bare, as the Depth header's are).
+    // The imbalance from the dollars: the same as from the window's coins (one price values both sides), and known where they are not (no candle
+    // overlaps the window: its figures are dashes, and no coin is named beside them).
+    const db = s.bid[at]!, da = s.ask[at]!, b = bidS[at]!, a = askS[at]!, total = db + da, r = sideRatio(b, a), imb = total > 0 ? Math.round((db - da) / total * 100) : 0;
+    const unit = coins && Number.isFinite(b) && Number.isFinite(a) ? ` ${unitName()}` : '';
     const larger = r?.lead ? ` <b class="${r.lead > 0 ? 'bid' : 'ask'}">${r.lead > 0 ? t('bids') : t('asks')} ${ratioFigure(r.ratio)}</b>` : '';
     // ≈: part of the line was worked out from the minutes' average books (a size filter, or minutes recorded before the tracker was kept: see the help).
-    setHtml(readout, `${s.estimated ? '≈ ' : ''}${t('Bid')} <b class="bid">${usd(b)}</b> ${t('Ask')} <b class="ask">${usd(a)}</b> Δ <b${leanClass(b - a)}>${signedText(b - a)}</b> ${t('imb')} <b${leanClass(imb)}>${imb > 0 ? '+' : imb < 0 ? '−' : ''}${Math.abs(imb)}%</b>${larger} · ${tn(s.ids.length, '{n} venue', '{n} venues')}`);
+    setHtml(readout, `${s.estimated ? '≈ ' : ''}${t('Bid')} <b class="bid">${amountText(b, coins)}</b> ${t('Ask')} <b class="ask">${amountText(a, coins)}</b>${unit} Δ <b${leanClass(b - a)}>${signedText(b - a)}</b> ${t('imb')} <b${leanClass(imb)}>${imb > 0 ? '+' : imb < 0 ? '−' : ''}${Math.abs(imb)}%</b>${larger} · ${tn(s.ids.length, '{n} venue', '{n} venues')}`);
     // The card reads the windows shown too: in a replay, never one under way at its moment or after it (the mask covers pixels, not the card).
     const over = state.hover && this.pointer ? readAt(slotAt(s.times.subarray(0, n), step, state.hover.t), state.hover.t, n - 1, s.times[n - 1]) : -1;
     if (over >= 0 && state.hover && state.hover.t >= s.times[over]! + step) this.cursorT = s.times[over]! + step / 2;
-    const cardAt = (i: number): InfoLine[] => ltCardLines({ time: s.times[i]!, bid: s.bid[i]!, ask: s.ask[i]!, halfLifeBp: lt.halfLifeBp, venues: s.ids.length });
+    const cardAt = (i: number): InfoLine[] => ltCardLines({ time: s.times[i]!, bid: bidS[i]!, ask: askS[i]!, halfLifeBp: lt.halfLifeBp, venues: s.ids.length, ...(coins ? { coin: unitName() } : {}) });
     if (over >= 0) this.#lines = cardAt(over);
     // Each market at the window read (the readout's), and under them the card's lines (the total, its balance and how it was weighted): a table that
     // holds all of it takes the card's place, as on every pane with one; beside a table that cannot, the card stays.
     if (state.ltTable && s.parts && s.ids.length > 1) {
       const parts = s.parts, windows = s.times.length;
-      // The order is the series' (worked out once for it): rows keep their places while the pointer moves and as the newest window changes.
+      // The order is the series' (worked out once for it): rows keep their places while the pointer moves and as the newest window changes. It
+      // ranks the dollars in either units; the rows say the window's figures as shown (in coins each at the window's price).
       if (this.#rank?.series !== s || this.#rank.n !== n) this.#rank = { series: s, n, order: ltRank(parts, windows, s.ids.length, n) };
-      const rows = ltRowsAt(s, bookNames(s.ids, state.markets), this.#rank.order, at, tableRowCap(ph));
+      const rows = ltRowsAt(inCoin ? { times: s.times, bid: bidS, ask: askS, parts: inCoin.value.parts ?? parts } : s, bookNames(s.ids, state.markets), this.#rank.order, at, tableRowCap(ph));
       const foot = `${s.estimated ? '≈ ' : ''}${state.hover ? clock(s.times[at]!, true) : `${t('newest')} ${clock(s.times[at]!)}`}`;
       // Per level is what the series was worked out with (its parts carry the weights), not the setting, which a new series may still be on its way for.
       const heads = ltHeads(parts), lines = headed(t('Total'), tableLines(over === at && this.#lines ? this.#lines : cardAt(at)));
       if (rows.length && this.#table.draw(ctx, p, { w: this.w, h: ph, plotW: pw, axisW: AXIS_W, pointing: this.pointer !== null, rest: !state.hover }, { heads, minCols: 3, plateMin: heads.length - 1, cardCols: 1, focus: -1, foot, rows: ltTableRows(rows, p), lines, restKey: `${state.marketId}\u0001${state.timeframe}` })?.complete) this.#lines = null;
     }
   }
+}
+
+/**
+ * One line of the Liquidity Tracker on the path begun: through the windows of the first `n` in view (a window either side of it too, so the line
+ * runs off the edges), starting afresh after a gap of more than two and a half windows and after a window with no figure (NaN: in coins one no
+ * chart candle prices, lt.ts `ltPrices`), so it never joins across either. A window with a figure alone between windows without one is a short
+ * dash a window wide, so it does not vanish (a lone window beside a gap of time alone draws nothing, as it always did).
+ */
+export function ltLinePath(ctx: Pick<CanvasRenderingContext2D, 'moveTo' | 'lineTo'>, times: ArrayLike<number>, data: ArrayLike<number>, n: number, step: number, view: { t0: number; t1: number },
+  x: (t: number) => number, y: (value: number) => number): void {
+  const gap = step * 2.5;
+  let prev = -Infinity, afterNaN = false, lone: { t: number; px: number; py: number; nan: boolean } | null = null;
+  const dash = (l: { t: number; px: number; py: number }): void => { const half = Math.max(1.5, Math.abs(x(l.t + step) - x(l.t)) / 2); ctx.moveTo(l.px - half, l.py); ctx.lineTo(l.px + half, l.py); };
+  for (let i = 0; i < n; i++) {
+    const t = times[i]!; if (t + step < view.t0 - step || t > view.t1 + step) continue;
+    if (data[i] !== data[i]) { if (lone) dash(lone); lone = null; prev = -Infinity; afterNaN = true; continue; }
+    const px = x(t), py = y(data[i]!);
+    if (t - prev > gap) { if (lone?.nan) dash(lone); ctx.moveTo(px, py); lone = { t, px, py, nan: afterNaN }; } else { ctx.lineTo(px, py); lone = null; }
+    afterNaN = false; prev = t;
+  }
+  if (lone?.nan) dash(lone);
 }
 
 /** A row of the Liquidity Tracker's table: a market (or the rest added up), its weighted bids and asks at the window read, and its share of the lines' total (null in the Per level mode). */
@@ -2029,6 +2186,9 @@ export function bookNames(ids: readonly string[], markets: AppState['markets']):
   return names.map((name, i) => (count.get(name)! > 1 && kindOf(markets, ids[i]!) === 'spot' && !/spot/i.test(name) ? `${name} ${t('Spot')}` : name));
 }
 
+/** What a Bar stats row draws that a pointer move does not change (`BarStatsPane.#rowPaint`): its scale, its unusual candles, and per slot its cell's strength (0 to 1) and fill. */
+interface RowPaint { scale: { lo: number; hi: number } | null; found: Anomalies | null; strength: Float64Array; fill: (string | null)[] }
+
 /** Strip under the chart with the enabled per-candle statistics, aligned to the candle slots (footprint on); its settings key chooses, orders and configures them. */
 export class BarStatsPane extends TimePane {
   /** A table: the pointer's height is a row, not a value, so it takes no horizontal line. */
@@ -2053,7 +2213,11 @@ export class BarStatsPane extends TimePane {
   #liqBuckets: { key: string; value: StatInput['liquidations'] } | null = null;
   #button = document.createElement('button');
   #panel: Panel | null = null;
-  /** The open interest's change in USD, worked out once per set of bars, parts and candles (the pane paints on every pointer move), and only in USD. */
+  /**
+   * The open interest's change in USD, worked out once per set of bars, parts and candles (the pane paints on every pointer move), and only with
+   * the option in USD. In coins too: the cells' look and ranks read the dollars' table in either units (the figures written are the coin's own
+   * change, bar-stats.ts).
+   */
   #usd: { oi: unknown; parts: unknown; candles: unknown; price: number; tfMs: number; map: Map<number, number> } | null = null;
   #oiUsd(state: AppState, parts: readonly OiPart[], tfMs: number, candles: ReadonlyMap<number, CandleRow>): Map<number, number> | undefined {
     if (state.barStatOptions.oiUnits !== 'usd') return undefined;
@@ -2105,13 +2269,13 @@ export class BarStatsPane extends TimePane {
     if (!chosen.length) body.append(note(t('Nothing selected: tick statistics below to add them.')));
     else {
       body.append(note(t('The strip shows them top to bottom in this order. Drag a row by its dots to reorder it (or focus the dots and press the up and down arrow keys); × hides it.')));
-      body.append(sortableList(chosen.map(id => { const def = statDef(id)!; return { id, label: def.label, title: def.title }; }), setStats, id => setStats(chosen.filter(x => x !== id))));
+      body.append(sortableList(chosen.map(id => { const def = statDef(id)!; return { id, label: def.label, title: statTitle(def) }; }), setStats, id => setStats(chosen.filter(x => x !== id))));
     }
 
     for (const group of Object.keys(GROUP_TITLES) as StatGroup[]) {
       body.append(heading(GROUP_TITLES[group]));
       for (const def of BAR_STATS.filter(d => d.group === group))
-        body.append(checkRow(def.label, def.title, chosen.includes(def.id), on => setStats(on ? [...chosen, def.id] : chosen.filter(id => id !== def.id))));
+        body.append(checkRow(def.label, statTitle(def), chosen.includes(def.id), on => setStats(on ? [...chosen, def.id] : chosen.filter(id => id !== def.id))));
     }
 
     body.append(heading(t('Options')));
@@ -2137,8 +2301,11 @@ export class BarStatsPane extends TimePane {
     );
   }
 
+  /** The units the open panel was built in: its lines say the statistics in them (`statTitle`), so it is built again when they change. */
+  #panelUnits = pageUnits();
   protected draw(): void {
     this.#cell = null; this.#viewLines = null;
+    if (this.#panelUnits !== pageUnits()) { this.#panelUnits = pageUnits(); this.#panel?.render((tools, body) => this.#build(tools, body)); }
     const held = this.#held, pins = this.#strip();
     // The Range summary is worked out again only for a new table (a pointer move draws the pane from the same one).
     if (this.#held !== held) this.rangeChanged();
@@ -2160,10 +2327,26 @@ export class BarStatsPane extends TimePane {
   /** What the table worked out last, for the Range summary of a selection made in this pane (range/bars-lines.ts); null without a table. */
   get rangeHeld(): BarsPaneHeld | null { return this.#held; }
   #held: BarsPaneHeld | null = null;
-  /** What the table worked out last, kept while nothing it was worked out from changes (a pointer move only redraws), and what Export CSV writes. */
-  #table: { key: unknown[]; times: number[]; defs: StatDef[]; values: (number | null)[][]; input: StatInput; view: { at: string; cells: (ViewCell | null)[] } | null } | null = null;
+  /**
+   * What the table worked out last, kept while nothing it was worked out from changes (a pointer move only redraws), and what Export CSV writes:
+   * `input` reads the bars without rows (`HeatPane.statSums`), `inputs` each statistic's own (the footprint's bars with rows for those that read
+   * rows, `readsRows`), and `cover` each slot's bar for its share recorded (the one without rows, else the one with). `values` are in dollars
+   * (what the cells' look, the paint and the ranks read); `shown` in the page's units (what they write: the same rows in dollars), worked out from
+   * `shownInput` and `shownInputs`, the same inputs in coins (units.ts).
+   */
+  #table: { key: unknown[]; times: number[]; defs: StatDef[]; values: (number | null)[][]; input: StatInput; inputs: StatInput[]; cover: (Bar | null)[]; shown: (number | null)[][]; shownInput: StatInput; shownInputs: StatInput[]; view: { at: string; cells: (ViewCell | null)[] } | null } | null = null;
   /** Where the View column is (plot coordinates), while it is drawn: the pointer there reads it, not a candle. */
   #viewSpan: [number, number] | null = null;
+  /**
+   * What each row draws that a pointer move does not change (`RowPaint`), kept for the table, the candles in view, the cells, the Highlights and
+   * the palette it was worked out for. 2026-11-25: zoomed out over two days of 5m candles with every statistic shown, a pointer move cost about
+   * 110 ms, most of it each row's Highlights baseline (`anomalies`, a pass over its length before every candle), its scale's sort and the colour
+   * of every cell, all worked out again at every move.
+   */
+  #rowPaint: { key: string; table: object; palette: Palette; rows: Map<number, RowPaint> } | null = null;
+  /** The table's body as last drawn (`#strip`): its picture, and what it was drawn for (the view and sizes, the rows' paint, the options, the View figures). */
+  #bodyCanvas = document.createElement('canvas');
+  #body: { key: string; paint: unknown; options: unknown; view: unknown } | null = null;
   /** The bands as last drawn, top to bottom (what a click on a header folds). */
   #layout: { band: TableBand; y: number; h: number }[] = [];
   protected override ownsPoint(x: number): boolean { return !!this.#viewSpan && x >= this.#viewSpan[0] && x <= this.#viewSpan[1]; }
@@ -2190,14 +2373,17 @@ export class BarStatsPane extends TimePane {
     this.invalidate();
   }
 
-  /** The liquidations by candle over the table's candles, from the days answered (kept while neither they nor the candles change). */
+  /**
+   * The liquidations by candle over the table's candles, from the days answered (kept while neither they nor the candles change), and in coins
+   * (only) their coins too (units.ts).
+   */
   #liquidationsFor(ids: readonly string[], times: readonly number[], tfMs: number, coverFrom: number): StatInput['liquidations'] {
-    const held = this.liqDays;
+    const held = this.liqDays, coins = inCoins();
     if (ids.join(',') !== held.ids) return undefined;
     // By the minute too: the candle under way counts once the minute it starts in has been asked about.
-    const key = `${held.version}|${held.ids}|${times[0]}|${times.length}|${times[times.length - 1]}|${tfMs}|${coverFrom}|${Math.floor(Date.now() / 60_000)}`;
+    const key = `${held.version}|${held.ids}|${times[0]}|${times.length}|${times[times.length - 1]}|${tfMs}|${coverFrom}|${Math.floor(Date.now() / 60_000)}${coins ? '|coins' : ''}`;
     if (this.#liqBuckets?.key === key) return this.#liqBuckets.value;
-    const value = liquidationBuckets(held.days, ids, times, tfMs, coverFrom, Date.now());
+    const value = liquidationBuckets(held.days, ids, times, tfMs, coverFrom, Date.now(), coins);
     this.#liqBuckets = { key, value };
     return value;
   }
@@ -2212,14 +2398,19 @@ export class BarStatsPane extends TimePane {
   #strip(): { lines: InfoLine[]; x: number; y: number }[] {
     const { ctx, palette: p, view: v } = this, pw = this.plotW, ph = this.h, state = this.store.state;
     const tfMs = TIMEFRAMES[state.timeframe] ?? 3_600_000, defs = enabledStats(state.barStats), options = state.barStatOptions;
-    const readout = this.head.querySelector('.readout'), data = this.heat.footprintData, daily = options.cvdFrom === 'day';
+    const readout = this.head.querySelector('.readout'), daily = options.cvdFrom === 'day';
+    // The bars without rows (dollars, order statistics, minutes, size lines: quick over any window), and the footprint's bars with rows, loaded
+    // and read only for a statistic that reads rows or their markets, or the dollars from a source whose bars without rows carry none.
+    // In coins with CVD from each day's start the running sums read rows too (`readsRows`): their bars reach back past the chart's candles.
+    const coinRun = coinRunOf(inCoins(), options);
+    const sums = this.heat.statSums, rowData = this.heat.footprintData, fromRows = defs.map(def => readsRows(def, sums.totals, coinRun)), anyRows = fromRows.some(Boolean);
     // Aggregated, the rows count every market the footprint adds together; open interest stays the OI pane's one market (as its row's tip says),
     // and the liquidations count the perpetuals whatever the Spot / Perp filter (`liquidationMarkets`, below).
     const markets = this.heat.footprintMarkets(state), stats = daily
       ? tn(defs.length, "{n} stat · cvd from each day's start", "{n} stats · cvd from each day's start")
       : tn(defs.length, '{n} stat · cvd sums the bars loaded for the view', '{n} stats · cvd sums the bars loaded for the view');
     // The size of the rows the footprint rows of the table (poc, imbalances) are read on: the footprint's at this zoom, whether it shows or not.
-    const rowSize = data.step > 0 ? ` · ${t('rows of {step}', { step: `$${fmtPrice(data.step, data.step)}` })}` : '';
+    const rowSize = anyRows && rowData.step > 0 ? ` · ${t('rows of {step}', { step: `$${fmtPrice(rowData.step, rowData.step)}` })}` : '';
     setText(readout, (markets.length > 1 ? `${t('{n} markets', { n: markets.length })} · ${stats}` : stats) + rowSize);
     this.#viewSpan = null; this.#layout = [];
     if (!defs.length) { this.#say(t('No statistics selected: use the settings key to add some.')); this.#table = null; this.#held = null; return []; }
@@ -2232,7 +2423,8 @@ export class BarStatsPane extends TimePane {
     // recording, a gap) is a slot without a bar: the rows read from the candles and open interest still show there.
     const starts = new Set<number>();
     for (const c of state.candles) if (near(c[0])) starts.add(c[0]);
-    for (const b of data.bars.values()) if (near(b.t)) starts.add(b.t);
+    for (const b of sums.bars.values()) if (near(b.t)) starts.add(b.t);
+    if (anyRows) for (const b of rowData.bars.values()) if (near(b.t)) starts.add(b.t);
     const times = [...starts].sort((a, b) => a - b);
     if (!times.length) { this.#say(t('Bar stats appear once executions are recorded for the visible candles.')); this.#table = null; this.#held = null; return []; }
     const parts = oiPartsUntil(state.oiParts, tfMs, replaying() ? Math.floor(now / tfMs) * tfMs : Infinity);
@@ -2256,28 +2448,45 @@ export class BarStatsPane extends TimePane {
     // (the coverage of the candle under way).
     // Whether a perpetual's executions are counted (a market of unknown kind may be one): oi × delta reads them against open interest.
     const perps = markets.some(id => kindOf(state.markets, id) !== 'spot');
-    const key = [data.version, data.step, state.candles, state.oi, parts, state.oiPrice, state.barStats, options, data.cuts, taker, liquidations, zone, times[0], times[times.length - 1], times.length, tfMs, Math.floor(now / 60_000), perps];
+    // In coins (units.ts) the figures are worked out in the coin too, each part at its own price (bar-stats.ts): the units are part of what the
+    // table is.
+    const coins = inCoins();
+    const key = [sums.version, sums.totals, sums.cuts, anyRows ? rowData.version : -1, anyRows ? rowData.step : 0, state.candles, state.oi, parts, state.oiPrice, state.barStats, options, taker, liquidations, zone, times[0], times[times.length - 1], times.length, tfMs, Math.floor(now / 60_000), perps, coins];
     let table = this.#table;
     if (!table || table.key.length !== key.length || table.key.some((k, i) => k !== key[i])) {
       const candles = new Map(state.candles.map(c => [c[0], c] as const));
-      const input: StatInput = { bars: times.map(start => data.bars.get(start) ?? null), times, tfMs, now, ...(taker ? { taker } : {}), ...(liquidations ? { liquidations } : {}), ...(restart ? { restart } : {}),
-        step: data.step, options, cuts: data.cuts, candles, oi: new Map(state.oi.map(b => [b[0], b] as const)), oiChange: oiChangeByTime(state.oi, parts, tfMs), oiUsd: this.#oiUsd(state, parts, tfMs, candles), perps };
-      table = this.#table = { key, times, defs, values: defs.map(def => def.compute(input)), input, view: null };
+      const input: StatInput = { bars: times.map(start => sums.bars.get(start) ?? null), times, tfMs, now, ...(taker ? { taker } : {}), ...(liquidations ? { liquidations } : {}), ...(restart ? { restart } : {}),
+        step: anyRows ? rowData.step : 0, options, cuts: sums.cuts, candles, oi: new Map(state.oi.map(b => [b[0], b] as const)), oiChange: oiChangeByTime(state.oi, parts, tfMs), oiUsd: this.#oiUsd(state, parts, tfMs, candles), perps };
+      // (The rows' size is said only where a statistic reads rows: the Range summary names it from `step`.)
+      const rowInput: StatInput | null = anyRows ? { ...input, bars: times.map(start => rowData.bars.get(start) ?? null), cuts: rowData.cuts, step: rowData.step } : null;
+      // The look (the dollars: shading, ranks, Unusual) reads what dollars mode reads; only the coins written follow `coinRun` (a running sum
+      // read from rows to be priced), so the rows still loading change no cell's look (review round 4).
+      const lookRows = defs.map(def => readsRows(def, sums.totals));
+      const inputs = defs.map((_, i) => lookRows[i] && rowInput ? rowInput : input);
+      // The cells' shading, Unusual, lines, paint and ranks read the dollars in either units, so toggling them changes no cell's look (a percentile
+      // cut or a flag would flip where every value moved by its own price): the figures written (cells, cards, pins, the View column, Export CSV
+      // and the Range summary) are the coin's, worked out from the same inputs in coins.
+      const values = defs.map((def, i) => def.compute(inputs[i]!));
+      const shownInput: StatInput = coins ? { ...input, coins } : input, shownRow: StatInput | null = coins && rowInput ? { ...rowInput, coins } : rowInput;
+      const shownInputs = coins ? defs.map((_, i) => fromRows[i] && shownRow ? shownRow : shownInput) : inputs;
+      table = this.#table = { key, times, defs, values, input, inputs, cover: input.bars.map((bar, i) => bar ?? rowInput?.bars[i] ?? null),
+        shown: coins ? defs.map((def, i) => def.compute(shownInputs[i]!)) : values, shownInput, shownInputs, view: null };
     }
     // The Range summary's snapshot: the same object while the table and what it is worked out for stay (range/bars-lines.ts). Only once the
     // footprint holds the bars of these markets and this timeframe: the map switches it in its own frame, and this pane can draw first after
     // a click, with the new choice but the old bars (published under the new key, they would be summed up, and kept, as the new markets').
-    const heldKey = barStatsHeldKey(state, markets), ours = data.holds(markets, state.timeframe);
-    if (ours && (this.#held?.input !== table.input || this.#held.key !== heldKey)) {
+    const heldKey = barStatsHeldKey(state, markets), ours = sums.holds(markets, state.timeframe) && (!anyRows || rowData.holds(markets, state.timeframe));
+    // The summary writes figures: the table's in the page's units, with the inputs they were worked out from.
+    if (ours && (this.#held?.input !== table.shownInput || this.#held.key !== heldKey)) {
       const chart = state.seriesInstrument || state.marketId;
-      this.#held = { key: heldKey, tfMs, tf: state.timeframe, input: table.input, times: table.times, defs: table.defs, values: table.values,
+      this.#held = { key: heldKey, tfMs, tf: state.timeframe, input: table.shownInput, inputs: table.shownInputs, times: table.times, defs: table.defs, values: table.shown,
         markets: markets.length, oiMarkets: Math.max(1, state.oiParts.length), coin: coinOf(state),
         candleMarket: chart ? `${venueLabel(chart)} ${chart.split(':').slice(1).join(':')}` : '', quote: state.markets.find(m => (m.instrumentId ?? m.id) === chart)?.quote ?? '',
-        replayAt: replaying() ? Math.floor(now / tfMs) * tfMs : null, answered: data.answered };
+        replayAt: replaying() ? Math.floor(now / tfMs) * tfMs : null, answered: sums.answered };
     }
-    const { input, values: rowsValues } = table, all = input.bars;
+    const { inputs, values: rowsValues, shown: shownValues, shownInputs } = table, all = table.cover;
     // A row taken at the nearest box edge for some bar (the source had no sums for the size set), or from a cut answer, says so: ≈ before its name.
-    const labelOf = new Map(defs.map(def => [def.id, def.approx?.(input) ? `≈${def.label}` : def.label]));
+    const labelOf = new Map(defs.map((def, i) => [def.id, def.approx?.(inputs[i]!) ? `≈${def.label}` : def.label]));
     // The bands: rows as chosen, or under a header per kind; the rows share what the headers leave.
     const bands = tableBands(defs, options), rowCount = bands.filter(b => b.kind === 'row').length, top = 3;
     const rowH = Math.max(15, (ph - 6 - (bands.length - rowCount) * HEAD_H) / Math.max(1, rowCount));
@@ -2304,74 +2513,143 @@ export class BarStatsPane extends TimePane {
     const toneColor = (tone: StatTone | null): string => tone === 'buy' ? p.candleUp : tone === 'sell' ? p.candleDown : p.muted;
     const toneOf = (def: StatDef, value: number): StatTone => def.scale === 'category' ? def.tone?.(value) ?? 'text' : def.scale === 'diverging' ? (value - (def.center ?? 0) >= 0 ? 'buy' : 'sell') : 'text';
     const shown = (def: StatDef, value: number | null | undefined): string => value === null || value === undefined ? '–' : def.format(value) || (def.id === 'cover' ? '100%' : '—');
-    ctx.textBaseline = 'middle'; ctx.textAlign = 'center'; ctx.font = '11px ui-monospace, SFMono-Regular, Menlo, monospace';
-    layout.forEach(({ band, y, h }, bandIndex) => {
-      if (band.kind === 'head') {
-        // A kind's header across the table: ▾ open, ▸ folded with how many rows it holds; a click folds or unfolds it.
-        ctx.save(); ctx.fillStyle = mixHex(p.panel, p.ui, bandIndex === hoverBand || bandIndex === viewBand ? 0.24 : 0.14); ctx.fillRect(0, y, this.w, h - 1);
-        ctx.textAlign = 'left'; ctx.font = '600 10px ui-sans-serif, system-ui, sans-serif'; ctx.fillStyle = p.muted;
-        ctx.fillText(`${band.folded ? '▸' : '▾'} ${GROUP_SHORT[band.group]}${band.folded ? ` · ${band.count}` : ''}`, 6, y + (h - 1) / 2);
-        ctx.restore();
-        return;
-      }
-      const { def, index: rowIndex } = band, values = rowsValues[rowIndex]!, ranked = def.scale !== 'plain' && def.scale !== 'category', scale = ranked ? rowScale(def, visible.map(i => values[i])) : null;
+    // Each row's scale, unusual candles and cell colours, worked out once for this table, these candles in view, these cells and Highlights and
+    // this palette (a pointer move draws from them).
+    const paintKey = `${visible[0]}|${visible[visible.length - 1]}|${visible.length}|${cells}|${state.highlight.on}|${state.highlight.mult}|${state.highlight.length}`;
+    if (!this.#rowPaint || this.#rowPaint.table !== table || this.#rowPaint.key !== paintKey || this.#rowPaint.palette !== p) this.#rowPaint = { key: paintKey, table, palette: p, rows: new Map() };
+    const rowPaints = this.#rowPaint.rows;
+    const paintOf = (def: StatDef, rowIndex: number, values: readonly (number | null)[], ranked: boolean, texts: readonly (number | null)[] = values): RowPaint => {
+      const held = rowPaints.get(rowIndex);
+      if (held) return held;
+      const scale = ranked ? rowScale(def, visible.map(i => values[i])) : null;
       // Each row's own baseline (the Highlights' window and multiple): its unusual candles are outlined while Highlights is on, and Unusual shades by it.
       const found = ranked && (state.highlight.on || cells === 'unusual') ? anomalies(Float64Array.from(values, value => value === null || value === undefined ? NaN : deviation(def, value)), state.highlight) : null;
-      const unusual = state.highlight.on ? found?.flag ?? null : null;
-      const mine = hoverIdx >= 0 && bandIndex === hoverBand ? values[hoverIdx] : undefined;
-      if (hoverIdx >= 0 && bandIndex === hoverBand && mine !== null && mine !== undefined) {
-        const previous = hoverIdx > 0 && times[hoverIdx - 1] === times[hoverIdx]! - tfMs ? values[hoverIdx - 1] : null;
+      const strengths = new Float64Array(values.length).fill(NaN), fill = new Array<string | null>(values.length).fill(null);
+      if (def.scale !== 'category') for (const i of visible) {
+        const value = values[i];
+        if (value === null || value === undefined) continue;
+        // Unusual: how far above its own recent candles, from 0 to 3σ (none while the baseline warms up); else its size among the candles in view.
+        // A value flagged against a flat baseline (no spread, so no σ) is as unusual as a value can be.
+        const sigma = found?.sigma[i];
+        const k = cells === 'unusual' ? (found?.flag[i] && !(sigma! > 0) ? 1 : sigma !== undefined && Number.isFinite(sigma) ? Math.min(1, Math.max(0, sigma) / 3) : 0) : strength(def, value, scale);
+        // The strength is the dollars'; the hue the figure written's (in coins the coin's, whose sign a near-even candle can flip).
+        const tone = ((texts[i] ?? value) - (def.center ?? 0)) >= 0 ? p.candleUp : p.candleDown;
+        // A filled cell takes its colours from the theme (the page's own colour toward its accent, or toward the side's colour) and its figures
+        // from textOn: a fixed light ramp made a row of pale bars on every dark theme.
+        strengths[i] = k;
+        fill[i] = def.scale === 'sequential' ? mixHex(p.panel, p.ui, 0.12 + 0.76 * k) : def.scale === 'diverging' ? mixHex(mixHex(p.panel, tone, 0.18), tone, k) : p.panel;
+      }
+      const made: RowPaint = { scale, found, strength: strengths, fill };
+      rowPaints.set(rowIndex, made);
+      return made;
+    };
+    // A mark's tint by the side it stands for (three at most, worked out once a draw).
+    const markFill = { buy: mixHex(p.panel, p.candleUp, 0.32), sell: mixHex(p.panel, p.candleDown, 0.32), text: mixHex(p.panel, p.muted, 0.32) };
+    // The table's body (every cell and the View column's figures) is drawn into a picture of its own while nothing it shows changes, and laid on
+    // the canvas: a pointer move draws only what follows the pointer (a header lit, the tints and boxes, the pinned columns, the row names over
+    // them). 2026-11-25: with every statistic shown over two days of 5m candles, each pointer move drew all 22,000 cells again (about 110 ms).
+    const viewAt = `${visible[0]}|${visible[visible.length - 1]}|${visible.length}`;
+    // The View column's figures, worked out again only for other candles in view or other figures.
+    if (this.#viewSpan && table.view?.at !== viewAt) table.view = { at: viewAt, cells: defs.map((def, r) => def.view?.(shownInputs[r]!, visible, shownValues[r]!) ?? null) };
+    // The units too: the figures written change with them, the paint (the dollars') does not.
+    const bodyKey = `${v.t0}|${v.t1}|${pw}|${this.w}|${ph}|${this.dpr}|${this.#viewSpan ? `${vx}:${vw}` : '-'}|${layout.map(l => `${l.y}:${l.h}`).join(',')}${coins ? '|coins' : ''}`;
+    if (!this.#body || this.#body.key !== bodyKey || this.#body.paint !== this.#rowPaint || this.#body.options !== options || this.#body.view !== table.view) {
+      const canvas = this.#bodyCanvas, cw = Math.max(1, Math.round(this.w * this.dpr)), chh = Math.max(1, Math.round(this.h * this.dpr));
+      if (canvas.width !== cw || canvas.height !== chh) { canvas.width = cw; canvas.height = chh; }
+      const b = canvas.getContext('2d')!;
+      b.setTransform(this.dpr, 0, 0, this.dpr, 0, 0); b.clearRect(0, 0, this.w, this.h);
+      b.globalAlpha = 1; b.lineWidth = 1; b.textBaseline = 'middle'; b.textAlign = 'center'; b.font = '11px ui-monospace, SFMono-Regular, Menlo, monospace';
+      layout.forEach(({ band, y, h }) => {
+        if (band.kind === 'head') { this.#head(b, band, y, h, false); return; }
+        // `values` (dollars) shade, rank and judge; `texts` (the page's units) are written, and their sign gives a figure its side's colour.
+        const { def, index: rowIndex } = band, values = rowsValues[rowIndex]!, texts = shownValues[rowIndex]!, ranked = def.scale !== 'plain' && def.scale !== 'category';
+        const paint = paintOf(def, rowIndex, values, ranked, texts), unusual = state.highlight.on ? paint.found?.flag ?? null : null;
+        if (!filled) { b.globalAlpha = 0.5; b.strokeStyle = p.line; b.beginPath(); b.moveTo(0, Math.round(y + h - 1) + 0.5); b.lineTo(pw, Math.round(y + h - 1) + 0.5); b.stroke(); b.globalAlpha = 1; }
+        if (cells === 'line' && def.scale !== 'category') { this.#line(b, def, values, visible, times, y, h, slot, partial, unusual); return; }
+        for (const i of visible) {
+          const x = v.xOf(times[i]!, pw), w = Math.max(1, slot - 1), value = values[i], fade = def.source === 'executions' && partial[i] ? 0.45 : 1;
+          if (value === null || value === undefined) {
+            if (filled) { b.globalAlpha = 0.5; b.fillStyle = p.line; b.fillRect(x, y, w, h - 1); b.globalAlpha = 1; }
+            if (slot >= 48) { b.fillStyle = p.muted; b.fillText('–', x + w / 2, y + (h - 1) / 2); }
+            continue;
+          }
+          if (def.scale === 'category') {
+            // A mark per candle: tinted by the side it stands for, empty where there is nothing to mark.
+            const mark = def.format(value), tone = mark ? def.tone?.(value) ?? null : null, fill = tone ? markFill[tone] : p.panel;
+            b.globalAlpha = fade;
+            if (filled || cells === 'line') { b.fillStyle = fill; b.fillRect(x, y, w, h - 1); }
+            if (mark && b.measureText(mark).width <= w - 2) { b.fillStyle = (filled || cells === 'line') && tone ? textOn(fill, 1, p) : toneColor(tone); b.fillText(mark, x + w / 2, y + (h - 1) / 2); }
+            b.globalAlpha = 1;
+            continue;
+          }
+          // The cell's strength and fill as worked out for the row (`paintOf`).
+          const figure = texts[i] ?? null, signed = figure ?? value;
+          const t = paint.strength[i]!, tone = (signed - (def.center ?? 0)) >= 0 ? p.candleUp : p.candleDown, fill = paint.fill[i] ?? p.panel;
+          if (filled) {
+            b.globalAlpha = fade; b.fillStyle = fill;
+            b.fillRect(x, y, w, h - 1);
+            if (def.scale === 'plain') { b.strokeStyle = p.line; b.strokeRect(x + 0.5, y + 0.5, w - 1, h - 2); }
+            b.globalAlpha = 1;
+          }
+          if (unusual?.[i]) { b.save(); b.lineWidth = 1.6; b.strokeStyle = p.text; b.globalAlpha = 0.95 * fade; b.strokeRect(x + 0.8, y + 0.8, Math.max(1, w - 1.6), h - 2.6); b.restore(); }
+          if (slot >= 48) {
+            b.fillStyle = filled ? (def.scale === 'plain' ? p.text : textOn(fill, 1, p)) : def.scale === 'diverging' ? tone : p.text;
+            b.globalAlpha = (filled ? 1 : 0.6 + 0.4 * t) * fade;
+            b.fillText(figure === null ? '–' : def.format(figure), x + w / 2, y + (h - 1) / 2); b.globalAlpha = 1;
+          }
+        }
+      });
+      // The View column, right of the plot under the price axis and the columns: each row over the candles in view (its tip says how).
+      if (this.#viewSpan && table.view) {
+        const viewCells = table.view.cells;
+        b.save();
+        b.globalAlpha = 0.6; b.strokeStyle = p.line; b.beginPath(); b.moveTo(Math.round(pw) + 0.5, top); b.lineTo(Math.round(pw) + 0.5, gridBottom); b.stroke(); b.globalAlpha = 1;
+        for (const { band, y, h } of layout) {
+          if (band.kind !== 'row') continue;
+          const cell = viewCells[band.index] ?? null;
+          const fill = cell && cell.tone !== 'text' ? mixHex(p.panel, toneColor(cell.tone), 0.22) : mixHex(p.panel, p.ui, 0.08);
+          b.fillStyle = fill; b.fillRect(vx, y, vw, h - 1);
+          if (cell) {
+            let size = 11; b.font = `${size}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+            while (size > 8 && b.measureText(cell.value).width > vw - 4) { size--; b.font = `${size}px ui-monospace, SFMono-Regular, Menlo, monospace`; }
+            if (b.measureText(cell.value).width <= vw - 2) { b.fillStyle = textOn(fill, 1, p); b.fillText(cell.value, vx + vw / 2, y + (h - 1) / 2); }
+          }
+        }
+        b.restore();
+      }
+      this.#body = { key: bodyKey, paint: this.#rowPaint, options, view: table.view };
+    }
+    // Laid at its own pixels: at a fractional pixel ratio (125 %, 150 %) the picture's whole pixels are not the pane's w x dpr.
+    ctx.drawImage(this.#bodyCanvas, 0, 0, this.#bodyCanvas.width / this.dpr, this.#bodyCanvas.height / this.dpr);
+    // A kind's header under the pointer is lit (a click folds or unfolds it), the View column's edge kept across it.
+    for (const index of new Set([hoverBand, viewBand])) {
+      const lit = index >= 0 ? layout[index] : undefined;
+      if (lit?.band.kind !== 'head') continue;
+      this.#head(ctx, lit.band, lit.y, lit.h, true);
+      if (this.#viewSpan) { ctx.save(); ctx.globalAlpha = 0.6; ctx.strokeStyle = p.line; ctx.beginPath(); ctx.moveTo(Math.round(pw) + 0.5, lit.y); ctx.lineTo(Math.round(pw) + 0.5, lit.y + lit.h); ctx.stroke(); ctx.restore(); }
+    }
+    const hovered = hoverBand >= 0 ? layout[hoverBand] : undefined;
+    // The cell under the pointer: what its popup says.
+    if (hoverIdx >= 0 && hovered?.band.kind === 'row') {
+      const { def, index: rowIndex } = hovered.band, values = rowsValues[rowIndex]!, texts = shownValues[rowIndex]!, ranked = def.scale !== 'plain' && def.scale !== 'category';
+      const found = paintOf(def, rowIndex, values, ranked, texts).found, unusual = state.highlight.on ? found?.flag ?? null : null, mine = values[hoverIdx];
+      if (mine !== null && mine !== undefined) {
+        const previous = hoverIdx > 0 && times[hoverIdx - 1] === times[hoverIdx]! - tfMs ? texts[hoverIdx - 1] : null;
         const seenValues = visible.map(i => values[i]).filter((x): x is number => x !== null && x !== undefined), rank = (x: number) => def.scale === 'diverging' ? deviation(def, x) : x;
         const share = all[hoverIdx] ? coverageOf(all[hoverIdx]!, times[hoverIdx]!, tfMs, now) : null;
-        const sigma = found?.sigma[hoverIdx];
+        const sigma = found?.sigma[hoverIdx], written = texts[hoverIdx], title = statTitle(def);
         hoverCell = {
-          label: labelOf.get(def.id)!, title: def.approx?.(input) ? `${def.title} ${def.approxNote?.() ?? t('≈ About: for some of these minutes only the size boxes are known (an older server, or minutes it has not filled in yet), so this line is drawn at the nearest box edge.')}` : def.title,
-          value: shown(def, mine), tone: toneOf(def, mine), time: clock(times[hoverIdx]!, true),
+          label: labelOf.get(def.id)!, title: def.approx?.(inputs[rowIndex]!) ? `${title} ${def.approxNote?.() ?? t('≈ About: for some of these minutes only the size boxes are known (an older server, or minutes it has not filled in yet), so this line is drawn at the nearest box edge.')}` : title,
+          value: shown(def, written), tone: written === null || written === undefined ? 'text' : toneOf(def, written), time: clock(times[hoverIdx]!, true),
           previous: previous === null || previous === undefined ? null : shown(def, previous), rank: ranked ? 1 + seenValues.filter(x => rank(x) > rank(mine)).length : null, of: seenValues.length,
           sigma: (unusual?.[hoverIdx] || cells === 'unusual') && sigma !== undefined && Number.isFinite(sigma) && sigma > 0 ? sigma : null,
           partial: def.source === 'executions' && share !== null && share < 0.95 ? Math.round(share * 100) : null,
         };
       }
-      if (!filled) { ctx.globalAlpha = 0.5; ctx.strokeStyle = p.line; ctx.beginPath(); ctx.moveTo(0, Math.round(y + h - 1) + 0.5); ctx.lineTo(pw, Math.round(y + h - 1) + 0.5); ctx.stroke(); ctx.globalAlpha = 1; }
-      if (cells === 'line' && def.scale !== 'category') { this.#line(def, values, visible, times, y, h, slot, partial, unusual); return; }
-      for (const i of visible) {
-        const x = v.xOf(times[i]!, pw), w = Math.max(1, slot - 1), value = values[i], fade = def.source === 'executions' && partial[i] ? 0.45 : 1;
-        if (value === null || value === undefined) {
-          if (filled) { ctx.globalAlpha = 0.5; ctx.fillStyle = p.line; ctx.fillRect(x, y, w, h - 1); ctx.globalAlpha = 1; }
-          if (slot >= 48) { ctx.fillStyle = p.muted; ctx.fillText('–', x + w / 2, y + (h - 1) / 2); }
-          continue;
-        }
-        if (def.scale === 'category') {
-          // A mark per candle: tinted by the side it stands for, empty where there is nothing to mark.
-          const mark = def.format(value), tone = mark ? def.tone?.(value) ?? null : null, fill = tone ? mixHex(p.panel, toneColor(tone), 0.32) : p.panel;
-          ctx.globalAlpha = fade;
-          if (filled || cells === 'line') { ctx.fillStyle = fill; ctx.fillRect(x, y, w, h - 1); }
-          if (mark && ctx.measureText(mark).width <= w - 2) { ctx.fillStyle = (filled || cells === 'line') && tone ? textOn(fill, 1, p) : toneColor(tone); ctx.fillText(mark, x + w / 2, y + (h - 1) / 2); }
-          ctx.globalAlpha = 1;
-          continue;
-        }
-        // Unusual: how far above its own recent candles, from 0 to 3σ (none while the baseline warms up); else its size among the candles in view.
-        const sigma = found?.sigma[i];
-        // A value flagged against a flat baseline (no spread, so no σ) is as unusual as a value can be.
-        const t = cells === 'unusual' ? (found?.flag[i] && !(sigma! > 0) ? 1 : sigma !== undefined && Number.isFinite(sigma) ? Math.min(1, Math.max(0, sigma) / 3) : 0) : strength(def, value, scale), tone = (value - (def.center ?? 0)) >= 0 ? p.candleUp : p.candleDown;
-        // A filled cell takes its colours from the theme (the page's own colour toward its accent, or toward the side's colour) and its figures
-        // from textOn: a fixed light ramp made a row of pale bars on every dark theme.
-        const fill = def.scale === 'sequential' ? mixHex(p.panel, p.ui, 0.12 + 0.76 * t) : def.scale === 'diverging' ? mixHex(mixHex(p.panel, tone, 0.18), tone, t) : p.panel;
-        if (filled) {
-          ctx.globalAlpha = fade; ctx.fillStyle = fill;
-          ctx.fillRect(x, y, w, h - 1);
-          if (def.scale === 'plain') { ctx.strokeStyle = p.line; ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 2); }
-          ctx.globalAlpha = 1;
-        }
-        if (unusual?.[i]) { ctx.save(); ctx.lineWidth = 1.6; ctx.strokeStyle = p.text; ctx.globalAlpha = 0.95 * fade; ctx.strokeRect(x + 0.8, y + 0.8, Math.max(1, w - 1.6), h - 2.6); ctx.restore(); }
-        if (slot >= 48) {
-          ctx.fillStyle = filled ? (def.scale === 'plain' ? p.text : textOn(fill, 1, p)) : def.scale === 'diverging' ? tone : p.text;
-          ctx.globalAlpha = (filled ? 1 : 0.6 + 0.4 * t) * fade;
-          ctx.fillText(def.format(value), x + w / 2, y + (h - 1) / 2); ctx.globalAlpha = 1;
-        }
-      }
-    });
-    const hovered = hoverBand >= 0 ? layout[hoverBand] : undefined;
+    }
+    // The tints and boxes over the candles stay inside the plot: a candle cut by its right edge would mark the View column beside it (review
+    // 2026-11-26: drawn before the View column until the body became a picture of its own, which covered them).
+    ctx.save(); ctx.beginPath(); ctx.rect(0, 0, pw, this.h); ctx.clip();
     // The cell under the pointer: its column and row tinted, the cell itself boxed, and a popup beside the pointer.
     if (hoverIdx >= 0) {
       const x = v.xOf(times[hoverIdx]!, pw), w = Math.max(1, slot - 1);
@@ -2392,36 +2670,21 @@ export class BarStatsPane extends TimePane {
       const x = v.xOf(times[pinIdx]!, pw), w = Math.max(1, slot - 1);
       ctx.save(); ctx.strokeStyle = p.text; ctx.lineWidth = 2; ctx.strokeRect(Math.round(x) + 1, top + 1, Math.max(1, Math.round(w) - 2), gridBottom - top - 2); ctx.restore();
       const page = this.canvas.getBoundingClientRect();
-      pins.push({ lines: pinnedLines(clock(times[pinIdx]!, true), defs.map((def, r) => { const value = rowsValues[r]![pinIdx]; return { label: labelOf.get(def.id)!, value: shown(def, value), tone: value === null || value === undefined ? 'text' : toneOf(def, value) }; })),
+      pins.push({ lines: pinnedLines(clock(times[pinIdx]!, true), defs.map((def, r) => { const value = shownValues[r]![pinIdx]; return { label: labelOf.get(def.id)!, value: shown(def, value), tone: value === null || value === undefined ? 'text' : toneOf(def, value) }; })),
         x: page.left + leftGutter(state) + x + w, y: page.top });
     }
+    ctx.restore();
     pins.sort((a, b) => a.x - b.x);
-    // The View column, right of the plot under the price axis and the columns: each row over the candles in view (its tip says how).
-    if (this.#viewSpan) {
-      // Worked out again only for other candles in view or other figures (a pointer move redraws from what is held).
-      const at = `${visible[0]}|${visible[visible.length - 1]}|${visible.length}`;
-      if (table.view?.at !== at) table.view = { at, cells: defs.map((def, r) => def.view?.(input, visible, rowsValues[r]!) ?? null) };
-      const viewCells = table.view.cells;
-      ctx.save();
-      ctx.globalAlpha = 0.6; ctx.strokeStyle = p.line; ctx.beginPath(); ctx.moveTo(Math.round(pw) + 0.5, top); ctx.lineTo(Math.round(pw) + 0.5, gridBottom); ctx.stroke(); ctx.globalAlpha = 1;
-      layout.forEach(({ band, y, h }, bandIndex) => {
-        if (band.kind !== 'row') return;
-        const def = band.def, cell = viewCells[band.index] ?? null;
-        const fill = cell && cell.tone !== 'text' ? mixHex(p.panel, toneColor(cell.tone), 0.22) : mixHex(p.panel, p.ui, 0.08);
-        ctx.fillStyle = fill; ctx.fillRect(vx, y, vw, h - 1);
-        if (cell) {
-          let size = 11; ctx.font = `${size}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-          while (size > 8 && ctx.measureText(cell.value).width > vw - 4) { size--; ctx.font = `${size}px ui-monospace, SFMono-Regular, Menlo, monospace`; }
-          if (ctx.measureText(cell.value).width <= vw - 2) { ctx.fillStyle = textOn(fill, 1, p); ctx.fillText(cell.value, vx + vw / 2, y + (h - 1) / 2); }
-        }
-        if (bandIndex === viewBand) {
-          ctx.strokeStyle = p.text; ctx.lineWidth = 1; ctx.strokeRect(Math.round(vx) + 0.5, Math.round(y) + 0.5, Math.round(vw) - 1, Math.round(h) - 2);
-          viewHover = viewCellLines(labelOf.get(def.id)!, cell, def.title, visible.length);
-        }
-      });
-      ctx.restore();
+    // The View column's figure under the pointer: boxed, and its popup.
+    if (this.#viewSpan && table.view) {
+      const lit = viewBand >= 0 ? layout[viewBand] : undefined;
+      if (lit?.band.kind === 'row') {
+        ctx.save(); ctx.strokeStyle = p.text; ctx.lineWidth = 1; ctx.strokeRect(Math.round(vx) + 0.5, Math.round(lit.y) + 0.5, Math.round(vw) - 1, Math.round(lit.h) - 2); ctx.restore();
+        viewHover = viewCellLines(labelOf.get(lit.band.def.id)!, table.view.cells[lit.band.index] ?? null, statTitle(lit.band.def), visible.length);
+      }
     }
     if (viewHover) this.#viewLines = viewHover;
+    // The row names last, over the tints and boxes.
     ctx.textAlign = 'left'; ctx.font = '10px ui-sans-serif, system-ui, sans-serif';
     for (const { band, y, h } of layout) {
       if (band.kind !== 'row') continue;
@@ -2431,13 +2694,22 @@ export class BarStatsPane extends TimePane {
     return pins;
   }
 
+  /** A kind's header across the table: ▾ open, ▸ folded with how many rows it holds (a click folds or unfolds it), lit while the pointer is on it. */
+  #head(ctx: CanvasRenderingContext2D, band: Extract<TableBand, { kind: 'head' }>, y: number, h: number, lit: boolean): void {
+    const p = this.palette;
+    ctx.save(); ctx.fillStyle = mixHex(p.panel, p.ui, lit ? 0.24 : 0.14); ctx.fillRect(0, y, this.w, h - 1);
+    ctx.textAlign = 'left'; ctx.font = '600 10px ui-sans-serif, system-ui, sans-serif'; ctx.fillStyle = p.muted;
+    ctx.fillText(`${band.folded ? '▸' : '▾'} ${GROUP_SHORT[band.group]}${band.folded ? ` · ${band.count}` : ''}`, 6, y + (h - 1) / 2);
+    ctx.restore();
+  }
+
   /**
    * Line: a row drawn as a line through its candles (broken where one has no value), on its own scale: a share around 50 % or a signed figure
    * about its centre line, with each candle's side shaded from it, and the rest from their lowest to their highest in view. Unusual candles get
    * a ring while Highlights is on.
    */
-  #line(def: StatDef, values: readonly (number | null)[], visible: readonly number[], times: readonly number[], y: number, h: number, slot: number, partial: readonly boolean[], unusual: Uint8Array | null): void {
-    const { ctx, palette: p, view: v } = this, pw = this.plotW, center = def.center ?? 0, seenValues = visible.flatMap(i => { const x = values[i]; return x === null || x === undefined ? [] : [x]; });
+  #line(ctx: CanvasRenderingContext2D, def: StatDef, values: readonly (number | null)[], visible: readonly number[], times: readonly number[], y: number, h: number, slot: number, partial: readonly boolean[], unusual: Uint8Array | null): void {
+    const { palette: p, view: v } = this, pw = this.plotW, center = def.center ?? 0, seenValues = visible.flatMap(i => { const x = values[i]; return x === null || x === undefined ? [] : [x]; });
     if (!seenValues.length) return;
     const diverging = def.scale === 'diverging', reach = diverging ? Math.max(...seenValues.map(x => Math.abs(x - center))) || 1 : 0;
     const lo = Math.min(...seenValues), hi = Math.max(...seenValues), span = hi - lo || 1, pad = 3;
@@ -2478,13 +2750,14 @@ export class BarStatsPane extends TimePane {
   /** Export CSV: the table's candles in view, one line each, every statistic shown as its number or its mark (empty where it has none). */
   #export(): void {
     const table = this.#table, shown = enabledStats(this.store.state.barStats);
-    // Only a table of the statistics now chosen (one held from before a change is not written).
-    if (!table || table.defs.length !== shown.length || table.defs.some((def, i) => def !== shown[i])) return;
+    // Only a table of the statistics now chosen, in the page's units now (one held from before a change is not written).
+    if (!table || table.defs.length !== shown.length || table.defs.some((def, i) => def !== shown[i]) || !!table.shownInput.coins !== inCoins()) return;
     const v = this.view, tfMs = TIMEFRAMES[this.store.state.timeframe] ?? 3_600_000;
     const at = table.times.map((_, i) => i).filter(i => table.times[i]! + tfMs > v.t0 && table.times[i]! < v.t1);
     if (!at.length) return;
-    const lines = [['candle_start_utc', ...table.defs.map(def => def.csv?.head ?? def.id)].join(',')];
-    for (const i of at) lines.push([new Date(table.times[i]!).toISOString(), ...table.values.map((row, r) => csvCell(table.defs[r]!, row[i]))].join(','));
+    // The figures as written, in the page's units: a size's head names the coin in coins (`csvHead`), as it always was in dollars.
+    const lines = [['candle_start_utc', ...table.defs.map(def => csvHead(def))].join(',')];
+    for (const i of at) lines.push([new Date(table.times[i]!).toISOString(), ...table.shown.map((row, r) => csvCell(table.defs[r]!, row[i]))].join(','));
     const name = `bar-stats-${this.store.state.marketId.replace(/[^A-Za-z0-9]+/g, '-')}-${this.store.state.timeframe}-${new Date(table.times[at[at.length - 1]!]!).toISOString().slice(0, 16).replace(/[-:]/g, '')}Z.csv`;
     // With a byte-order mark, so a spreadsheet reads the marks (▲, −) as UTF-8.
     const url = URL.createObjectURL(new Blob([`\ufeff${lines.join('\n')}\n`], { type: 'text/csv' })), link = el('a', { href: url, download: name });

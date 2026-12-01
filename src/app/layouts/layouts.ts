@@ -1,4 +1,5 @@
 import { LAYOUT_KEYS, readSettings, type AppState, type Settings } from '../store.ts';
+import { DEPTH_PANES_MAX, type DepthCopy } from '../depth-copies.ts';
 import { PANE_SHOW_KEY, legacyPlan, readPlan, samePlan, type DockPlan } from './dock-model.ts';
 import { readTpo } from '../tpo/settings.ts';
 
@@ -71,9 +72,12 @@ export function copyName(name: string, wording: (shown: string) => string, taken
 
 /** The switches that open a pane (the Scripts pane is the person's own: a layout does not decide it): what a layout that keeps the panes alone carries of `show`. */
 export const PANE_SWITCHES: readonly (keyof AppState['show'])[] = Object.entries(PANE_SHOW_KEY).filter(([id]) => id !== 'script').map(([, key]) => key);
-/** The settings of a layout that keeps the panes alone: which are open, and nothing else. */
+/**
+ * The settings of a layout that keeps the panes alone: which are open, and nothing else; the Depth panes beyond the first are panes too, so
+ * they come with it, each with the setup it cannot be made without (depth-copies.ts; review: closed, a copy could not come back from such a layout).
+ */
 export function paneSettings(state: AppState): Partial<Settings> {
-  return { show: Object.fromEntries(PANE_SWITCHES.map(key => [key, state.show[key]])) as Settings['show'] };
+  return { show: Object.fromEntries(PANE_SWITCHES.map(key => [key, state.show[key]])) as Settings['show'], depthCopies: state.depthCopies, depthFirst: state.depthFirst };
 }
 
 /** The settings a layout keeps from a state: `LAYOUT_KEYS`, without the VWAP anchors, the Volume profile's zone and its anchors, and the TPO's rows, splits and merges (each of one coin). */
@@ -115,6 +119,11 @@ export function undoPatch(before: Partial<Settings>, after: Partial<Settings>, n
       let changed = false;
       for (const k of Object.keys(b) as (keyof typeof b)[]) if (b[k] !== a[k] && a[k] === n[k]) { show[k] = b[k]; changed = true; }
       if (changed) out.show = show;
+    } else if (key === 'depthCopies') {
+      // By copy (depth-copies.ts; Sol r2): a copy the action took away comes back, one it made goes, one it changed is put back, each only as
+      // long as it is as the action left it, whatever happened to the other copies since.
+      const merged = undoCopies(before.depthCopies ?? [], after.depthCopies ?? [], now.depthCopies ?? []);
+      if (!same(merged, now.depthCopies ?? [])) out.depthCopies = merged;
     } else if (!same(before[key], after[key]) && same(after[key], now[key])) out[key] = before[key];
   }
   return out as Partial<Settings>;
@@ -239,7 +248,30 @@ export function readLayouts(raw: unknown): SavedLayout[] {
 }
 
 /** Whether a saved layout carries the chart's settings, or only which panels are open. */
-export const keepsSettings = (layout: Pick<SavedLayout, 'settings'>): boolean => Object.keys(layout.settings).some(key => key !== 'show');
+/**
+ * The settings a layout that keeps the panes alone carries (`paneSettings`): which panes are open and the Depth panes beyond the first. Anything
+ * more is a layout kept with the chart's settings (Sol r2: the copies' fields counted as settings, so updating such a layout saved them all).
+ */
+const PANE_FIELDS: ReadonlySet<string> = new Set(['show', 'depthCopies', 'depthFirst']);
+export const keepsSettings = (layout: Pick<SavedLayout, 'settings'>): boolean => Object.keys(layout.settings).some(key => !PANE_FIELDS.has(key));
+
+/**
+ * The Depth copies an undo leaves (`undoPatch`): now's, with each copy the action took away, made or changed put back as it was before, where it
+ * is as the action left it. A copy taken away comes back only into a free place, after the copies the action made have gone: copies added
+ * since may have taken them (Sol r3: a layout's copies 2, 3 and 7, 7 closed and a copy added as 4, made four copies, more than a page keeps).
+ */
+export function undoCopies(before: readonly DepthCopy[], after: readonly DepthCopy[], now: readonly DepthCopy[]): DepthCopy[] {
+  const byN = (list: readonly DepthCopy[]): Map<number, DepthCopy> => new Map(list.map(c => [c.n, c]));
+  const b = byN(before), a = byN(after), out = byN(now), back: DepthCopy[] = [];
+  for (const n of new Set([...b.keys(), ...a.keys()])) {
+    const was = b.get(n), left = a.get(n), is = out.get(n);
+    if (same(was, left)) continue;
+    if (left === undefined) { if (is === undefined && was) back.push(was); }
+    else if (same(is, left)) { if (was) out.set(n, was); else out.delete(n); }
+  }
+  for (const copy of back) if (out.size < DEPTH_PANES_MAX - 1) out.set(copy.n, copy);
+  return [...out.values()];
+}
 
 /** Add `layout`, replacing one of the same name in its place; null when the list is full and the name is new. */
 export function upsert(list: readonly SavedLayout[], layout: SavedLayout): SavedLayout[] | null {

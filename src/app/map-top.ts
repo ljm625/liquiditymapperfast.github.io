@@ -80,6 +80,15 @@ export function splitNames(o: { subX: number; room: number; border: number; pad:
   const divider = o.subX - HEAD_INSET - o.border, into = HEAD_INSET + o.border + o.pad, secondLeft = divider + into;
   return { firstMax: Math.max(0, divider - o.pad - 4), divider, secondLeft, secondMax: Math.max(0, o.room - 2 * o.border - o.arrow - secondLeft) };
 }
+/**
+ * The same for any number of sub-columns (`subXs` each divider's place from the column's left edge, left to right): the first name's widest,
+ * then each divider, and each later name's left and widest (the last one's up to the arrow).
+ */
+export function splitNamesOf(o: { subXs: readonly number[]; room: number; border: number; pad: number; arrow: number }): { firstMax: number; dividers: number[]; lefts: number[]; maxes: number[] } {
+  const into = HEAD_INSET + o.border + o.pad, dividers = o.subXs.map(x => x - HEAD_INSET - o.border), lefts = dividers.map(d => d + into);
+  const end = o.room - 2 * o.border - o.arrow;
+  return { firstMax: Math.max(0, (dividers[0] ?? end) - o.pad - 4), dividers, lefts, maxes: lefts.map((l, i) => Math.max(0, (i < lefts.length - 1 ? dividers[i + 1]! - o.pad - 4 : end) - l)) };
+}
 
 /** What a line of a heading is: a name (whose levels), a note (what the curve leaves out), or a warning. */
 export type HeadRole = 'name' | 'note' | 'warn';

@@ -4,7 +4,7 @@
  * and what was painted, which is all the pane registers for its hover box and captions (`StripePainted`); and the words of the note under
  * the legend (`stripeNote`). The tests paint it on a recording context, so what they check is what the map draws.
  */
-import { laneRows, paintLiqStripe, stripeLanes, type Lane, type LaneRows, type LiqLevelsSource, type LiqSet } from './liq-levels.ts';
+import { laneRows, leftSet, paintLiqStripe, stripeLanes, type Lane, type LaneRows, type LiqLevelsSource, type LiqSet } from './liq-levels.ts';
 import { splitLanes, type StripePlan } from './liq-split.ts';
 import { groupTitle, narrowView, type LiqPair, type LiqView } from './liq-view.ts';
 import { groupNoteParts, liqNote, liqWhy, ofGroup } from './liq-words.ts';
@@ -23,37 +23,46 @@ export interface StripeColors { candleUp: string; candleDown: string; text: stri
  */
 export interface LaneCaption { lane: Lane; words: string; dashed: boolean; old: boolean }
 /**
- * What the stripe painted this frame: the left set's lanes (the levels' and the take profits'), with the group each reading names; a split's
- * right lane with the set it was painted from; the captions under a split; and, without one, the take profits' lane for their own caption.
+ * What the stripe painted this frame: the left set's lanes (the levels' and the take profits'), with the group each reading names and the set
+ * the levels' lane was painted from where it is not the source (the profitable traders beside everyone else: `leftSet`); a split's right
+ * lane with the set it was painted from; the captions under a split; and, without one, the take profits' lane for their own caption.
  */
 export interface StripePainted {
-  lanes: { levels: Lane; takes: Lane | null; whose: string | null; takesWhose: string | null } | null;
+  lanes: { levels: Lane; takes: Lane | null; whose: string | null; takesWhose: string | null; set: LiqSet | null } | null;
   right: { lane: Lane; set: LiqSet; whose: string | null } | null;
   captions: LaneCaption[] | null;
   takesLane: Lane | null;
 }
 
-/** Whether the stripe stands this frame: the left set ready, or (everyone beside the profitable traders) the right set drawn on its own. */
-export function stripeStands(src: LiqLevelsSource, plan: StripePlan): boolean {
-  const right = plan.two ? src.right : null;
-  return (!!src.levels && src.state === 'ready') || (plan.standalone && !!right?.levels && right.state === 'ready');
+/** The left lane's set: the source's own, or under a split drawn as two lanes the left column's (`leftSet`). */
+const leftLaneSet = (src: LiqLevelsSource, plan: StripePlan, pair: LiqPair | null): LiqSet => plan.two && pair ? leftSet(src, pair) : src;
+/** Whether the stripe stands this frame: the left set ready, or (a split of traders) the right set drawn on its own. */
+export function stripeStands(src: LiqLevelsSource, plan: StripePlan, pair: LiqPair | null = null): boolean {
+  const right = plan.two ? src.right : null, left = leftLaneSet(src, plan, pair);
+  return (!!left.levels && left.state === 'ready') || (plan.standalone && !!right?.levels && right.state === 'ready');
 }
 
 /**
  * Paints the stripe from the live edge `x0` to the plot's right edge `pw` and says what it painted, or null where nothing stands or the live
  * edge leaves no room. The take profits are a lane of their own by the live edge, dashed, never added to the levels (they sit on the other side
- * of the price); the levels' lane is the one beside the liquidation column, whose curve sums them. A split drawn as two lanes: the left set's
+ * of the price), except where the liquidation column draws their curve (`takesInColumn`: the lane is asked for then by its own switch,
+ * `takesLane`); the levels' lane is the one beside the liquidation column, whose curve sums them. A split drawn as two lanes: the left set's
  * lane, then the right set's beside the column, in the column's order. `held` keeps each lane's rows from frame to frame (updated in place).
  */
-export function paintStripe(ctx: CanvasRenderingContext2D, o: { src: LiqLevelsSource; plan: StripePlan; pair: LiqPair | null; x0: number; pw: number; ph: number; view: View; colors: StripeColors; held: StripeHeld; fixed?: boolean }): StripePainted | null {
+export function paintStripe(ctx: CanvasRenderingContext2D, o: { src: LiqLevelsSource; plan: StripePlan; pair: LiqPair | null; x0: number; pw: number; ph: number; view: View; colors: StripeColors; held: StripeHeld; takesInColumn?: boolean; fixed?: boolean }): StripePainted | null {
   const { src, plan, pair, x0, pw, ph, view: v, colors: p, held, fixed } = o;
-  if (!stripeStands(src, plan) || x0 >= pw - 8) return null;
-  const levels = src.levels, leftReady = !!levels && src.state === 'ready', right = plan.two ? src.right : null, rightReady = !!right?.levels && right.state === 'ready';
-  const takes = leftReady && src.takesState === 'ready' ? src.takes : null;
+  if (!stripeStands(src, plan, pair) || x0 >= pw - 8) return null;
+  // The levels' lane from the left set, which is the source but under the profitable traders beside everyone else drawn as two lanes; the take
+  // profits' lane is always the source's own (everyone's under a split of traders: `stripePlan` captions it so).
+  const left = leftLaneSet(src, plan, pair), own = left === src;
+  const levels = left.levels, leftReady = !!levels && left.state === 'ready', right = plan.two ? src.right : null, rightReady = !!right?.levels && right.state === 'ready';
+  // No lane of take profits where the liquidation column draws their curve (`takesInColumn`, the pane's `#takesInColumn`; Karl, 2026-11-30).
+  const takes = !o.takesInColumn && leftReady && !!src.levels && src.state === 'ready' && src.takesState === 'ready' ? src.takes : null;
   const lanes: { levels: Lane; takes: Lane | null; right: Lane | null } = plan.two ? (({ left, takes: tl, right: rl }) => ({ levels: left, takes: tl, right: rl }))(splitLanes(x0, pw, !!takes)) : { ...stripeLanes(x0, pw, !!takes), right: null };
   const painted: StripePainted = { lanes: null, right: null, captions: null, takesLane: null };
   if (levels && leftReady) {
-    const { rows, heat, fixed: fixedLane } = held.levels = laneRows(src, 'levels', levels, v, ph, held.levels, fixed);
+    const rowsOf = own ? src : { key: () => left.key(), takesKey: () => '', taken: () => left.taken(), takesTaken: () => null };
+    const { rows, heat, fixed: fixedLane } = held.levels = laneRows(rowsOf, 'levels', levels, v, ph, held.levels, fixed);
     // Take profits on alone are the levels: drawn as they are beside the others (dashed, buys below in the rising colour), the full width.
     const alone = levels.kind === 'takes';
     paintLiqStripe(ctx, v, lanes.levels.x0, lanes.levels.x1, ph, rows, heat, alone ? { long: p.candleUp, short: p.candleDown, text: p.text, muted: p.muted, bg: p.bg }
@@ -63,7 +72,7 @@ export function paintStripe(ctx: CanvasRenderingContext2D, o: { src: LiqLevelsSo
       // By what the orders do: the take profits of shorts are buys (below the price, the rising colour), those of longs sells.
       paintLiqStripe(ctx, v, lanes.takes.x0, lanes.takes.x1, ph, tk.rows, tk.heat, { long: p.candleUp, short: p.candleDown, text: p.text, muted: p.muted, bg: p.bg }, true);
     }
-    painted.lanes = { levels: lanes.levels, takes: lanes.takes, whose: plan.whose[0], takesWhose: plan.takesWhose };
+    painted.lanes = { levels: lanes.levels, takes: lanes.takes, whose: plan.whose[0], takesWhose: plan.takesWhose, set: own ? null : left };
   }
   // The right lane, from its own set, on its own colour scale; its rows kept by the set's key, which names its view (its group) and the
   // family of its orders, so a lane of one group never shows another's rows.
@@ -76,10 +85,10 @@ export function paintStripe(ctx: CanvasRenderingContext2D, o: { src: LiqLevelsSo
     // Under a split every lane painted says what it holds (`stripePlan`): whose take profits, the liquidations' and the stops' lanes (whose,
     // where not everyone's), everyone's and the profitable traders' lanes, or everyone's levels alone beside a column too narrow to split. A
     // lane with nothing painted has no caption (the note under the legend says why).
-    const [leftWords, rightWords] = plan.captions, left = painted.lanes;
+    const [leftWords, rightWords] = plan.captions, lanesOf = painted.lanes;
     painted.captions = [
-      ...(left?.takes && plan.takes ? [{ lane: left.takes, words: plan.takes, dashed: true, old: src.takesOutOfDate() }] : []),
-      ...(left && leftWords ? [{ lane: left.levels, words: leftWords, dashed: false, old: src.outOfDate() }] : []),
+      ...(lanesOf?.takes && plan.takes ? [{ lane: lanesOf.takes, words: plan.takes, dashed: true, old: src.takesOutOfDate() }] : []),
+      ...(lanesOf && leftWords ? [{ lane: lanesOf.levels, words: leftWords, dashed: false, old: (lanesOf.set ?? src).outOfDate() }] : []),
       ...(painted.right && rightWords ? [{ lane: painted.right.lane, words: rightWords, dashed: false, old: painted.right.set.outOfDate() }] : []),
     ];
   } else {
@@ -107,8 +116,10 @@ export function stripeNote(src: LiqLevelsSource, view: LiqView, pair: LiqPair | 
   const levels = src.levels, both = pair?.split === 'kinds' ? narrowView(pair) : null, ready = !!levels && src.state === 'ready', right = plan.two ? src.right : null;
   const why = (): string => liqWhy(src, src.asOfs().liq) || t('Liquidation levels are loading.');
   if (plan.standalone && right) {
-    const all = groupTitle(view.group), head = levels && ready ? liqNote(src, view, levels.asOf, all) : ofGroup(all, why());
-    return [head, ...groupNoteParts(right, ready ? src.asOfs() : { liq: null, orders: null })].join(' · ');
+    // The left lane from a set of its own (the +PnL traders beside everyone else): its own times and status too, named, as the right lane's.
+    const all = groupTitle(view.group), head = levels && ready ? liqNote(src, view, levels.asOf, all) : ofGroup(all, why()), left = pair ? leftSet(src, pair) : src;
+    const times = ready ? src.asOfs() : { liq: null, orders: null };
+    return [head, ...(left !== src ? groupNoteParts(left, times) : []), ...groupNoteParts(right, times)].join(' · ');
   }
   const said = both ? { ...src.setOf(both), takesState: src.takesState, attribution: () => src.attribution() } : src;
   return levels && ready ? liqNote(said, both ?? view, levels.asOf) : why();
@@ -132,32 +143,22 @@ export function noteLines(measure: (words: string) => number, note: string, room
 }
 
 /**
- * How many lines the note under the legend may take on a plot `ph` tall whose note starts at `under`: what leaves room below it, under the
- * line the "depth recorded from" note may take, for the stripe's captions (three at most, `PLATE_H` + 2 px each), two at least (as the note always had)
- * and four at most (Sol, review 2026-11-19: on a 138 px phone map a four-line note pushed the last caption under the time axis).
+ * How many lines the note under the legend may take on a plot `ph` tall whose note starts at `under`: what leaves room below it for the
+ * stripe's captions (three at most, `PLATE_H` + 2 px each), two at least (as the note always had) and four at most (Sol, review 2026-11-19: on
+ * a 138 px phone map a four-line note pushed the last caption under the time axis). The "depth recorded from" note, which took a line here
+ * until 2026-11-26, is the legend's last row, so `under` already counts it.
  */
 export function noteMostLines(ph: number, under: number): number {
-  return Math.max(2, Math.min(4, Math.floor((ph - under - 13 - 3 - 3 * (PLATE_H + 2)) / 13)));
+  return Math.max(2, Math.min(4, Math.floor((ph - under - 3 - 3 * (PLATE_H + 2)) / 13)));
 }
 
 /**
- * The note under the legend laid out in `room` px: its lines (`noteLines`, at most `noteMostLines`) and their top, `under` the legend or a
- * line lower where the "depth recorded from" note (`history`) stands there and the first line would run into it. Never down to `foot`, what
- * stands at the map's foot (the volume strip's names, `stripNamesTop`, or the plot's bottom): there it takes fewer lines, one at least (a
- * phone held sideways, 844 x 207, 2026-11-19: on its 138 px plot the second line ran under "Binance 15m candles"). Lines are 13 px apart and
- * 12 px tall; where even the first reaches the foot, the strip leaves the name under it out (`StripDraw.clear`).
+ * The note under the legend laid out in `room` px: its lines (`noteLines`, at most `noteMostLines`) and their top, `under` the legend. Never
+ * down to `foot`, what stands at the map's foot (the volume strip's names, `stripNamesTop`, or the plot's bottom): there it takes fewer lines,
+ * one at least (a phone held sideways, 844 x 207, 2026-11-19: on its 138 px plot the second line ran under "Binance 15m candles"). Lines are
+ * 13 px apart and 12 px tall; where even the first reaches the foot, the strip leaves the name under it out (`StripDraw.clear`).
  */
-export function layNote(measure: (words: string) => number, note: string, room: number, o: { ph: number; under: number; foot: number; history: { x0: number; x1: number; top: number } | null }): { lines: string[]; top: number } {
-  const topOf = (first: string): number => {
-    const h = o.history, w = measure(first);
-    return h && Math.abs(h.top - o.under) < 12 && h.x0 < 8 + w + 6 && h.x1 > 2 ? o.under + 13 : o.under;
-  };
-  let lines = noteLines(measure, note, room, noteMostLines(o.ph, o.under)), top = topOf(lines[0] ?? '');
-  // Fewer lines make the first one longer, which can take it under the history note and a line lower: then it is fitted once more.
-  for (let pass = 0; pass < 2; pass++) {
-    const fit = Math.max(1, Math.floor((o.foot - top + 1) / 13));
-    if (lines.length <= fit) break;
-    lines = noteLines(measure, note, room, fit); top = topOf(lines[0] ?? '');
-  }
-  return { lines, top };
+export function layNote(measure: (words: string) => number, note: string, room: number, o: { ph: number; under: number; foot: number }): { lines: string[]; top: number } {
+  const top = o.under, most = noteMostLines(o.ph, o.under), fit = Math.max(1, Math.floor((o.foot - top + 1) / 13));
+  return { lines: noteLines(measure, note, room, Math.min(most, fit)), top };
 }

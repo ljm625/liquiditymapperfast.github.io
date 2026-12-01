@@ -27,7 +27,8 @@ export function buildLiqLevelPanel(store: Store, tools: HTMLElement, body: HTMLE
   const set = (change: Partial<LiqLevelSettings>, again = false): void => { store.set({ liqLevels: { ...store.state.liqLevels, ...change } }); if (again) rebuild(); };
   tools.append(helpButton('liqLevels'));
   // A Plus choice without Plus opens the Plus panel (by this panel's button, since one panel is open at a time) and changes nothing.
-  const control = holdPanelControl(createLevelsControl(store, { locked: from => { togglePlus(openedPanel()?.anchor ?? from); } }));
+  // Under a split it offers a Depth pane for each column (`levelsOffers`), as the column's button does.
+  const control = holdPanelControl(createLevelsControl(store, { locked: from => { togglePlus(openedPanel()?.anchor ?? from); }, depthFrom: null }));
   control.root.classList.add('lv-in-panel');
   body.append(
     switchRow(t('Show liquidation levels'), HELP.liqLevels.tip, s.on, on => set({ on }, true)),

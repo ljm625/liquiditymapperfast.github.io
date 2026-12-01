@@ -14,17 +14,25 @@ import { t } from './i18n.ts';
  * ways, and so do the Book and Liq held upright (twice the price rows for the Book, Karl 2026-10-26); held sideways they stay beside the
  * map.
  *
- * The order is the order of the bar (Karl, 2026-10-26: the tab a phone opens on is the leftmost): what has been traded (Tape, Flow), what
- * rests in the book and what would be forced out of it (Map, Book, Liq, Depth), then the figures worked out from both (OI, Delta, L/S,
- * Stats). The Liquidity Tracker has no tab on a phone: Liq took its place beside the Book (Karl, 2026-11-01).
+ * The order is the order of the bar (Karl, 2026-10-26: the tab a phone opens on is the leftmost): Liq first, the tab a phone opens on since
+ * 2026-11-29 (Karl: "by default it should land on the liquidation tab ... move the liquidation tab to the left side"), then what has been
+ * traded (Tape, Flow), what rests in the book and what would be forced out of it (Map, Book, Depth), then the figures worked out from both
+ * (OI, Delta, L/S, Stats). The Liquidity Tracker has no tab on a phone: Liq took its place (Karl, 2026-11-01).
  */
 export type DockTab = 'map' | 'candle' | 'flow' | 'book' | 'liq' | 'depth' | 'oi' | 'delta' | 'ls' | 'stats' | 'script';
 
-/** The pane switches a tab can need: the `show` ones, and `liq` (Liquidation levels on, with an address to read them from). */
-export type TabNeeds = AppState['show'] & { liq?: boolean };
+/**
+ * The pane switches a tab can need: the `show` ones, and `liq` (Liquidation levels on, with an address to read them from). `liqHere`: the
+ * levels are on and are there for the coin on screen (BTC only for now): the phone opens on the Liq tab then, and on the Tape otherwise, even
+ * where Liq is the tab saved by a tap (`openingTab`): on another coin it would open on "BTC only for now".
+ */
+export type TabNeeds = AppState['show'] & { liq?: boolean; liqHere?: boolean };
 interface TabSpec { id: DockTab; label: string; tip: string; icon: string; /** The switch that must be on; absent when the pane is always available. */ needs?: keyof TabNeeds }
 const svg = (body: string): string => `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
 export const DOCK_TABS: readonly TabSpec[] = [
+  // The liquidation ladder fills the area held upright, as the Book does (panes/liq-pane.ts): the tab a phone opens on (2026-11-29).
+  { id: 'liq', label: t('Liq'), tip: t('Liquidation levels: where Hyperliquid\'s BTC positions would be liquidated, and how much would go if price got there.'), needs: 'liq',
+    icon: svg('<path d="M4 12h16" stroke-dasharray="2 2.4"/><path d="M20 5.5h-9M20 8.5h-5M20 15.5h-7M20 18.5h-11"/>') },
   // The Tape takes the whole area instead of sitting beside the map: the flow column's list of every order, or the chart of the tape
   // (panes/candle-pane.ts), chosen by the top bar's switch (Karl, 2026-11-14: the list is the default).
   { id: 'candle', label: t('Tape'), tip: t('Every order as it arrives, newest on top, made for a phone. The wave button in the top bar shows the tape as a chart.'),
@@ -36,9 +44,6 @@ export const DOCK_TABS: readonly TabSpec[] = [
     icon: svg('<rect x="3.5" y="4" width="17" height="4.4" rx="1.2" fill="currentColor" fill-opacity=".28"/><rect x="3.5" y="10" width="17" height="4.4" rx="1.2" fill="currentColor" fill-opacity=".6"/><rect x="3.5" y="16" width="17" height="4.4" rx="1.2" fill="currentColor" fill-opacity=".16"/>') },
   { id: 'book', label: t('Book'), tip: t('The order book ladder: every price level, with the size resting at each venue.'), needs: 'book',
     icon: svg('<path d="M4 6.5h9M4 11h13M4 15.5h7M4 20h11"/>') },
-  // The liquidation ladder fills the area held upright, as the Book does (panes/liq-pane.ts).
-  { id: 'liq', label: t('Liq'), tip: t('Liquidation levels: where Hyperliquid\'s BTC positions would be liquidated, and how much would go if price got there.'), needs: 'liq',
-    icon: svg('<path d="M4 12h16" stroke-dasharray="2 2.4"/><path d="M20 5.5h-9M20 8.5h-5M20 15.5h-7M20 18.5h-11"/>') },
   { id: 'depth', label: t('Depth'), tip: t('Total bid and ask liquidity near the price, over time.'), needs: 'depth',
     icon: svg('<path d="M3.5 20V15h5V10.5h5V7h7"/><path d="M3.5 20h17"/>') },
   { id: 'oi', label: 'OI', tip: t('Open interest and how it changes with each candle.'), needs: 'oi',
@@ -55,17 +60,29 @@ export const DOCK_TABS: readonly TabSpec[] = [
 
 
 /**
- * The tab a phone opens on is the Tape (Karl, 2026-10-17); a desktop has the map. Only a tab that was tapped is saved, and the key is new
- * with that choice, so a phone that kept the Map from before opens on the Tape once and keeps whatever is chosen after.
+ * The tab a phone opens on is Liq (Karl, 2026-11-29; the Tape from 2026-10-17); a desktop has the map. Only a tab that was tapped is saved,
+ * and the key is new with each such choice, so a phone that kept another tab from before opens on Liq once and keeps whatever is chosen after.
  */
-const KEY = 'hlm-dock-tab-v3', SIZE_KEY = 'hlm-dock-size';
+const KEY = 'hlm-dock-tab-v4', SIZE_KEY = 'hlm-dock-size';
 /** Thickness of the handle in px (the stylesheet gives it the same). */
 const GRIP = 20;
 type Axis = 'portrait' | 'landscape';
-/** The tab shown when none was ever chosen: the map on a desktop, the Tape on a phone. */
-export const defaultTab = (mode: LayoutMode): DockTab => mode === 'desktop' ? 'map' : 'candle';
-/** The tab that was last tapped, or null: then the default of the layout the page is in NOW applies, so a window that becomes a phone's (a browser's phone view, a rotated tablet) opens on the Tape too, not only a page loaded as one. */
+/**
+ * The tab shown when none was ever chosen: the map on a desktop; on a phone Liq, where the levels are there for the coin on screen
+ * (`liqHere`), else the Tape (the levels off, no address for them, or another coin than BTC: a tab that would only say why it is empty).
+ */
+export const defaultTab = (mode: LayoutMode, liqHere = true): DockTab => mode === 'desktop' ? 'map' : liqHere ? 'liq' : 'candle';
+/** The tab that was last tapped, or null: then the default of the layout the page is in NOW applies, so a window that becomes a phone's (a browser's phone view, a rotated tablet) opens on Liq too, not only a page loaded as one. */
 const read = (): DockTab | null => { try { const id = window.localStorage.getItem(KEY); return DOCK_TABS.some(t => t.id === id) ? id as DockTab : null; } catch { return null; } };
+
+/**
+ * The tab a page opens on from the one saved by a tap (`saved`, or null for the default): a saved Liq tab does not open on a coin its
+ * levels are not there for (another coin than BTC), so that visit opens where the default puts it (the Tape), and the saved choice stays, so
+ * the page on BTC opens on Liq again (Karl, 2026-11-30: picking another coin from the Liq tab opened on "BTC only for now"). Judged once, as
+ * the page first lays its tabs out: a Liq tab tapped on another coin stays open.
+ */
+export const openingTab = (saved: DockTab | null, available: ReadonlySet<DockTab>, liqHere: boolean): DockTab | null =>
+  saved === 'liq' && available.has('liq') && !liqHere ? null : saved;
 
 /** The tabs available for these pane switches, in order. */
 export const tabsFor = (show: TabNeeds): DockTab[] => DOCK_TABS.filter(t => !t.needs || show[t.needs]).map(t => t.id);
@@ -93,6 +110,11 @@ export class Dock {
   /** The mark under the open tab (the top of its button upright, its edge on the rail): it slides to the tab chosen instead of jumping. */
   readonly ink = el('i', { class: 'dock-ink', ariaHidden: 'true' });
   #wanted: DockTab | null = read();
+  /**
+   * Whether the levels were there for the coin on screen when the page first laid its tabs out (`TabNeeds.liqHere`): the default tab is
+   * judged once, so a coin switched later never moves a phone that was left on its default from the tab it is reading.
+   */
+  #liqHere: boolean | null = null;
   #tab: DockTab = 'map';
   #buttons = new Map<DockTab, HTMLButtonElement>();
   #sizes: Record<string, number> = {};
@@ -123,7 +145,8 @@ export class Dock {
   sync(show: TabNeeds): void {
     const available = new Set(tabsFor(show));
     for (const [id, button] of this.#buttons) button.hidden = !available.has(id);
-    this.#apply(resolveTab(this.#wanted ?? defaultTab(layoutMode()), show));
+    if (this.#liqHere === null) { this.#liqHere = show.liqHere ?? !!show.liq; this.#wanted = openingTab(this.#wanted, available, this.#liqHere); }
+    this.#apply(resolveTab(this.#wanted ?? defaultTab(layoutMode(), this.#liqHere && available.has('liq')), show));
   }
 
   /** Open `tab` for this visit, as the page decides (a pane switched on that sits there), without saving it as the tab a phone opens on. */

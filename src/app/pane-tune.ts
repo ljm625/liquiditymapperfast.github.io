@@ -29,7 +29,7 @@ const ICON = settingsIcon(18);
 /** The least room a pane's figures keep beside its controls on a desktop before the last controls fold behind the key (px). */
 export const READOUT_MIN_PX = 280;
 
-export interface Tune { readonly key: HTMLButtonElement; readonly open: () => Sheet | null; readonly sheet: () => Sheet | null; /** The controls folded behind the key on a desktop, from the right end. */ readonly folded: () => readonly HTMLElement[] }
+export interface Tune { readonly key: HTMLButtonElement; readonly open: () => Sheet | null; readonly sheet: () => Sheet | null; /** The controls folded behind the key on a desktop, from the right end. */ readonly folded: () => readonly HTMLElement[]; /** Stop watching the header (a pane taken off the page: a second Depth pane closed), its panel closed. */ readonly dispose: () => void }
 
 /**
  * How many of the last `rest` controls fold so that the row fits: the fewest whose folding leaves `need(k)` (the row's width with the last `k`
@@ -92,14 +92,15 @@ export function addTune(head: HTMLElement, rest: readonly HTMLElement[], title: 
     head.classList.remove('tune-measuring');
     set(k);
   };
+  let watch: ResizeObserver | null = null, frame = 0;
   if (options.fold) {
-    let frame = 0;
     const later = (): void => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; fit(); }); };
     // The header's size (the window, the columns beside the panes) and every control's (a theme's frame, a choice shown or hidden).
-    const watch = new ResizeObserver(later);
+    watch = new ResizeObserver(later);
     watch.observe(head);
     for (const child of head.children) if (child !== key) watch.observe(child);
     for (const node of rest) watch.observe(node);
   }
-  return { key, open, sheet: () => sheet, folded: behind };
+  const dispose = (): void => { watch?.disconnect(); watch = null; if (frame) { cancelAnimationFrame(frame); frame = 0; } panel?.close(); };
+  return { key, open, sheet: () => sheet, folded: behind, dispose };
 }

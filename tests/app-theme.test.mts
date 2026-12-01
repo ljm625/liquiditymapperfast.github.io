@@ -185,7 +185,7 @@ test('a page opens in Colour-blind safe, light; a saved Light or Terminal that w
   }
 });
 
-test('a phone follows its own light or dark setting until a theme is picked, dark being Terminal; a desktop opens in Colour-blind safe, light', () => {
+test('a phone follows its own light or dark setting until a theme is picked, dark being Dark (Terminal before 2026-11-30); a desktop opens in Colour-blind safe, light', () => {
   const real = { window: (globalThis as { window?: unknown }).window, matchMedia: (globalThis as { matchMedia?: unknown }).matchMedia };
   const load = (saved: Record<string, unknown> | null, phone: boolean, dark: boolean): { theme: string; themePicked: boolean; slots: { light: string; dark: string } } => {
     (globalThis as { window?: unknown }).window = { innerWidth: phone ? 390 : 1600, localStorage: { getItem: () => saved ? JSON.stringify(saved) : null, setItem: () => {} } };
@@ -194,29 +194,61 @@ test('a phone follows its own light or dark setting until a theme is picked, dar
     return { theme: state.theme, themePicked: state.themePicked, slots: state.themeSlots };
   };
   try {
-    assert.equal(autoTheme(true, true), 'terminal'); assert.equal(autoTheme(true, false), 'daylight'); assert.equal(autoTheme(false, true), 'daylight');
+    assert.equal(autoTheme(true, true), 'dark'); assert.equal(autoTheme(true, false), 'daylight'); assert.equal(autoTheme(false, true), 'daylight');
+    assert.equal(PHONE_DARK_THEME, 'dark');
     assert.equal(PALETTES[PHONE_DARK_THEME]!.dark, true);
-    assert.deepEqual(load(null, true, true), { theme: 'terminal', themePicked: false, slots: { light: 'daylight', dark: 'terminal' } });
-    assert.deepEqual(load(null, true, false), { theme: 'daylight', themePicked: false, slots: { light: 'daylight', dark: 'terminal' } });
+    assert.deepEqual(load(null, true, true), { theme: 'dark', themePicked: false, slots: { light: 'daylight', dark: 'dark' } });
+    assert.deepEqual(load(null, true, false), { theme: 'daylight', themePicked: false, slots: { light: 'daylight', dark: 'dark' } });
     assert.equal(load(null, false, true).theme, 'daylight');
-    // The default written down with everything else follows the phone again (Light, the default until 2026-11-21, too); a pick stays whatever
-    // the phone says.
-    assert.equal(load({ theme: 'light' }, true, true).theme, 'terminal');
-    assert.deepEqual(load({ theme: 'light', themePicked: false }, true, true), { theme: 'terminal', themePicked: false, slots: { light: 'daylight', dark: 'terminal' } });
+    // The default written down with everything else follows the phone again (Light, the default until 2026-11-21, too); a pick of this
+    // revision stays whatever the phone says.
+    assert.equal(load({ theme: 'light' }, true, true).theme, 'dark');
+    assert.deepEqual(load({ theme: 'light', themePicked: false }, true, true), { theme: 'dark', themePicked: false, slots: { light: 'daylight', dark: 'dark' } });
     assert.equal(load({ theme: 'terminal' }, true, false).theme, 'daylight');
-    assert.deepEqual(load({ theme: 'light', themePicked: true }, true, true), { theme: 'light', themePicked: true, slots: { light: 'light', dark: 'terminal' } });
+    assert.deepEqual(load({ theme: 'light', themePicked: true, defaultsRev: DEFAULTS_REV }, true, true), { theme: 'light', themePicked: true, slots: { light: 'light', dark: 'dark' } });
+    assert.deepEqual(load({ theme: 'terminal', themePicked: true, defaultsRev: DEFAULTS_REV }, true, true), { theme: 'terminal', themePicked: true, slots: { light: 'daylight', dark: 'terminal' } });
     // The remembered themes keep their kind: a light one is no dark slot.
     assert.deepEqual(load({ theme: 'midnight', themePicked: true, themeSlots: { light: 'terminal', dark: 'amber' } }, true, false).slots, { light: 'daylight', dark: 'midnight' });
     // Revision 7: every older save wrote Light down as the light-or-dark key's light theme. One that never picked a theme, on a phone set to
-    // dark, has the key bring today's light default; a save that picked one keeps its slots, and so does a save of revision 7 (Light, picked,
-    // then Automatic) or one holding another light theme.
+    // dark, has the key bring today's light default; a save that picked one keeps its slots, and so does one holding another light theme. On
+    // a phone, revision 9 then reads Terminal as Dark and Light as Colour-blind safe, light in them (the next test).
     assert.ok(DEFAULTS_REV >= 7);
     const older = load({ theme: 'terminal', themePicked: false, themeSlots: { light: 'light', dark: 'terminal' }, defaultsRev: 6 }, true, true);
-    assert.deepEqual(older, { theme: 'terminal', themePicked: false, slots: { light: 'daylight', dark: 'terminal' } });
+    assert.deepEqual(older, { theme: 'dark', themePicked: false, slots: { light: 'daylight', dark: 'dark' } });
     assert.equal(flippedTheme({ theme: older.theme, themeSlots: older.slots }), 'daylight');
-    assert.deepEqual(load({ theme: 'midnight', themePicked: true, themeSlots: { light: 'light', dark: 'midnight' }, defaultsRev: 6 }, true, true).slots, { light: 'light', dark: 'midnight' });
-    assert.deepEqual(load({ theme: 'terminal', themePicked: false, themeSlots: { light: 'light', dark: 'terminal' }, defaultsRev: 7 }, true, true).slots, { light: 'light', dark: 'terminal' });
-    assert.deepEqual(load({ theme: 'terminal', themePicked: false, themeSlots: { light: 'latte', dark: 'terminal' }, defaultsRev: 6 }, true, true).slots, { light: 'latte', dark: 'terminal' });
+    assert.deepEqual(load({ theme: 'midnight', themePicked: true, themeSlots: { light: 'light', dark: 'midnight' }, defaultsRev: 6 }, false, true).slots, { light: 'light', dark: 'midnight' }, 'a desktop: the picked slots kept');
+    assert.deepEqual(load({ theme: 'terminal', themePicked: false, themeSlots: { light: 'latte', dark: 'terminal' }, defaultsRev: 6 }, true, true).slots, { light: 'latte', dark: 'dark' });
+  } finally {
+    if (real.window === undefined) delete (globalThis as { window?: unknown }).window; else (globalThis as { window?: unknown }).window = real.window;
+    if (real.matchMedia === undefined) delete (globalThis as { matchMedia?: unknown }).matchMedia; else (globalThis as { matchMedia?: unknown }).matchMedia = real.matchMedia;
+  }
+});
+
+test('revision 9: a phone\'s saved Terminal reads as Dark and its Light as Colour-blind safe, light, once, picked or not; a desktop and a save of revision 9 keep theirs', () => {
+  const real = { window: (globalThis as { window?: unknown }).window, matchMedia: (globalThis as { matchMedia?: unknown }).matchMedia };
+  const load = (saved: Record<string, unknown> | null, phone: boolean, dark: boolean): { theme: string; themePicked: boolean; slots: { light: string; dark: string } } => {
+    (globalThis as { window?: unknown }).window = { innerWidth: phone ? 390 : 1600, localStorage: { getItem: () => saved ? JSON.stringify(saved) : null, setItem: () => {} } };
+    (globalThis as { matchMedia?: unknown }).matchMedia = (q: string) => ({ matches: q.includes('prefers-color-scheme: dark') && dark, addEventListener: () => {} });
+    const state = initialState(phone, phone);
+    return { theme: state.theme, themePicked: state.themePicked, slots: state.themeSlots };
+  };
+  try {
+    assert.equal(DEFAULTS_REV, 9);
+    // Karl's phone: Terminal, reached with the light-or-dark key (a pick), the slots every save wrote down.
+    const karl = load({ theme: 'terminal', themePicked: true, themeSlots: { light: 'light', dark: 'terminal' }, defaultsRev: 8 }, true, true);
+    assert.deepEqual(karl, { theme: 'dark', themePicked: true, slots: { light: 'daylight', dark: 'dark' } });
+    assert.equal(flippedTheme({ theme: karl.theme, themeSlots: karl.slots }), 'daylight', 'the key brings Colour-blind safe, light');
+    // The same phone on its light side: Light reads as Colour-blind safe, light, and the key brings Dark.
+    const light = load({ theme: 'light', themePicked: true, themeSlots: { light: 'light', dark: 'terminal' }, defaultsRev: 8 }, true, false);
+    assert.deepEqual(light, { theme: 'daylight', themePicked: true, slots: { light: 'daylight', dark: 'dark' } });
+    assert.equal(flippedTheme({ theme: light.theme, themeSlots: light.slots }), 'dark');
+    // Never picked: the device's setting, and the key's dark slot Dark.
+    assert.deepEqual(load({ theme: 'daylight', themePicked: false, themeSlots: { light: 'daylight', dark: 'terminal' }, defaultsRev: 8 }, true, false), { theme: 'daylight', themePicked: false, slots: { light: 'daylight', dark: 'dark' } });
+    // Another theme picked stays, and so do its slots' other themes.
+    assert.deepEqual(load({ theme: 'midnight', themePicked: true, themeSlots: { light: 'latte', dark: 'midnight' }, defaultsRev: 8 }, true, true), { theme: 'midnight', themePicked: true, slots: { light: 'latte', dark: 'midnight' } });
+    // A desktop keeps what it holds, and so does a save of revision 9 (Terminal picked again after the change).
+    assert.deepEqual(load({ theme: 'terminal', themePicked: true, themeSlots: { light: 'light', dark: 'terminal' }, defaultsRev: 8 }, false, true), { theme: 'terminal', themePicked: true, slots: { light: 'light', dark: 'terminal' } });
+    assert.deepEqual(load({ theme: 'terminal', themePicked: true, themeSlots: { light: 'daylight', dark: 'terminal' }, defaultsRev: 9 }, true, true), { theme: 'terminal', themePicked: true, slots: { light: 'daylight', dark: 'terminal' } });
   } finally {
     if (real.window === undefined) delete (globalThis as { window?: unknown }).window; else (globalThis as { window?: unknown }).window = real.window;
     if (real.matchMedia === undefined) delete (globalThis as { matchMedia?: unknown }).matchMedia; else (globalThis as { matchMedia?: unknown }).matchMedia = real.matchMedia;

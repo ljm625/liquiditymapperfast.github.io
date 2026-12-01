@@ -339,5 +339,5 @@ test('the light-or-dark key follows a theme of one\'s own across kinds, and forg
   assert.deepEqual(slotsFor({ light: made.id, dark: 'terminal' }, made.id), { light: 'daylight', dark: made.id });
   // Deleted: both slots that held it go back to the defaults.
   registerCustomThemes([]);
-  assert.deepEqual(slotsFor({ light: 'latte', dark: made.id }, 'latte'), { light: 'latte', dark: 'terminal' });
+  assert.deepEqual(slotsFor({ light: 'latte', dark: made.id }, 'latte'), { light: 'latte', dark: 'dark' });
 });

@@ -52,6 +52,8 @@ export class BookVenues {
   }
 
   /** An open panel built for another choice, other picks or other books (another coin) is built again; safe at every draw. */
+  /** Close its picker (its pane is taken off the page: a second Depth pane closed). */
+  close(): void { this.#panel?.close(); }
   follow(): void { if (this.#panel && (this.#shown() !== this.#built || (this.store.state.bookMarkets === 'custom' && this.store.state.markets !== this.#builtMarkets))) this.#panel.render(this.#build); }
 
   #shown(picks: readonly string[] = this.store.state.bookPicks): string {

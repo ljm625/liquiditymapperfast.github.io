@@ -24,11 +24,13 @@ import { isCoarse, isPhone } from './device.ts';
 import { isHandheldPhone, readPhoneHistory, type PhoneHistory } from './history-window.ts';
 import { readScriptBars } from './script/bars.ts';
 import { LS_METRICS, type LsMetric } from '../shared/long-short.ts';
+import { HL_SPLITS, HL_UNITS, type HlSplit, type HlUnit } from './hl-split.ts';
 import { readCustomMarkets, readPicks, type CustomMarkets } from './market-choice.ts';
 import { readBookMarkets, type BookMarkets } from './book-markets.ts';
 import { readPullWindow, type PullWindow } from './panes/pull-stack.ts';
 import { readLadderCues, type LadderCues } from './panes/ladder-cue-settings.ts';
 import { LIQ_DEFAULT, readDepthSettings, type DepthSettings, type DepthSource } from './depth-settings.ts';
+import { readDepthCopies, type DepthCopy } from './depth-copies.ts';
 import type { EngineState } from './sound/engine.ts';
 import type { RangeSelection } from './range/selection.ts';
 import { hasTop, readTraded, topFromStrip, type TradedSettings } from './traded/settings.ts';
@@ -39,6 +41,8 @@ import { readExhaustion, type ExhaustionSettings } from './exhaustion/settings.t
 import { WAVE_STRENGTH_DEFAULT, readWaveStrength } from './glass/waves.ts';
 import type { ReplayView } from './replay/clock.ts';
 import { isFundingPick, type FundingPick } from './funding.ts';
+import { readUnits, type Units } from './units.ts';
+import type { DepthZone } from './depth-zone.ts';
 import { readFlowView, type FlowView } from './tns/model.ts';
 import { TRADES_DEFAULTS, readTrades, tradesRev5Default, type TradesSettings } from './trades/settings.ts';
 
@@ -185,6 +189,10 @@ export interface AppState {
   delta: DeltaSettings;
   /** The Binance series the Long/Short pane shows: every account, its top traders' accounts or their positions (the other venues publish one each). */
   lsMetric: LsMetric;
+  /** How the Long/Short pane splits Hyperliquid's line (hl-sides.ts, 2026-11-27): everyone with the profitable and the losing traders, the PnL bands or the size bands. */
+  lsHl: HlSplit;
+  /** Whether Hyperliquid's lines count the wallets on each side or the dollars they hold. */
+  lsHlUnit: HlUnit;
   /** Sound notifications: master switch, volume, which trades count and the size tiers. */
   sounds: SoundSettings;
   /** Whether the browser lets sound play yet (it holds audio until a click or key press). */
@@ -220,6 +228,10 @@ export interface AppState {
   /** What the Depth pane adds up, and the Liquidation levels view's own bands. */
   depthSource: DepthSource;
   liqBands: DepthSettings;
+  /** The Depth panes beyond the first, each with a setup of its own (depth-copies.ts). */
+  depthCopies: DepthCopy[];
+  /** Whether the first Depth pane is among the Depth panes: false once it was closed while copies are left (depth-copies.ts). */
+  depthFirst: boolean;
   ladderVenue: string;
   /** Instrument ids that get their own book in Single mode (empty = every enabled venue). */
   ladderVenues: string[];
@@ -246,6 +258,13 @@ export interface AppState {
   phoneHistory: PhoneHistory;
   /** What a phone's Tape tab shows: the list of every order (the default) or the tape as a chart (`PhoneTape`); kept in this browser, never in a layout. */
   phoneTape: PhoneTape;
+  /** What a phone's Flow tab shows: the exchanges' flow (the default) or the flow by order size (`PhoneFlow`, its two keys in the tab's header); kept in this browser, never in a layout. */
+  phoneFlow: PhoneFlow;
+  /**
+   * The take profits' lane by the newest candle also where the liquidation column draws their curve (Levels control; Karl, 2026-11-30: the
+   * curve over the profiles by default, the lane off); off by default, kept in this browser, never in a layout.
+   */
+  takesLane: boolean;
   /** How many of the chart's candles scripts read (`script/bars.ts`): the person's own, not a layout's. */
   scriptBars: number;
   /**
@@ -255,16 +274,23 @@ export interface AppState {
   barCollapsed: boolean;
   /** The clock the page's times are on: the computer's own, or UTC. */
   timeZone: TimeZone;
+  /** What sizes are written in: dollars, or the coin on screen (units.ts). The person's own, like the clock: kept in this browser, never in a layout. */
+  units: Units;
   /**
    * Shared cursor: `t` is authoritative; each pane converts it to its own x. `price` is only set by the heatmap. `touch` marks a hover
    * that a finger pinned (it stays until the next tap or drag, and its readouts sit above the finger).
    */
-  hover: { t: number; price: number | null; y: number; source: 'heat' | 'depth' | 'oi' | 'lt' | 'bars' | 'cvd' | 'trades' | 'delta' | 'ls' | 'funding' | 'script' | 'sizes'; touch?: boolean } | null;
+  hover: { t: number; price: number | null; y: number; source: 'heat' | 'depth' | `depth:${number}` | 'oi' | 'lt' | 'bars' | 'cvd' | 'trades' | 'delta' | 'ls' | 'funding' | 'script' | 'sizes'; touch?: boolean } | null;
   /**
    * The order book's row under a mouse pointer (Karl, 2026-11-04): its prices from `lo` for one `step` (the book's grouping), and its side of
    * the price. The map and the flow column's price strip draw its price, as the panes under the map follow the map's pointer. Not saved.
    */
   bookHover: { lo: number; step: number; side: 'ask' | 'bid' } | null;
+  /**
+   * The Depth band under the pointer in a Depth pane (Karl, 2026-11-27): the map shades where its money lies (depth-zone.ts). Shared by the pane
+   * that lights it after each of its drawings and let go of by that pane alone, as `bookHover` is by the book. Not saved.
+   */
+  depthHover: DepthZone | null;
   /** The Range tool's selection (a box on the map, or a stretch of time), being dragged or made; and whether the next drag selects (range/). Not saved. */
   range: RangeSelection | null;
   rangeTool: boolean;
@@ -281,8 +307,22 @@ type Listener = (state: AppState, changed: ReadonlySet<keyof AppState>) => void;
  */
 export type PhoneTape = 'list' | 'chart';
 export const readPhoneTape = (saved: unknown): PhoneTape => saved === 'chart' ? 'chart' : 'list';
+/** A phone's Flow tab's view (Karl, 2026-11-29: Sizes "in view", one tap from Flow); the flow column's own `flowView` is the desktop's. */
+export type PhoneFlow = 'flow' | 'sizes';
+export const readPhoneFlow = (saved: unknown): PhoneFlow => saved === 'sizes' ? 'sizes' : 'flow';
 
-const PERSISTED: (keyof AppState)[] = ['keepAwake', 'tabPrice', 'tabIcon', 'phoneHistory', 'phoneTape', 'scriptBars', 'barCollapsed', 'material', 'waveStrength', 'timeZone', 'timeframe', 'layer', 'show', 'cvd', 'flowView', 'trades', 'heatmapSource', 'disabledVenues', 'scope', 'highlight', 'absorption', 'tradeBubbles', 'liquidations', 'keyLevels', 'exhaustion', 'liqLevels', 'vwap', 'tpo', 'footprint', 'delta', 'sounds', 'heat', 'lt', 'barStats', 'barStatOptions', 'grouping', 'ladderMode', 'ladderShow', 'ladderCurves', 'pullStack', 'ladderCues', 'depthBands', 'depthSource', 'liqBands', 'ladderVenue', 'ladderVenues', 'theme', 'themePicked', 'themeSlots', 'defaultsRev', 'traded', 'oiMarkets', 'oiChange', 'fundingVenue', 'fundingTable', 'oiTable', 'lsTable', 'ltTable', 'deltaTable', 'sizesTable', 'sizeBars', 'lsMetric', 'customMarkets', 'bookMarkets', 'bookPicks', 'draw', 'chartType', 'candleColors'];
+/**
+ * The page's units from a page save (units.ts). Before the page had them, the Depth pane had a Units choice of its own (for its bands and for
+ * its Liquidation levels view): a save that chose the coin there and holds no page units yet reads as the coin, since that was the one place
+ * the choice could be made. A page save only: a layout never carries the page's units.
+ */
+export function savedUnits(saved: Partial<AppState>): Units {
+  if (Object.hasOwn(saved, 'units')) return readUnits(saved.units);
+  const chose = (bands: unknown): boolean => !!bands && typeof bands === 'object' && (bands as Record<string, unknown>).units === 'coin';
+  return chose(saved.depthBands) || chose(saved.liqBands) ? 'coin' : 'usd';
+}
+
+const PERSISTED: (keyof AppState)[] = ['keepAwake', 'tabPrice', 'tabIcon', 'phoneHistory', 'phoneTape', 'phoneFlow', 'takesLane', 'scriptBars', 'barCollapsed', 'material', 'waveStrength', 'timeZone', 'units', 'timeframe', 'layer', 'show', 'cvd', 'flowView', 'trades', 'heatmapSource', 'disabledVenues', 'scope', 'highlight', 'absorption', 'tradeBubbles', 'liquidations', 'keyLevels', 'exhaustion', 'liqLevels', 'vwap', 'tpo', 'footprint', 'delta', 'sounds', 'heat', 'lt', 'barStats', 'barStatOptions', 'grouping', 'ladderMode', 'ladderShow', 'ladderCurves', 'pullStack', 'ladderCues', 'depthBands', 'depthSource', 'liqBands', 'depthCopies', 'depthFirst', 'ladderVenue', 'ladderVenues', 'theme', 'themePicked', 'themeSlots', 'defaultsRev', 'traded', 'oiMarkets', 'oiChange', 'fundingVenue', 'fundingTable', 'oiTable', 'lsTable', 'ltTable', 'deltaTable', 'sizesTable', 'sizeBars', 'lsMetric', 'lsHl', 'lsHlUnit', 'customMarkets', 'bookMarkets', 'bookPicks', 'draw', 'chartType', 'candleColors'];
 /**
  * The saved settings: the saved keys only, from an object (a backup can bring any text here, backup.ts). The keys spread into the state as
  * they are, without a reader of their own below, are checked for their type here; every other one is read field by field further on.
@@ -311,7 +351,7 @@ export type LadderCurves = (typeof LADDER_CURVES)[number];
 
 /** The settings a saved layout holds: what the chart shows and how, never the coin, the venues, the theme, the time zone or the sounds. */
 export const LAYOUT_KEYS = ['timeframe', 'layer', 'show', 'cvd', 'flowView', 'trades', 'scope', 'highlight', 'absorption', 'tradeBubbles', 'liquidations', 'keyLevels', 'exhaustion', 'liqLevels', 'vwap', 'tpo', 'footprint', 'delta',
-  'heat', 'lt', 'barStats', 'barStatOptions', 'grouping', 'ladderMode', 'ladderShow', 'ladderCurves', 'pullStack', 'ladderCues', 'depthBands', 'depthSource', 'liqBands', 'traded', 'oiMarkets', 'oiChange', 'fundingVenue', 'fundingTable', 'oiTable', 'lsTable', 'ltTable', 'deltaTable', 'sizesTable', 'sizeBars', 'lsMetric', 'customMarkets', 'bookMarkets', 'bookPicks', 'chartType', 'candleColors'] as const satisfies readonly (keyof AppState)[];
+  'heat', 'lt', 'barStats', 'barStatOptions', 'grouping', 'ladderMode', 'ladderShow', 'ladderCurves', 'pullStack', 'ladderCues', 'depthBands', 'depthSource', 'liqBands', 'depthCopies', 'depthFirst', 'traded', 'oiMarkets', 'oiChange', 'fundingVenue', 'fundingTable', 'oiTable', 'lsTable', 'ltTable', 'deltaTable', 'sizesTable', 'sizeBars', 'lsMetric', 'lsHl', 'lsHlUnit', 'customMarkets', 'bookMarkets', 'bookPicks', 'chartType', 'candleColors'] as const satisfies readonly (keyof AppState)[];
 export type Settings = Pick<AppState, (typeof LAYOUT_KEYS)[number]>;
 
 /** The timeframes (hub.ts TIMEFRAMES; a test keeps the two the same). */
@@ -343,6 +383,7 @@ export function readSettings(saved: Partial<Record<keyof AppState, unknown>>): S
   // The Bar stats table showed with the footprint until it had its own switch: a save or a layout from before keeps it where the footprint was on.
   const oldShow = saved.show as Record<string, unknown> | undefined;
   if (oldShow && typeof oldShow === 'object' && typeof oldShow.stats !== 'boolean') show.stats = oldShow.footprint === true;
+  const copies = readDepthCopies(saved.depthCopies);
   return {
     timeframe: typeof saved.timeframe === 'string' && TIMEFRAME_IDS.includes(saved.timeframe) ? saved.timeframe : '1h',
     // A layer saved before it was withdrawn would otherwise open on an empty chart.
@@ -351,11 +392,14 @@ export function readSettings(saved: Partial<Record<keyof AppState, unknown>>): S
     cvd: readCvd(saved.cvd), flowView: readFlowView(saved.flowView), trades: readTrades(saved.trades), highlight: readHighlight(saved.highlight), absorption: readAbsorption(saved.absorption), tradeBubbles: readBubbles(saved.tradeBubbles),
     liquidations: readLiquidations(saved.liquidations), keyLevels: readKeyLevels(saved.keyLevels), exhaustion: readExhaustion(saved.exhaustion),
     liqLevels: readLiqLevels(saved.liqLevels), vwap: readVwap(saved.vwap), tpo: readTpo(saved.tpo), footprint: readFootprint(saved.footprint),
-    delta: readDelta(saved.delta), lsMetric: (LS_METRICS as readonly unknown[]).includes(saved.lsMetric) ? saved.lsMetric as LsMetric : 'accounts', pullStack: readPullWindow(saved.pullStack),
+    delta: readDelta(saved.delta), lsMetric: (LS_METRICS as readonly unknown[]).includes(saved.lsMetric) ? saved.lsMetric as LsMetric : 'accounts',
+    lsHl: (HL_SPLITS as readonly unknown[]).includes(saved.lsHl) ? saved.lsHl as HlSplit : 'groups', lsHlUnit: (HL_UNITS as readonly unknown[]).includes(saved.lsHlUnit) ? saved.lsHlUnit as HlUnit : 'wallets', pullStack: readPullWindow(saved.pullStack),
     ladderCues: readLadderCues(saved.ladderCues),
     depthBands: readDepthSettings(saved.depthBands),
     depthSource: saved.depthSource === 'liq' ? 'liq' : 'book',
     liqBands: readDepthSettings(saved.liqBands, LIQ_DEFAULT),
+    // The Depth panes beyond the first; the first is among them unless closed while copies are left (none left: it is the one).
+    depthCopies: copies, depthFirst: saved.depthFirst !== false || !copies.length,
     traded,
     scope: saved.scope === 'spot' || saved.scope === 'perp' ? saved.scope : 'all',
     heat: { ...heat, style: HEAT_STYLES.some(style => style.id === heat.style) ? heat.style : 'size', smooth: heat.smooth === 'off' ? 'off' : 'auto', contrast: clampContrast(heat.contrast) },
@@ -400,9 +444,10 @@ export { DEFAULT_THEME, PHONE_DARK_THEME };
  */
 const DEFAULTS_BEFORE_THE_FLAG: ReadonlySet<string> = new Set(['light', 'terminal']);
 /**
- * The theme a page shows until one is picked: Colour-blind safe, light on a desktop; on a phone, the phone's own light or dark setting, dark
- * being Terminal (Karl, 2026-11-01: "make the terminal theme the default for mobile ... according to whether the user has his mobile device set
- * on dark theme or light theme"). Followed live while nothing is picked (main.ts).
+ * The theme a page shows until one is picked: Colour-blind safe, light on a desktop; on a phone, the phone's own light or dark setting (Karl,
+ * 2026-11-01: "according to whether the user has his mobile device set on dark theme or light theme"), light being Colour-blind safe, light and
+ * dark being Dark (Karl, 2026-11-30: "the dark mode by default instead of the terminal theme"; Terminal from 2026-11-01). Followed live while
+ * nothing is picked (main.ts).
  */
 export function autoTheme(phone: boolean, dark: boolean): string { return phone && dark ? PHONE_DARK_THEME : DEFAULT_THEME; }
 /** Whether the device asks pages to be dark. */
@@ -466,15 +511,26 @@ function slotTheme(v: unknown, dark: boolean): string | null {
  * without a revision; this one is for the light-or-dark key, whose light slot every save wrote down as Light. A save of revision 6 or older
  * that never picked a theme reads that slot as Colour-blind safe, light once; a save that picked one keeps its slots, and so does one of
  * revision 7.
+ * Revision 8 (2026-11-29, Karl: "I want the waves to be on by default on the mobile map view"): a phone (a phone's arrangement on a touch
+ * screen, as revision 4's) opens with Waves on (`material` glass). Every save wrote the material down whether chosen or not, so a phone's save
+ * of revision 7 or older reads as Waves on once; one whose owner had switched Waves off cannot be told apart and has them on once too. A
+ * desktop, a desktop window that happens to be narrow and a save of revision 8 keep what they hold.
+ * Revision 9 (2026-11-30, Karl: "the mobile view should use the dark mode by default instead of the terminal theme. And when switching to the
+ * light mode, it should use the same colorblind light theme that the desktop version is already using by default"): a phone set to dark opens
+ * in Dark (`PHONE_DARK_THEME`), and the light-or-dark key brings Dark and Colour-blind safe, light. Every save wrote the key's two slots down,
+ * Terminal and (before revision 7) Light, and a press of the key counts as a pick, so a phone's save of revision 8 or older reads Terminal as
+ * Dark and Light as Colour-blind safe, light once, in its slots and as its theme, picked or not; one whose owner had chosen Terminal or Light
+ * cannot be told apart and has the new ones once too. A desktop, a desktop window that happens to be narrow and a save of revision 9 keep what
+ * they hold.
  */
-export const DEFAULTS_REV = 7;
+export const DEFAULTS_REV = 9;
 
 export function initialState(phone: boolean = isPhone(), touch: boolean = isCoarse()): AppState {
   const saved = readSaved();
   const state: AppState = {
     connected: false, status: t('connecting'), markets: [], marketId: '', seriesInstrument: '', mark: { price: 0, asOf: 0 }, levels: null, bookGone: {},
     layers: {}, candles: [], oi: [], oiInstrument: '', oiParts: [], oiPrice: 0, oiReading: false, oiFine: [], sounds: { ...DEFAULT_SOUNDS }, soundState: 'locked', lastSound: 0, vwapAnchoring: false, anchorMove: null, anchorPreview: null, profileAnchoring: false, heatmapSource: 'aggregated', disabledVenues: [],
-    ladderVenue: '', ladderVenues: [], replay: null, draw: readDrawSettings(undefined), theme: DEFAULT_THEME, themePicked: false, themeSlots: { light: DEFAULT_THEME, dark: PHONE_DARK_THEME }, defaultsRev: DEFAULTS_REV, material: 'solid', waveStrength: WAVE_STRENGTH_DEFAULT, followLive: true, keepAwake: false, tabPrice: true, tabIcon: true, phoneHistory: 'auto', phoneTape: 'list', scriptBars: readScriptBars(undefined, false), barCollapsed: false, timeZone: 'local', hover: null, bookHover: null, range: null, rangeTool: false,
+    ladderVenue: '', ladderVenues: [], replay: null, draw: readDrawSettings(undefined), theme: DEFAULT_THEME, themePicked: false, themeSlots: { light: DEFAULT_THEME, dark: PHONE_DARK_THEME }, defaultsRev: DEFAULTS_REV, material: 'solid', waveStrength: WAVE_STRENGTH_DEFAULT, followLive: true, keepAwake: false, tabPrice: true, tabIcon: true, phoneHistory: 'auto', phoneTape: 'list', phoneFlow: 'flow', takesLane: false, scriptBars: readScriptBars(undefined, false), barCollapsed: false, timeZone: 'local', units: 'usd', hover: null, bookHover: null, depthHover: null, range: null, rangeTool: false,
     ...saved, ...readSettings(saved),
   };
   // A save's measure strip was read into the profile along the top (`readSettings`): it is no setting of its own any more.
@@ -486,6 +542,7 @@ export function initialState(phone: boolean = isPhone(), touch: boolean = isCoar
   state.sounds = readSounds(saved.sounds);
   state.draw = readDrawSettings(saved.draw);
   state.timeZone = saved.timeZone === 'utc' ? 'utc' : 'local';
+  state.units = savedUnits(saved);
   // Every save writes the theme down whether chosen or not (Terminal for a day on 2026-10-17): one that was not picked from the menu or the
   // light-or-dark key is the page's default of its time, and the theme follows `autoTheme` below; the saves since carry the pick.
   state.themePicked = saved.themePicked === true;
@@ -523,9 +580,13 @@ export function initialState(phone: boolean = isPhone(), touch: boolean = isCoar
   if ((typeof saved.themePicked !== 'boolean' || rev < 7) && typeof saved.theme === 'string' && !DEFAULTS_BEFORE_THE_FLAG.has(savedTheme)) state.themePicked = true;
   // Revision 7: the light-or-dark key's light slot of a save that never picked a theme is the light default of its time, Light until 2026-11-21.
   if (rev < 7 && !state.themePicked && state.themeSlots.light === 'light') state.themeSlots = { ...state.themeSlots, light: DEFAULT_THEME };
-  state.theme = state.themePicked ? savedTheme : autoTheme(phone && touch, prefersDark());
+  // Revision 9: on a phone, Terminal reads as Dark and Light as Colour-blind safe, light, once, in the key's slots and as the theme, picked or not.
+  const phoneOnce = (id: string): string => !(phone && touch && rev < 9) ? id : id === 'terminal' ? PHONE_DARK_THEME : id === 'light' ? DEFAULT_THEME : id;
+  state.themeSlots = { light: phoneOnce(state.themeSlots.light), dark: phoneOnce(state.themeSlots.dark) };
+  state.theme = state.themePicked ? phoneOnce(savedTheme) : autoTheme(phone && touch, prefersDark());
   state.themeSlots = { ...state.themeSlots, [paletteOf(state.theme).dark ? 'dark' : 'light']: state.theme };
-  state.material = saved.material === 'glass' ? 'glass' : 'solid';
+  // Revision 8: a phone opens with Waves on, and a phone's save from before it reads them on once (DEFAULTS_REV).
+  state.material = saved.material === 'glass' || (phone && touch && rev < 8) ? 'glass' : 'solid';
   // New on 2026-11-06, so no save holds a strength that was not chosen: it needs no revision of the defaults.
   state.waveStrength = readWaveStrength(saved.waveStrength);
   state.barCollapsed = saved.barCollapsed === true;
@@ -533,6 +594,9 @@ export function initialState(phone: boolean = isPhone(), touch: boolean = isCoar
   state.tabPrice = saved.tabPrice !== false; state.tabIcon = saved.tabIcon !== false;
   state.phoneHistory = readPhoneHistory(saved.phoneHistory);
   state.phoneTape = readPhoneTape(saved.phoneTape);
+  state.phoneFlow = readPhoneFlow(saved.phoneFlow);
+  // New on 2026-11-30, off: a save from before holds none, so no revision of the defaults is needed.
+  state.takesLane = saved.takesLane === true;
   state.scriptBars = readScriptBars(saved.scriptBars, typeof window !== 'undefined' && isHandheldPhone());
   state.replay = null;
   return state;

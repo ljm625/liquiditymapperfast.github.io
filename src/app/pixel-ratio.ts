@@ -19,6 +19,8 @@ const fault = (error: unknown): void => { if (!warned) { warned = true; console.
 
 /** Name a pane that is sized and drawn again for a sharp picture. */
 export function sharpens(pane: Sharpened): void { panes.add(pane); }
+/** A pane taken off the page (a second Depth pane removed, depth-copies.ts): no longer sized or drawn. */
+export function unsharpen(pane: Sharpened): void { panes.delete(pane); }
 
 /**
  * Size every named pane's canvases at `ratio` (null: the screen's again) and draw them all now. One that cannot is passed over (said once in

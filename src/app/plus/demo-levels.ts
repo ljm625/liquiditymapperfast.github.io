@@ -24,7 +24,8 @@ export function demoLevels(store: DemoStore): LevelsModel {
 
 /** The demo's `control`: the levels control built into the demo's card, bound to its store, with no Split; `destroy` stops it and takes it out. */
 export function demoControl(host: HTMLElement, store: DemoStore): { destroy(): void } {
-  const control = createLevelsControl(demoLevels(store), { locked: () => {}, hideSplit: true });
+  // The demo's data has everyone and the +PnL traders only: Traders offers those two.
+  const control = createLevelsControl(demoLevels(store), { locked: () => {}, hideSplit: true, groups: ['all', 'profitable'] });
   control.root.classList.add('lv-in-demo');
   host.append(control.root);
   return { destroy: () => { control.destroy(); control.root.remove(); } };

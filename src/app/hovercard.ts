@@ -34,6 +34,9 @@ export class HoverCard {
     doc.body.append(this.root);
   }
 
+  /** Take the card off the page for good (its pane was: a second Depth pane closed). */
+  remove(): void { this.hide(); this.root.remove(); }
+
   /** Show `lines` for a pointer at viewport position (x, y). */
   show(lines: readonly InfoLine[], x: number, y: number): void {
     const key = lines.map(l => `${l.label ?? ''}\u0001${l.text}\u0001${l.color ?? ''}${l.bold ? 'b' : ''}${l.rule ? 'r' : ''}${l.wrap ? 'w' : ''}`).join('\u0002');

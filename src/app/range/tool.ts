@@ -215,7 +215,17 @@ export class RangeTool {
   }
 
   /** A pane that sums up a stretch in its own terms: a drag in it opens its summary, and the Show menu offers it. */
-  useProvider(provider: RangeProvider): void { this.#providers.set(provider.pane, provider); }
+  useProvider(provider: RangeProvider): void { this.#providers.set(provider.pane, provider); if (this.#panel) this.#syncShow(); }
+  /** A pane taken off the page (a second Depth pane closed, depth-copies.ts): its summary goes; one shown gives way to the map's. */
+  dropProvider(pane: RangePane): void {
+    this.#buttons.get(pane)?.remove(); this.#buttons.delete(pane);
+    if (!this.#providers.delete(pane)) return;
+    if (this.#context === pane) this.#choose('map');
+    if (this.#pane === pane) this.#pane = undefined;
+    if (this.#armedPane === pane) { this.#armedPane = null; this.#lamps(); }
+    // The Show menu leaves it at once, with no selection drawn as well (Sol r3).
+    if (this.#panel) this.#syncShow();
+  }
 
   /** The pane's data changed (it drew new bars): its summary is drawn again soon, if it is the one shown. */
   paneChanged(pane: RangePane): void { if (this.#context === pane && this.#panel) this.#paneSoon(); }
@@ -375,6 +385,8 @@ export class RangeTool {
    * or their settings changed), without asking the recording again; at most once a frame.
    */
   refreshHeld(): void {
+    // The Show menu follows the panes shown (a pane switched off or on, a Depth pane come or gone) whether or not a summary is drawn (Sol r3).
+    if (this.#panel) this.#syncShow();
     // A pane's summary reads its own snapshot (and the liquidations and panes shown): it is drawn again, not gathered, after the pane's next
     // drawing (two frames on). A pane on screen publishes its new snapshot first, so a change of what it stands for (another timeframe, say)
     // is never read against its old one (a second of "show it" on a pane in view); a hidden pane draws nothing, and its old snapshot is said
