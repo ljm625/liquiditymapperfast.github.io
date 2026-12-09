@@ -188,3 +188,20 @@
 .gf-names input { margin: 1px 0 0; flex: none; }
 .gf-names b { font-weight: 600; }
 .gf-names-why { display: block; margin-top: 2px; color: var(--muted); font-size: 11.5px; line-height: 1.35; }
+
+.gf-cohort { --gf-smart: light-dark(#2467a8, #76b6fe); --gf-large: light-dark(#723f9a, #d3a2ff); margin-block: 14px; }
+.gf-cohort h3, .gf-cohort h4 { margin: 0 0 5px; font-size: 13px; }
+.gf-cohort h4 { margin-top: 12px; }
+.gf-cohort-note { color: var(--muted); font-size: 11px; }
+.gf-cohort-plot { display: block; width: 100%; }
+.gf-cohort-plot text { fill: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+.gf-cohort-grid { stroke: var(--line); }
+.gf-cohort-zero { stroke: var(--muted); stroke-dasharray: 3 3; }
+.gf-cohort-legend { display: flex; flex-wrap: wrap; gap: 5px 9px; font-size: 11px; }
+.gf-cohort-key { border-left: 3px solid; padding-left: 5px; }
+.gf-cohort-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(106px, 1fr)); gap: 9px; font-size: 11px; }
+.gf-cohort-card { display: grid; align-content: start; gap: 4px; }
+.gf-cohort-card small { color: var(--muted); font-size: 10px; }
+.gf-cohort-bar { height: 6px; overflow: hidden; background: var(--ask); }
+.gf-cohort-bar.empty { background: var(--line); }
+.gf-cohort-bar span { display: block; height: 100%; background: var(--bid); }

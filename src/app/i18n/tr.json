@@ -4281,5 +4281,14 @@
  "Liq USD": "Tasfiye USD",
  "Reset": "Sıfırla",
  "Liquidations here divided by liquidations the same distance away on the other side.": "Hedefe kadar olan tasfiyelerin, ters yönde aynı mesafedeki tasfiyelere oranı.",
- "Price simulation needs a live BTC market quoted in dollars.": "Fiyat simülasyonu için dolar cinsinden fiyatlanan canlı bir BTC piyasası gerekir."
+ "Price simulation needs a live BTC market quoted in dollars.": "Fiyat simülasyonu için dolar cinsinden fiyatlanan canlı bir BTC piyasası gerekir.",
+ "Cohort net flow (BTC)": "Gruba göre net akış (BTC)",
+ "Last 24 hours, in multiples of each group’s usual 30-minute move.": "Son 24 saat, her grubun olağan 30 dakikalık hareketinin katı olarak.",
+ "Last 24 hours in USD while the usual-move baseline is unavailable.": "Olağan hareket referansı bulunana kadar son 24 saat USD cinsinden.",
+ "No recent group flow snapshots available.": "Yakın tarihli grup akışı verisi yok.",
+ "Opened in the last 24 hours": "Son 24 saatte açılanlar",
+ "{share} long": "{share} uzun",
+ "All positions: {share}": "Tüm pozisyonlar: {share}",
+ "${long} long · ${short} short": "${long} uzun · ${short} kısa",
+ "No recent opened-position snapshot available.": "Bu dönemde açılan pozisyonların güncel görüntüsü yok."
 }

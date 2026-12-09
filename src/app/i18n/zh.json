@@ -4094,5 +4094,14 @@
  "Liq USD": "清算金额",
  "Reset": "重置",
  "Liquidations here divided by liquidations the same distance away on the other side.": "目标方向的清算额除以反方向相同距离的清算额。",
- "Price simulation needs a live BTC market quoted in dollars.": "价格模拟需要实时的美元计价 BTC 市场。"
+ "Price simulation needs a live BTC market quoted in dollars.": "价格模拟需要实时的美元计价 BTC 市场。",
+ "Cohort net flow (BTC)": "BTC 分组净流量",
+ "Last 24 hours, in multiples of each group’s usual 30-minute move.": "累计最近 24 小时的净买卖，以各组通常 30 分钟净流量的倍数表示。",
+ "Last 24 hours in USD while the usual-move baseline is unavailable.": "参考值尚未齐备，最近 24 小时的净流量以美元表示。",
+ "No recent group flow snapshots available.": "暂无近期分组净流量快照。",
+ "Opened in the last 24 hours": "最近 24 小时新开仓",
+ "{share} long": "{share} 多头",
+ "All positions: {share}": "全部仓位：{share}",
+ "${long} long · ${short} short": "多头 ${long} · 空头 ${short}",
+ "No recent opened-position snapshot available.": "暂无近期新开仓快照。"
 }

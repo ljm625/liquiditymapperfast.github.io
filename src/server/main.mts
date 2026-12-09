@@ -14,6 +14,7 @@ import { createMockReferencePrice } from '../core/mock-provider-provenance.mts';
 import { DEFAULT_BINANCE_OI_POLL_MS, DEFAULT_REFRESH_MS } from '../core/constants.mts';
 import { normalizeHistoryPath, startupFailureRecord } from './startup-diagnostics.mts';
 import { installV2Async, type V2Handle } from './v2/api.mts';
+import { CohortOpenSampler } from './v2/cohort-open.mts';
 import { restoreFeedSelection, saveFeedSelection } from './feed-selection-store.mts';
 import { ORDERBOOK_VENUE_MAX_SELECTED, orderbookVenueStatus } from '../core/orderbook-venue-controls.mts';
 import { FeedConfigurationRetired } from './live-feed-transport.mts';
@@ -86,9 +87,13 @@ let app: ServerApp | null = null;
 let feeds: LiveFeedManager | null = null;
 let v2: V2Handle | null = null;
 let startupStage = 'history-initialization';
+const cohortKey = process.env.HYPERTRACKER_COHORT_OPEN === 'true' ? process.env.HYPERTRACKER_API_KEY?.trim() : undefined;
+const cohortCost = Number(process.env.HYPERTRACKER_COHORT_OPEN_TOKEN_COST ?? 1);
+let cohortOpen: CohortOpenSampler | null = null;
 try {
   app = createLocalServer({
     fixtureTickMs,
+    ...(cohortKey ? { providerTokenBudget: Math.min(100, Number(process.env.PROVIDER_DAILY_TOKEN_BUDGET ?? 100)) } : {}),
     liveMode: live,
     activeCandleInstrumentIds,
     restoreState: true,
@@ -102,6 +107,9 @@ try {
     },
   });
   const runningApp = app;
+  if (cohortKey && Number.isSafeInteger(cohortCost) && cohortCost > 0 && cohortCost <= 100) {
+    cohortOpen = new CohortOpenSampler(cohortKey, runningApp.quota, cohortCost);
+  }
   startupStage = 'provider-configuration';
   const providerMode = hyperTrackerMode(process.env.HYPERTRACKER_MODE, process.env.ENABLE_HYPERTRACKER);
   if (providerMode === 'mock') {
@@ -159,7 +167,7 @@ try {
   startupStage = 'recordings';
   const stopReading = (): void => { startStop.abort(new Error('stopped while the recordings were read')); };
   process.once('SIGINT', stopReading); process.once('SIGTERM', stopReading);
-  try { v2 = await installV2Async(runningApp, { dataDir: memoryOnly ? '' : path.dirname(path.resolve(String(effectiveHistoryPath))), persist: !memoryOnly, oiSampling: live }, startStop.signal); }
+  try { v2 = await installV2Async(runningApp, { dataDir: memoryOnly ? '' : path.dirname(path.resolve(String(effectiveHistoryPath))), persist: !memoryOnly, oiSampling: live, cohortOpen: () => cohortOpen?.latest ?? null }, startStop.signal); }
   finally { process.off('SIGINT', stopReading); process.off('SIGTERM', stopReading); }
   startupStage = 'feed-start';
   failAtRequestedTestStage('feed-start');
@@ -236,12 +244,14 @@ try {
     runningApp.startProviderPolling(mockRefreshMs, 'liquidation', { initialDelayMs: Number(process.env.HYPERTRACKER_INITIAL_REFRESH_MS ?? mockRefreshMs) });
   }
   if (providerMode === 'live') runningApp.startProviderPolling(undefined, 'liquidation', { initialDelayMs: Number(process.env.HYPERTRACKER_INITIAL_REFRESH_MS ?? 0) });
+  cohortOpen?.start();
   console.log(`LiquidityMapperFast local server listening at http://${address.address}:${address.port}${live ? ' (live feeds enabled)' : ' (fixture feeds)'}`);
   // The door for AI apps answers only this computer (v2/mcp.mts), so it is named by the loopback address whatever the server binds to.
   if (v2?.mcpPath) console.log(`AI apps on this computer can read the recording at http://127.0.0.1:${address.port}${v2.mcpPath} (read-only; the page's Connect AI button says how)`);
   const shutdown = async () => {
     // Stop answering first: a request on a connection that outlived the close would reach the stores closed below.
     void app?.stopServing();
+    cohortOpen?.close();
     v2?.close();
     const cleanupErrors = await cleanupStartup({ feeds, app });
     for (const { component, error } of cleanupErrors) console.error(JSON.stringify({ event: 'shutdown-cleanup-failed', component, mode: live ? 'live' : 'fixture', message: failureFields(error).message ?? String(error), code: failureFields(error).code ?? null }));
@@ -251,6 +261,7 @@ try {
   const testShutdownMs = Number(process.env.HLM_TEST_SHUTDOWN_AFTER_MS ?? 0);
   if (testShutdownMs > 0) setTimeout(shutdown, testShutdownMs);
 } catch (error) {
+  cohortOpen?.close();
   if (startStop.signal.aborted) {
     // Stopped while the recordings were read: no failure, and nothing to save (installV2Async closed the stores).
     console.log('LiquidityMapperFast local server stopped while it read its recordings');

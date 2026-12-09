@@ -76,7 +76,7 @@ export interface ServerMetrics extends Record<string, unknown> {
   eventLoop: ReturnType<typeof monitorEventLoopDelay>; candleSeriesCapacityRejects?: number;
 }
 export interface LocalServerOptions {
-  state?: unknown; quota?: QuotaLedger; history?: HistoryStore; provider?: ProviderClient | null; providerPaths?: Record<string, string | null | undefined>;
+  state?: unknown; quota?: QuotaLedger; providerTokenBudget?: number; history?: HistoryStore; provider?: ProviderClient | null; providerPaths?: Record<string, string | null | undefined>;
   host?: string; fixtureTickMs?: number; restoreState?: boolean; persistFixture?: boolean; liveMode?: boolean; refreshIntervalMs?: number;
   retainedProviders?: RetainedProviders; retainedBudgetIntervalMs?: number; fixtureTickAutostart?: boolean;
   processMemoryRead?: () => ProcessMemoryUsage | null; activeCandleInstrumentIds?: readonly unknown[] | Set<unknown>;

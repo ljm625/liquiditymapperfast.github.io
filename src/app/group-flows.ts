@@ -7,9 +7,10 @@
  * band it held in the earlier snapshot, so a move in price alone never looks like trading. BTC only, Plus only, and asked only while a view
  * that reads it is open.
  */
-import { PNL_BANDS, SIZE_BANDS } from './hl-sides.ts';
-import { isRefusal, linkedWebFetch, type LiqFetch } from './liq-history.ts';
+import { HlSides, PNL_BANDS, SIZE_BANDS } from './hl-sides.ts';
+import { isRefusal, linkedWebFetch, webFetch, type LiqFetch } from './liq-history.ts';
 import { liqLevelsUrl } from './liq-url.ts';
+import { COHORT_OPEN_PATH, COHORT_PERIOD_MS, readCohortOpen, type CohortOpen } from '../shared/cohort-open.ts';
 
 /** `[longOpened, longClosed, shortOpened, shortClosed]`, whole USD at `mark`. */
 export type FlowCell = readonly [number, number, number, number];
@@ -66,11 +67,11 @@ const PNL_IDS = PNL_BANDS.map(b => b.id);
 const SIZE_IDS = SIZE_BANDS.map(b => b.id);
 
 /** The service's group-flow files beside its levels file (`…/v1/btc/liquidations.json` → `…/v1/plus/btc/…`). */
-export function flowUrls(levelsUrl: string): { index: string; day: (day: string) => string; rollup: string } | null {
+export function flowUrls(levelsUrl: string): { index: string; day: (day: string) => string; rollup: string; cohortOpen: string } | null {
   const m = /^(.*)\/v1\/([a-z0-9]+)\/liquidations\.json$/.exec(levelsUrl);
   if (!m) return null;
   const base = `${m[1]}/v1/plus/${m[2]}`;
-  return { index: `${base}/group-flows.json`, day: day => `${base}/group-flows/${day}.json`, rollup: `${base}/group-flows-4h.json` };
+  return { index: `${base}/group-flows.json`, day: day => `${base}/group-flows/${day}.json`, rollup: `${base}/group-flows-4h.json`, cohortOpen: `${base}/cohort-open-24h.json` };
 }
 
 /* --------------------------------------------------------------- parsing -- */
@@ -406,6 +407,9 @@ export class GroupFlows {
   #rollup: Held<FlowRollupRow> | null = null;
   #asking = new Set<string>();
   #refused = false;
+  #cohort: CohortOpen | null = null;
+  #cohortNext = 0;
+  #cohortSides: HlSides;
   #gen = 0;
   #version = 0;
   #lastCentre = 0;
@@ -417,7 +421,8 @@ export class GroupFlows {
     private fetch: LiqFetch = linkedWebFetch,
     private pass: (now: number) => string | null = () => '',
     private levelsUrl: () => string = liqLevelsUrl,
-  ) {}
+    private localCohortOpen = false,
+  ) { this.#cohortSides = new HlSides(fetch, pass, levelsUrl); }
 
   /** Bumped whenever what is held changes (a file landed, read or not, or access changed). Never bumped by eviction. */
   get version(): number { return this.#version; }
@@ -435,6 +440,9 @@ export class GroupFlows {
     this.#gen++;
     this.#asking.clear();
     this.#refused = false;
+    this.#cohort = null;
+    this.#cohortNext = 0;
+    this.#cohortSides = new HlSides(this.fetch, this.pass, this.levelsUrl);
     this.#version++;
     this.#notify();
   }
@@ -475,6 +483,48 @@ export class GroupFlows {
       this.#askDay(day, dayName, urls.day(dayName), pass, now, day >= today - DAY ? FRESH_EVERY_MS : Infinity, changed);
     }
     this.#trim(this.#lastCentre, now);
+  }
+
+  /** The pane's extra reads for the net-flow view. The local route reads memory and never triggers a HyperTracker call. */
+  ensureCohortView(from: number, now: number, changed: () => void): void {
+    const urls = flowUrls(this.levelsUrl()), pass = this.pass(now);
+    if (!urls || pass === null || this.#refused) return;
+    this.ensureRange(from, now, now, changed);
+    const snapshot = this.cohortOpen(now);
+    if (snapshot) {
+      this.#cohortSides.ensure(snapshot.fetchedAt - COHORT_PERIOD_MS, now, now, () => {
+        this.#version++;
+        changed();
+      });
+    }
+    if (now < this.#cohortNext || this.#asking.has('cohort-open')) return;
+    this.#cohortNext = now + FRESH_EVERY_MS;
+    this.#asking.add('cohort-open');
+    const gen = this.#gen;
+    const response = this.localCohortOpen ? webFetch(COHORT_OPEN_PATH)
+      .then(answer => answer.status === 404 ? this.fetch(urls.cohortOpen, pass) : answer) : this.fetch(urls.cohortOpen, pass);
+    void response.then(answer => {
+      if (gen === this.#gen && this.pass(Date.now()) === pass && answer.status === 200) {
+        const next = readCohortOpen(answer.body);
+        if (next && next.fetchedAt <= now + FRESH_EVERY_MS && (!this.#cohort || this.#cohort.fetchedAt < next.fetchedAt)) this.#cohort = next;
+      }
+    }, () => {}).finally(() => {
+      if (gen !== this.#gen) return;
+      this.#asking.delete('cohort-open');
+      this.#version++;
+      changed();
+    });
+  }
+
+  cohortOpen(now: number): CohortOpen | null {
+    return this.#cohort && now - this.#cohort.fetchedAt <= 3 * COHORT_PERIOD_MS ? this.#cohort : null;
+  }
+
+  /** Only compare with a full-position snapshot received before and within one half-hour sampling period of the filtered reading. */
+  cohortAll(snapshot: CohortOpen): ReturnType<HlSides['rows']>['rows'][number] | null {
+    const earliest = snapshot.fetchedAt - COHORT_PERIOD_MS;
+    const held = this.#cohortSides.rows(earliest, snapshot.fetchedAt).rows.at(-1);
+    return held && held.fetchedAt >= earliest ? held : null;
   }
 
   /** Memoised "Unusual for this group" summary keyed by `(this.version, split, minute of now)`. */

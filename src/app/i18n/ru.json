@@ -4419,5 +4419,14 @@
  "Liq USD": "Ликв. USD",
  "Reset": "Сбросить",
  "Liquidations here divided by liquidations the same distance away on the other side.": "Ликвидации до цели, делённые на ликвидации на том же расстоянии в обратном направлении.",
- "Price simulation needs a live BTC market quoted in dollars.": "Для симуляции нужен текущий рынок BTC с котировкой в долларах."
+ "Price simulation needs a live BTC market quoted in dollars.": "Для симуляции нужен текущий рынок BTC с котировкой в долларах.",
+ "Cohort net flow (BTC)": "Чистый поток по группам (BTC)",
+ "Last 24 hours, in multiples of each group’s usual 30-minute move.": "Последние 24 часа в единицах обычного 30-минутного изменения каждой группы.",
+ "Last 24 hours in USD while the usual-move baseline is unavailable.": "Последние 24 часа в USD, пока базовое значение недоступно.",
+ "No recent group flow snapshots available.": "Нет свежих данных о потоках по группам.",
+ "Opened in the last 24 hours": "Открыты за последние 24 часа",
+ "{share} long": "{share} в лонгах",
+ "All positions: {share}": "Все позиции: {share}",
+ "${long} long · ${short} short": "${long} в лонгах · ${short} в шортах",
+ "No recent opened-position snapshot available.": "Нет свежего снимка позиций, открытых за этот период."
 }

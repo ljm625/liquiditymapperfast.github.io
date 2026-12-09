@@ -4094,5 +4094,14 @@
  "Liq USD": "清算額 USD",
  "Reset": "リセット",
  "Liquidations here divided by liquidations the same distance away on the other side.": "目標までの清算額を、反対方向に同じ値幅だけ離れた範囲の清算額で割った値。",
- "Price simulation needs a live BTC market quoted in dollars.": "価格シミュレーションにはドル建てのライブ BTC 市場が必要です。"
+ "Price simulation needs a live BTC market quoted in dollars.": "価格シミュレーションにはドル建てのライブ BTC 市場が必要です。",
+ "Cohort net flow (BTC)": "グループ別純フロー（BTC）",
+ "Last 24 hours, in multiples of each group’s usual 30-minute move.": "直近24時間を、各グループの通常の30分間の変動に対する倍率で表示。",
+ "Last 24 hours in USD while the usual-move baseline is unavailable.": "通常時の基準値が揃うまでは、直近24時間を米ドルで表示。",
+ "No recent group flow snapshots available.": "グループ別フローの最新データがありません。",
+ "Opened in the last 24 hours": "直近24時間に建てたポジション",
+ "{share} long": "ロング {share}",
+ "All positions: {share}": "全ポジション：{share}",
+ "${long} long · ${short} short": "ロング ${long} · ショート ${short}",
+ "No recent opened-position snapshot available.": "直近の新規ポジションのスナップショットがありません。"
 }

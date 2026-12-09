@@ -1204,7 +1204,8 @@ function configuredHeatmapHistoryPriceStep(): number {
 
 export function createLocalServer({
   state: initialState = cloneFixtureState(),
-  quota = new QuotaLedger({ filePath: process.env.QUOTA_FILE || defaultQuotaPath }),
+  providerTokenBudget,
+  quota = new QuotaLedger({ limit: providerTokenBudget, filePath: process.env.QUOTA_FILE || defaultQuotaPath }),
   history = new HistoryStore({
     filePath: process.env.HISTORY_DB || defaultHistoryPath,
     heatmapIntervalMs: Math.max(60_000, Number(process.env.HEATMAP_HISTORY_INTERVAL_MS ?? (process.env.ENABLE_LIVE_FEEDS === 'true' ? 60_000 : 1_500_000))),

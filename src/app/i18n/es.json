@@ -4358,5 +4358,14 @@
  "Liq USD": "Liq. USD",
  "Reset": "Restablecer",
  "Liquidations here divided by liquidations the same distance away on the other side.": "Liquidaciones hasta el objetivo divididas por las que hay a la misma distancia en sentido contrario.",
- "Price simulation needs a live BTC market quoted in dollars.": "La simulación requiere un mercado de BTC en vivo cotizado en dólares."
+ "Price simulation needs a live BTC market quoted in dollars.": "La simulación requiere un mercado de BTC en vivo cotizado en dólares.",
+ "Cohort net flow (BTC)": "Flujo neto por grupo (BTC)",
+ "Last 24 hours, in multiples of each group’s usual 30-minute move.": "Últimas 24 horas, en múltiplos del movimiento habitual de 30 minutos de cada grupo.",
+ "Last 24 hours in USD while the usual-move baseline is unavailable.": "Últimas 24 horas en USD mientras no haya una referencia habitual.",
+ "No recent group flow snapshots available.": "No hay datos recientes de flujo por grupo.",
+ "Opened in the last 24 hours": "Abiertas en las últimas 24 horas",
+ "{share} long": "{share} en largo",
+ "All positions: {share}": "Todas las posiciones: {share}",
+ "${long} long · ${short} short": "${long} en largo · ${short} en corto",
+ "No recent opened-position snapshot available.": "No hay una lectura reciente de las posiciones abiertas en el período."
 }

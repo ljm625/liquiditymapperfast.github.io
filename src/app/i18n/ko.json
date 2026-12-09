@@ -4094,5 +4094,14 @@
  "Liq USD": "청산액 USD",
  "Reset": "초기화",
  "Liquidations here divided by liquidations the same distance away on the other side.": "목표 방향의 청산액을 반대 방향의 같은 가격 거리 내 청산액으로 나눈 값입니다.",
- "Price simulation needs a live BTC market quoted in dollars.": "가격 시뮬레이션에는 달러로 표시되는 실시간 BTC 시장이 필요합니다."
+ "Price simulation needs a live BTC market quoted in dollars.": "가격 시뮬레이션에는 달러로 표시되는 실시간 BTC 시장이 필요합니다.",
+ "Cohort net flow (BTC)": "그룹별 순흐름(BTC)",
+ "Last 24 hours, in multiples of each group’s usual 30-minute move.": "최근 24시간을 각 그룹의 평소 30분 변동 대비 배수로 표시합니다.",
+ "Last 24 hours in USD while the usual-move baseline is unavailable.": "평소 변동 기준이 확보될 때까지 최근 24시간을 USD로 표시합니다.",
+ "No recent group flow snapshots available.": "최근 그룹별 흐름 데이터가 없습니다.",
+ "Opened in the last 24 hours": "최근 24시간 내 개설",
+ "{share} long": "롱 {share}",
+ "All positions: {share}": "전체 포지션: {share}",
+ "${long} long · ${short} short": "롱 ${long} · 숏 ${short}",
+ "No recent opened-position snapshot available.": "최근 개설 포지션 스냅샷이 없습니다."
 }

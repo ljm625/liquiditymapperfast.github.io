@@ -21,6 +21,8 @@ import { amount, inCoins, signedAmount } from '../units.ts';
 import { replaying } from '../replay/clock.ts';
 import { UNUSUAL_MIN_COVER, flowBandOrder, type FlowSplit, type GroupFlows, type UnusualBand, type UnusualResult } from '../group-flows.ts';
 import { stripBarsOf } from './group-strip.ts';
+import { COHORT_BASELINE_MS, COHORT_DAY_MS, cohortChart } from './cohort-net.ts';
+import { netFlowView } from './cohort-net-view.ts';
 import type { Positions } from './positions.ts';
 
 /** A group stands out from this many of its usual days (`UnusualResult.lead` too); the ladder's end is twice that. */
@@ -93,6 +95,8 @@ const HOVER_MS = 60, AWAY_MS = 120;
 export class GroupsPanel {
   #panel: Panel | null = null;
   #signature = '';
+  #showCohort = false;
+  #cohortMinute = -1;
   /** The group pressed, for each way to group. */
   #pressed: Partial<Record<FlowSplit, string>> = {};
   #hovered: string | null = null;
@@ -115,13 +119,14 @@ export class GroupsPanel {
   toggle(anchor: HTMLElement): void {
     if (this.#panel?.anchor === anchor) { this.#panel.close(); return; }
     if (!this.#available()) { this.#panel?.close(); return; }
+    this.#showCohort = false; this.#cohortMinute = -1;
     this.#signature = ''; this.#pressed = {}; this.#hovered = null; this.#grown = this.#placed = false; this.#play = 'deal';
     this.flows.ensureRecent(Date.now(), () => this.sync());
     const snap = this.#snapshot(Date.now());
     this.#panel = openPanel(
       anchor,
       // It stays while one works on the chart, which it draws on.
-      { title: t('Trader groups · last 24 hours'), width: 480, align: 'right', stays: true, onClose: () => this.#closed() },
+      { title: t('Trader groups · last 24 hours'), width: 640, align: 'right', stays: true, onClose: () => this.#closed() },
       (_tools, body) => this.#build(body, snap),
     );
     this.#strip(snap);
@@ -139,7 +144,12 @@ export class GroupsPanel {
   sync(): void {
     if (!this.#panel || this.#gathering) return;
     if (!this.#available()) { this.#panel.close(); return; }
-    const snap = this.#snapshot(Date.now());
+    const now = Date.now();
+    if (this.#showCohort && this.#cohortMinute !== Math.floor(now / 60_000)) {
+      this.#cohortMinute = Math.floor(now / 60_000);
+      this.flows.ensureCohortView(this.#cohortFrom(now), now, () => this.sync());
+    }
+    const snap = this.#snapshot(now);
     if (snap.sig !== this.#signature) this.#panel.render((_tools, body) => this.#build(body, snap));
     this.#strip(snap);
   }
@@ -161,8 +171,10 @@ export class GroupsPanel {
     const pressed = this.#pressed[split];
     const most = res.status === 'ok' ? res.lead ?? res.bands.reduce((a, b) => (b.times ?? 0) > (a.times ?? 0) ? b : a) : null;
     const chosen = pressed ?? most?.key ?? flowBandOrder(split)[0]!.key;
-    return { sig: JSON.stringify([split, coins, tz, state, nicknamesOn(), chosen, pressed !== undefined, detail]), split, coins, tz, state, res, chosen, stands: pressed !== undefined || (res.status === 'ok' && res.lead !== null) };
+    return { sig: JSON.stringify([split, coins, tz, state, nicknamesOn(), chosen, pressed !== undefined, detail, this.#showCohort ? [this.flows.version, this.#cohortMinute] : null]), split, coins, tz, state, res, chosen, stands: pressed !== undefined || (res.status === 'ok' && res.lead !== null) };
   }
+
+  #cohortFrom(now: number): number { return now - COHORT_BASELINE_MS - COHORT_DAY_MS - 3 * 3_600_000; }
 
   /** The group pointed at, or else the chosen one, on the chart. */
   #strip(snap: PanelSnap): void {
@@ -315,6 +327,19 @@ export class GroupsPanel {
       body.querySelector<HTMLElement>(`[data-focus="gf-row:${next.key}"]`)?.focus({ preventScroll: true });
     })));
     body.append(el('div', { class: 'gf-top' }, el('span', { class: 'gf-by', textContent: t('Group traders by') }), seg), this.#sentence(snap), list, this.#names());
+    const net = el('button', { type: 'button', class: 'gf-cohort-switch', textContent: t('Cohort net flow (BTC)'), onclick: () => {
+      this.#showCohort = !this.#showCohort;
+      this.#cohortMinute = -1;
+      this.sync();
+    } });
+    net.dataset.focus = 'gf-cohort-switch';
+    net.setAttribute('aria-expanded', String(this.#showCohort));
+    body.prepend(net);
+    if (this.#showCohort) {
+      const now = Date.now(), snapshot = this.flows.cohortOpen(now);
+      const chart = cohortChart(this.flows.rangeDays(this.#cohortFrom(now), now), now);
+      net.after(netFlowView(chart, snapshot, snapshot ? this.flows.cohortAll(snapshot) : null));
+    }
     if (bands && !this.#grown) { this.#grown = true; if (!this.#play) this.#play = 'grow'; }
     this.#animate(body);
   }
