@@ -4106,6 +4106,7 @@
  "No recent opened-position snapshot available.": "暂无近期新开仓快照。",
  "Enable HyperTracker collection on your local server and restart it.": "请在本地服务端启用 HyperTracker 采集，然后重启服务。",
  "Waiting for two local BTC position snapshots to start the net flow chart.": "等待两份本地 BTC 仓位快照，以开始绘制净流量曲线。",
- "Local trader group data is unavailable.": "本地交易者分组数据暂不可用。",
- "The latest HyperTracker snapshot could not be read. Check your key and API usage.": "未能读取最新 HyperTracker 快照。请检查 Key 和 API 用量。"
+ "Cannot reach {path} on Node. Check the reverse proxy and the running server version.": "无法访问 Node 服务的 {path}。请检查 Nginx 反代和当前运行的服务版本。",
+ "The latest HyperTracker snapshot could not be read. Check your key and API usage.": "未能读取最新 HyperTracker 快照。请检查 Key 和 API 用量。",
+ "Add this host to HYPERTRACKER_COHORT_WEB_HOSTS on the server and restart it.": "请在服务器的 HYPERTRACKER_COHORT_WEB_HOSTS 中加入当前主机，并重启服务。"
 }

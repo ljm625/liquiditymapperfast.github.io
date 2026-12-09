@@ -4106,6 +4106,7 @@
  "No recent opened-position snapshot available.": "直近の新規ポジションのスナップショットがありません。",
  "Enable HyperTracker collection on your local server and restart it.": "ローカルサーバーで HyperTracker の収集を有効にして再起動してください。",
  "Waiting for two local BTC position snapshots to start the net flow chart.": "純フローの表示に必要な、ローカルの BTC ポジションスナップショット2件を待っています。",
- "Local trader group data is unavailable.": "ローカルのトレーダーグループデータを取得できません。",
- "The latest HyperTracker snapshot could not be read. Check your key and API usage.": "HyperTracker の最新スナップショットを読み取れませんでした。キーと API 使用量を確認してください。"
+ "Cannot reach {path} on Node. Check the reverse proxy and the running server version.": "Node の {path} に接続できません。リバースプロキシと稼働中のサーバーバージョンを確認してください。",
+ "The latest HyperTracker snapshot could not be read. Check your key and API usage.": "HyperTracker の最新スナップショットを読み取れませんでした。キーと API 使用量を確認してください。",
+ "Add this host to HYPERTRACKER_COHORT_WEB_HOSTS on the server and restart it.": "サーバーの HYPERTRACKER_COHORT_WEB_HOSTS にこのホストを追加して、サーバーを再起動してください。"
 }

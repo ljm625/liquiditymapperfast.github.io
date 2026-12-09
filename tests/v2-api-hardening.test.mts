@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { WebSocket } from 'ws';
 import { createLocalServer } from '../src/server/http.mts';
-import { installV2, type V2Handle } from '../src/server/v2/api.mts';
+import { installV2, type V2Handle, type V2Options } from '../src/server/v2/api.mts';
 import { SqlitePrintStore } from '../src/server/v2/prints.mts';
 import { HistoryStore } from '../src/server/history.mts';
 import { QuotaLedger } from '../src/core/quota.mts';
@@ -17,9 +18,9 @@ const MIN = 60_000;
 type App = ReturnType<typeof createLocalServer>;
 
 /** A local server with the v2 data plane on an ephemeral port, torn down after `run`. */
-async function withServer(run: (ctx: { app: App; v2: V2Handle; base: string; port: number }) => Promise<void>, options: { liveMs?: number } = {}): Promise<void> {
+async function withServer(run: (ctx: { app: App; v2: V2Handle; base: string; port: number }) => Promise<void>, options: { liveMs?: number; cohortLocal?: V2Options['cohortLocal'] } = {}): Promise<void> {
   const app = createLocalServer({ history: new HistoryStore({ filePath: ':memory:' }), quota: new QuotaLedger({ filePath: ':memory:' }), persistFixture: false });
-  const v2 = installV2(app, { dataDir: '', persist: false, liveMs: options.liveMs ?? 20, heartbeatMs: 500 });
+  const v2 = installV2(app, { dataDir: '', persist: false, liveMs: options.liveMs ?? 20, heartbeatMs: 500, ...(options.cohortLocal ? { cohortLocal: options.cohortLocal } : {}) });
   await new Promise<void>(resolve => app.server.listen(0, '127.0.0.1', resolve));
   const port = (app.server.address() as AddressInfo).port;
   try { await run({ app, v2, base: `http://127.0.0.1:${port}`, port }); } finally {
@@ -27,6 +28,40 @@ async function withServer(run: (ctx: { app: App; v2: V2Handle; base: string; por
   }
 }
 const get = async (base: string, route: string): Promise<{ status: number; body: any }> => { const response = await fetch(`${base}${route}`); return { status: response.status, body: await response.json().catch(() => null) }; };
+
+test('cohort aggregates are available through an explicitly configured web Host and retain same-origin protection', async () => {
+  const allowed = process.env.HLM_ALLOWED_HOSTS, cohorts = process.env.HYPERTRACKER_COHORT_WEB_HOSTS;
+  process.env.HLM_ALLOWED_HOSTS = 'chart.example,other.example';
+  process.env.HYPERTRACKER_COHORT_WEB_HOSTS = 'chart.example';
+  const payload = { snapshot: null, rows: [], failed: false };
+  let reads = 0;
+  try {
+    await withServer(async ({ base }) => {
+      const read = (headers: Record<string, string>): Promise<{ status: number; body: string }> => new Promise((resolve, reject) => {
+        http.get(base + '/api/v2/cohort-net', { headers }, response => {
+          let body = '';
+          response.setEncoding('utf8').on('data', (chunk: string) => { body += chunk; });
+          response.on('end', () => resolve({ status: response.statusCode ?? 0, body }));
+          response.on('error', reject);
+        }).on('error', reject);
+      });
+      assert.equal((await read({})).status, 200);
+      const response = await read({ Host: 'chart.example', Origin: 'https://chart.example', 'X-Forwarded-For': '192.0.2.4' });
+      assert.equal(response.status, 200);
+      assert.deepEqual(JSON.parse(response.body), payload);
+      assert.equal((await read({ Host: 'other.example', 'X-Forwarded-Host': 'chart.example' })).status, 403);
+      assert.equal((await read({ Host: 'chart.example', Origin: 'https://other.example' })).status, 403);
+      assert.equal((await read({ Host: 'chart.example', 'Sec-Fetch-Site': 'cross-site' })).status, 403);
+      assert.equal((await read({ 'X-Forwarded-For': '192.0.2.4' })).status, 403);
+      assert.equal(reads, 2);
+    }, { cohortLocal: () => { reads++; return payload; } });
+  } finally {
+    if (allowed === undefined) delete process.env.HLM_ALLOWED_HOSTS;
+    else process.env.HLM_ALLOWED_HOSTS = allowed;
+    if (cohorts === undefined) delete process.env.HYPERTRACKER_COHORT_WEB_HOSTS;
+    else process.env.HYPERTRACKER_COHORT_WEB_HOSTS = cohorts;
+  }
+});
 
 test('an impossible window or an inherited timeframe name is a 400, never an exception out of the request handler', async () => {
   await withServer(async ({ base }) => {

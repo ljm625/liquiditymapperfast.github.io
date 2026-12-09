@@ -37,7 +37,7 @@ import { OrderBuilder, orderRow, type TakenFill } from '../../shared/orders.ts';
 import { AbsorptionRecorder, GROUP_FLOOR_USD, GROUPS_PER_MINUTE, ABSORPTION_WINDOW_MS, MAX_ABSORPTION_INSTRUMENTS } from './absorption.mts';
 import { ExtraVenues, RECOMMENDED_EXTRA_VENUES } from './venues.mts';
 import { CoinList } from './coin-list.mts';
-import { guardRequest, guardUpgrade } from '../request-guard.mts';
+import { extraHostsFromEnv, guardRequest, guardUpgrade, hostnameOf } from '../request-guard.mts';
 import { sendVerdict, type FrameKind } from './backpressure.mts';
 import { StartGate, loadInTurns, requestUrl } from './start.mts';
 import { slow } from './slow-log.mts';
@@ -206,6 +206,7 @@ const loadingsOf = (r: V2Recordings) => [['depth', r.recorder.loading], ['covera
  * start's gate hands it over instead).
  */
 export function attachV2(app: App, options: V2Options, recordings: V2Recordings = openRecordings(options, false), ownUpgrade = true): V2Handle {
+  const cohortHosts = extraHostsFromEnv(process.env.HYPERTRACKER_COHORT_WEB_HOSTS ?? '');
   const { dataDir, liveMs = 250, persist = true, heartbeatMs = HEARTBEAT_MS, oiSampling = false, priceHistoryGet = webGet, fullDepthMake, mcp = process.env.HLM_MCP !== '0' } = options;
   const { store, recorder, footprint, prints, liquidations, flow, coverage, absorption } = recordings;
   const defaults = process.env.HLM_DEFAULT_VENUES;
@@ -1191,8 +1192,12 @@ export function attachV2(app: App, options: V2Options, recordings: V2Recordings 
           case '/api/v2/long-short': longShortRoute(url, res); return true;
           case COHORT_LOCAL_PATH:
           case COHORT_OPEN_PATH: {
-            if (!loopbackAddress(req.socket.remoteAddress) || !loopbackHost(req.headers.host)
-              || ['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-real-ip'].some(name => req.headers[name] !== undefined)) {
+            // The normal request guard still applies to an explicitly configured web host. Use the real Host, never X-Forwarded-Host.
+            const host = req.headers.host;
+            const web = !!host && !loopbackHost(host) && cohortHosts.includes(hostnameOf(host));
+            const local = loopbackAddress(req.socket.remoteAddress) && loopbackHost(host)
+              && !['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-real-ip'].some(name => req.headers[name] !== undefined);
+            if (!web && !local) {
               sendJson(res, null, 403);
               return true;
             }

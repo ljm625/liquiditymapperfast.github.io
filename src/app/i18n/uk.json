@@ -4436,6 +4436,7 @@
  "No recent opened-position snapshot available.": "Немає свіжого зрізу позицій, відкритих за цей період.",
  "Enable HyperTracker collection on your local server and restart it.": "Увімкніть збір HyperTracker на локальному сервері та перезапустіть його.",
  "Waiting for two local BTC position snapshots to start the net flow chart.": "Очікуються два локальні зрізи позицій BTC для побудови графіка чистого потоку.",
- "Local trader group data is unavailable.": "Локальні дані груп трейдерів недоступні.",
- "The latest HyperTracker snapshot could not be read. Check your key and API usage.": "Не вдалося прочитати останній зріз HyperTracker. Перевірте ключ і використання API."
+ "Cannot reach {path} on Node. Check the reverse proxy and the running server version.": "Не вдалося звернутися до {path} на сервері Node. Перевірте зворотний проксі та версію запущеного сервера.",
+ "The latest HyperTracker snapshot could not be read. Check your key and API usage.": "Не вдалося прочитати останній зріз HyperTracker. Перевірте ключ і використання API.",
+ "Add this host to HYPERTRACKER_COHORT_WEB_HOSTS on the server and restart it.": "Додайте цей хост до HYPERTRACKER_COHORT_WEB_HOSTS на сервері та перезапустіть його."
 }

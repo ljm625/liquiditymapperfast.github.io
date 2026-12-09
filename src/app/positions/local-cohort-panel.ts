@@ -15,18 +15,32 @@ export function openLocalCohort(anchor: HTMLElement): void {
   }, (_tools, body) => body.append(note(t('Loading…'))));
   if (!panel) return;
   let held = false;
+  const routeUnavailable = (): void => {
+    if (!held) panel.render((_tools, body) => body.append(note(t('Cannot reach {path} on Node. Check the reverse proxy and the running server version.', { path: COHORT_LOCAL_PATH }))));
+  };
 
   const refresh = async (): Promise<void> => {
     try {
       const answer = await trackedFetch(COHORT_LOCAL_PATH, {
-        cache: 'no-store', signal: AbortSignal.any([closed.signal, AbortSignal.timeout(8_000)]),
+        cache: 'no-store', redirect: 'error', signal: AbortSignal.any([closed.signal, AbortSignal.timeout(8_000)]),
       });
       if (closed.signal.aborted) return;
-      if (answer.status === 404) {
-        panel.render((_tools, body) => body.append(note(t('Enable HyperTracker collection on your local server and restart it.'))));
+      if (!(answer.headers.get('content-type') ?? '').includes('application/json') || answer.status >= 500) {
+        routeUnavailable();
         return;
       }
-      const data = answer.ok ? readCohortLocal(await answer.json()) : null;
+      if (answer.status === 403) {
+        panel.render((_tools, body) => body.append(note(t('Add this host to HYPERTRACKER_COHORT_WEB_HOSTS on the server and restart it.'))));
+        return;
+      }
+      const body: unknown = await answer.json();
+      if (closed.signal.aborted) return;
+      if (answer.status === 404) {
+        if (body === null) panel.render((_tools, target) => target.append(note(t('Enable HyperTracker collection on your local server and restart it.'))));
+        else routeUnavailable();
+        return;
+      }
+      const data = answer.ok ? readCohortLocal(body) : null;
       if (!data) throw new Error('local cohort data unavailable');
       if (closed.signal.aborted) return;
       held = true;
@@ -37,7 +51,7 @@ export function openLocalCohort(anchor: HTMLElement): void {
         body.append(netFlowView(chart, data.snapshot, null, false));
       });
     } catch {
-      if (!closed.signal.aborted && !held) panel.render((_tools, body) => body.append(note(t('Local trader group data is unavailable.'))));
+      if (!closed.signal.aborted) routeUnavailable();
     } finally {
       if (!closed.signal.aborted) timer = setTimeout(() => { void refresh(); }, 60_000);
     }

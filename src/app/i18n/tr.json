@@ -4293,6 +4293,7 @@
  "No recent opened-position snapshot available.": "Bu dönemde açılan pozisyonların güncel görüntüsü yok.",
  "Enable HyperTracker collection on your local server and restart it.": "Yerel sunucunuzda HyperTracker toplamayı etkinleştirin ve sunucuyu yeniden başlatın.",
  "Waiting for two local BTC position snapshots to start the net flow chart.": "Net akış grafiği için iki yerel BTC pozisyon görüntüsü bekleniyor.",
- "Local trader group data is unavailable.": "Yerel yatırımcı grubu verileri kullanılamıyor.",
- "The latest HyperTracker snapshot could not be read. Check your key and API usage.": "En son HyperTracker görüntüsü okunamadı. Anahtarınızı ve API kullanımınızı kontrol edin."
+ "Cannot reach {path} on Node. Check the reverse proxy and the running server version.": "Node üzerindeki {path} yoluna ulaşılamıyor. Ters proxy’yi ve çalışmakta olan sunucu sürümünü kontrol edin.",
+ "The latest HyperTracker snapshot could not be read. Check your key and API usage.": "En son HyperTracker görüntüsü okunamadı. Anahtarınızı ve API kullanımınızı kontrol edin.",
+ "Add this host to HYPERTRACKER_COHORT_WEB_HOSTS on the server and restart it.": "Sunucuda bu ana bilgisayarı HYPERTRACKER_COHORT_WEB_HOSTS listesine ekleyin ve sunucuyu yeniden başlatın."
 }

@@ -502,7 +502,7 @@ export class GroupFlows {
     this.#asking.add('cohort-open');
     const gen = this.#gen;
     const response = this.localCohortOpen ? webFetch(COHORT_OPEN_PATH)
-      .then(answer => answer.status === 404 ? this.fetch(urls.cohortOpen, pass) : answer) : this.fetch(urls.cohortOpen, pass);
+      .then(answer => answer.status === 403 || answer.status === 404 ? this.fetch(urls.cohortOpen, pass) : answer) : this.fetch(urls.cohortOpen, pass);
     void response.then(answer => {
       if (gen === this.#gen && this.pass(Date.now()) === pass && answer.status === 200) {
         const next = readCohortOpen(answer.body);

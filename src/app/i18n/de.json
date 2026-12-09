@@ -4299,6 +4299,7 @@
  "No recent opened-position snapshot available.": "Keine aktuelle Momentaufnahme eröffneter Positionen verfügbar.",
  "Enable HyperTracker collection on your local server and restart it.": "Aktiviere die HyperTracker-Erfassung auf deinem lokalen Server und starte ihn neu.",
  "Waiting for two local BTC position snapshots to start the net flow chart.": "Warte auf zwei lokale BTC-Positionsaufnahmen für das Nettoflussdiagramm.",
- "Local trader group data is unavailable.": "Lokale Daten zu Händlergruppen sind nicht verfügbar.",
- "The latest HyperTracker snapshot could not be read. Check your key and API usage.": "Die neueste HyperTracker-Aufnahme konnte nicht gelesen werden. Prüfe deinen Schlüssel und deinen API-Verbrauch."
+ "Cannot reach {path} on Node. Check the reverse proxy and the running server version.": "Keine Verbindung zum Node-Endpunkt {path}. Prüfe den Reverse-Proxy und die laufende Serverversion.",
+ "The latest HyperTracker snapshot could not be read. Check your key and API usage.": "Die neueste HyperTracker-Aufnahme konnte nicht gelesen werden. Prüfe deinen Schlüssel und deinen API-Verbrauch.",
+ "Add this host to HYPERTRACKER_COHORT_WEB_HOSTS on the server and restart it.": "Füge diesen Host auf dem Server zu HYPERTRACKER_COHORT_WEB_HOSTS hinzu und starte den Server neu."
 }

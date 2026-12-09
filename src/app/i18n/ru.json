@@ -4431,6 +4431,7 @@
  "No recent opened-position snapshot available.": "Нет свежего снимка позиций, открытых за этот период.",
  "Enable HyperTracker collection on your local server and restart it.": "Включите сбор HyperTracker на локальном сервере и перезапустите его.",
  "Waiting for two local BTC position snapshots to start the net flow chart.": "Ожидаются два локальных снимка позиций BTC для построения графика чистого потока.",
- "Local trader group data is unavailable.": "Локальные данные по группам трейдеров недоступны.",
- "The latest HyperTracker snapshot could not be read. Check your key and API usage.": "Не удалось прочитать последний снимок HyperTracker. Проверьте ключ и расход квоты API."
+ "Cannot reach {path} on Node. Check the reverse proxy and the running server version.": "Не удалось обратиться к {path} на сервере Node. Проверьте обратный прокси и версию запущенного сервера.",
+ "The latest HyperTracker snapshot could not be read. Check your key and API usage.": "Не удалось прочитать последний снимок HyperTracker. Проверьте ключ и расход квоты API.",
+ "Add this host to HYPERTRACKER_COHORT_WEB_HOSTS on the server and restart it.": "Добавьте этот хост в HYPERTRACKER_COHORT_WEB_HOSTS на сервере и перезапустите его."
 }
