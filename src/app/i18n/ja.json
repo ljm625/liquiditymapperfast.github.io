@@ -4108,5 +4108,10 @@
  "Waiting for two local BTC position snapshots to start the net flow chart.": "純フローの表示に必要な、ローカルの BTC ポジションスナップショット2件を待っています。",
  "Cannot reach {path} on Node. Check the reverse proxy and the running server version.": "Node の {path} に接続できません。リバースプロキシと稼働中のサーバーバージョンを確認してください。",
  "The latest HyperTracker snapshot could not be read. Check your key and API usage.": "HyperTracker の最新スナップショットを読み取れませんでした。キーと API 使用量を確認してください。",
- "Add this host to HYPERTRACKER_COHORT_WEB_HOSTS on the server and restart it.": "サーバーの HYPERTRACKER_COHORT_WEB_HOSTS にこのホストを追加して、サーバーを再起動してください。"
+ "Add this host to HYPERTRACKER_COHORT_WEB_HOSTS on the server and restart it.": "サーバーの HYPERTRACKER_COHORT_WEB_HOSTS にこのホストを追加して、サーバーを再起動してください。",
+ "Show or hide cumulative BTC trader group net flow below the map.": "マップの下に BTC グループの累積純フローを表示または非表示にします。",
+ "The lines add up net position changes in full snapshot intervals in view. Gaps break the lines. Use History to see every interval the server still holds.": "曲線は、表示範囲に収まる完全なスナップショット間隔のポジション変化を累積します。欠測区間では線が途切れます。履歴ではサーバーに残っている全区間を表示します。",
+ "Show all recorded BTC cohort history.": "記録された BTC グループ履歴をすべて表示します。",
+ "Usual 30-minute move": "通常の30分間の変動",
+ "No BTC cohort flows in this time window.": "この時間範囲に BTC グループのフローはありません。"
 }

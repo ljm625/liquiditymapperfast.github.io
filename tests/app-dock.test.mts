@@ -15,7 +15,7 @@ test('a window opens on the map on a desktop and on Liq on a phone, in either di
   // The key is new with the choice, so a phone that kept another tab opens on Liq once.
   assert.match(fs.readFileSync('src/app/dock.ts', 'utf8'), /const KEY = 'hlm-dock-tab-v4'/);
   // main.ts says where the levels are there: on, with an address, and the coin on screen BTC.
-  assert.match(fs.readFileSync('src/app/main.ts', 'utf8'), /dock\.sync\(\{ \.\.\.s\.show, script: scriptRows\(s\), liq: liqOn, liqHere: liqOn && currentCoin\(\)\.coin === BTC\.coin \}\);/);
+  assert.match(fs.readFileSync('src/app/main.ts', 'utf8'), /dock\.sync\(\{ \.\.\.s\.show, script: scriptRows\(s\), liq: liqOn, liqHere: liqOn && currentCoin\(\)\.coin === BTC\.coin, cohort: cohort !== null && s\.show\.cohort \}\);/);
 });
 
 test('a saved Liq tab does not open on another coin: that visit opens on the default, the saved choice stays (Karl, 2026-11-30)', () => {
@@ -87,6 +87,14 @@ test('the Tape and the Flow fill the area both ways, the Book only held upright;
 test('the Stats tab follows the table\'s own switch, not the footprint\'s', () => {
   assert.ok(tabsFor({ ...DEFAULT_SHOW, stats: true }).includes('stats'));
   assert.ok(!tabsFor({ ...DEFAULT_SHOW, footprint: true, stats: false }).includes('stats'));
+});
+
+test('the Groups tab follows the cohort history pane switch and keeps the map alongside', () => {
+  assert.ok(!tabsFor(DEFAULT_SHOW).includes('cohort'));
+  assert.ok(tabsFor({ ...DEFAULT_SHOW, cohort: true }).includes('cohort'));
+  assert.equal(resolveTab('cohort', { ...DEFAULT_SHOW, cohort: false }), 'map');
+  assert.equal(fillsArea('cohort', 'portrait'), false);
+  assert.equal(fillsArea('cohort', 'landscape'), false);
 });
 
 test('LT has no tab on a phone, but its switch stays in Settings > Panels there, so it can be switched on (Karl, 2026-11-03)', () => {

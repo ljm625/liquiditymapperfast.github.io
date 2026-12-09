@@ -122,7 +122,7 @@ const EXTREME_TAGS_ITEM = 'extreme-tags';
  * (measured in Chrome: 7.5 px to spare, 1.9 before it; docs/reference.md "Flow history" names the languages whose deck ends wider). A
  * phone's Settings shows the same buttons.
  */
-const PANE_TOGGLES: readonly (readonly [keyof AppState['show'], string])[] = [['cvd', t('Flow')], ['book', t('Book')], ['profile', t('Profile')], ['depth', t('Depth')], ['oi', 'OI'], ['sizes', t('Flow history')], ['ls', t('L/S')], ['stats', t('Stats')], ['volume', t('Volume')], ['delta', t('Delta')], ['lt', 'LT'], ['funding', t('Funding')]];
+const PANE_TOGGLES: readonly (readonly [keyof AppState['show'], string])[] = [['cvd', t('Flow')], ['book', t('Book')], ['profile', t('Profile')], ['depth', t('Depth')], ['oi', 'OI'], ['cohort', t('Groups')], ['sizes', t('Flow history')], ['ls', t('L/S')], ['stats', t('Stats')], ['volume', t('Volume')], ['delta', t('Delta')], ['lt', 'LT'], ['funding', t('Funding')]];
 
 /** Assign a form control's value only when it differs: assigning to an open select closes its popup. */
 function setValue(control: HTMLSelectElement | HTMLInputElement, value: string): void { if (control.value !== value) control.value = value; }
@@ -313,9 +313,6 @@ export class Toolbar {
   onPriceSimulation: (anchor: HTMLElement) => void = () => {};
   #mapSimulation = el('button', { type: 'button', class: 'map-simulation', ariaLabel: t('Price simulation'), tip: t('If price gets here'),
     onclick: () => this.onPriceSimulation(this.#mapSimulation) }, el('i', { ariaHidden: 'true', textContent: '±' }), t('Price simulation'));
-  onLocalCohort: ((anchor: HTMLElement) => void) | null = null;
-  #cohort = el('button', { type: 'button', class: 'led-btn', textContent: t('Cohort net flow (BTC)'),
-    onclick: () => this.onLocalCohort?.(this.#cohort) });
   /** Go to a date and time (the map's corner, beside Select; G). */
   #goto = el('button', { type: 'button', class: 'map-goto', textContent: t('Go to'), tip: t('Go to a date and time (keyboard: G)'), onclick: () => this.openGoTo() });
   /** What Go to moves and reads (set by main). */
@@ -326,7 +323,7 @@ export class Toolbar {
    */
   get rangeButton(): HTMLElement { return this.#rangeCorner.isConnected && this.#rangeCorner.getClientRects().length ? this.#rangeCorner : this.#range; }
   /** The show/hide buttons of the panes, in the order of `PANE_TOGGLES`. */
-  #toggleButtons: HTMLButtonElement[] = [];
+  readonly #toggleButtons = new Map<keyof AppState['show'], HTMLButtonElement>();
   #tradePanel: Panel | null = null;
   #absorptionPanel: Panel | null = null;
   /** The threshold each venue is judged at now, in words (set by the page, which knows the venues and the recorded minutes). */
@@ -470,7 +467,7 @@ export class Toolbar {
     this.#scripts.dataset.tip = note === 'error' ? `${HELP.script.tip} ${t('“{name}” stopped with an error: open Scripts to see it.', { name })}` : note === 'running' ? `${HELP.script.tip} ${t('running…')}` : HELP.script.tip;
   }
 
-  constructor(private store: Store, private venueControl: VenueControl) {
+  constructor(private store: Store, private venueControl: VenueControl, cohortAvailable = false) {
     // Whether a press is under way, for a refresh of the open panel that waits for one to end (`refreshOpenPanel`).
     window.addEventListener('pointerdown', () => { this.#pressing = true; }, true);
     for (const end of ['pointerup', 'pointercancel'] as const) window.addEventListener(end, () => { this.#pressing = false; }, true);
@@ -519,7 +516,9 @@ export class Toolbar {
       this.#layer.append(option);
     }
     this.#layer.onchange = () => this.store.set({ layer: this.#layer.value as Layer });
+    this.#toggles.classList.toggle('with-cohort-pane', cohortAvailable);
     for (const [key, label] of PANE_TOGGLES) {
+      if (key === 'cohort' && !cohortAvailable) continue;
       const button = el('button', { textContent: label, tip: HELP[key as HelpId].tip, onclick: () => {
         const on = !this.store.state.show[key];
         // Depth switched on brings every Depth pane back, the first too where it was closed beside a copy (depth-copies.ts): the switch is
@@ -527,10 +526,10 @@ export class Toolbar {
         this.store.set({ show: { ...this.store.state.show, [key]: on }, ...(key === 'depth' && on ? { depthFirst: true } : {}) });
         // Flow history sits under the map on a phone's Map tab, which the page opens as it is switched on (main.ts): Settings closes so that
         // it is seen at once.
-        if (key === 'sizes' && on && isPhone()) this.#sheet?.close();
+        if ((key === 'sizes' || key === 'cohort') && on && isPhone()) this.#sheet?.close();
       } });
       button.dataset.pane = key;
-      this.#toggleButtons.push(button); this.#toggles.append(button);
+      this.#toggleButtons.set(key, button); this.#toggles.append(button);
     }
     this.#settingsKeys.trades.onclick = () => {
       const build = (tools: HTMLElement, body: HTMLElement): void => this.#buildTrades(tools, body, () => this.#tradePanel?.render(build));
@@ -985,7 +984,7 @@ export class Toolbar {
         deck('heat', t('Heatmap'), [this.#source, ...(LAYER_CHOICE ? [this.#layer] : []), this.#heat.style], [this.#heatSplit]),
         deck('panels', t('Panels'), [this.#toggles]),
         // The Range tool is the map corner's Select when the map holds its tools (Karl, 2026-10-27: the deck's Range was the same button twice).
-        deck('chart', t('Chart'), [sp.footprint, sp.trades, sp.liquidations, ...(liqLevelsUrl() ? [sp.liqLevels] : []), ...(this.#positions ? [this.#positions] : []), sp.absorption], [sp.traded, sp.tpo, sp.keyLevels, sp.vwap, sp.exhaustion, ...(this.onLocalCohort ? [this.#cohort] : []), this.#scriptsSplit, ...(inCorner ? [] : [this.#range])]),
+        deck('chart', t('Chart'), [sp.footprint, sp.trades, sp.liquidations, ...(liqLevelsUrl() ? [sp.liqLevels] : []), ...(this.#positions ? [this.#positions] : []), sp.absorption], [sp.traded, sp.tpo, sp.keyLevels, sp.vwap, sp.exhaustion, this.#scriptsSplit, ...(inCorner ? [] : [this.#range])]),
         // Waves beside Sounds (Karl, 2026-10-30, from the status bar's corner): with Highlights, the three ways the page says that something large
         // happened, marked, heard and seen across the screen.
         deck('alerts', t('Alerts'), [this.#alertSplits!.highlights, this.#notifyBell], [this.#alertSplits!.sound, this.#alertSplits!.waves]),
@@ -1127,8 +1126,6 @@ export class Toolbar {
     const backup = button(t('Back up and restore'), () => { this.#sheet?.close(); this.openBackup(this.#more); }, t('Everything the page keeps in this browser, to one file and back'));
     const simulation = currentCoin().coin === 'BTC' && liqLevelsUrl()
       ? button(t('Price simulation'), () => { this.#sheet?.close(); this.onPriceSimulation(this.#more); }, t('If price gets here')) : null;
-    const cohort = this.onLocalCohort
-      ? button(t('Cohort net flow (BTC)'), () => { this.#sheet?.close(); this.onLocalCohort?.(this.#more); }) : null;
     // On a phone Plus has the fold arrow's place in the bar: folding it is here.
     const fold = button(t('Hide the controls'), () => { this.#sheet?.close(); this.store.set({ barCollapsed: true }); });
     this.#sheet = openSheet(t('Settings'), body => {
@@ -1140,7 +1137,7 @@ export class Toolbar {
         ...(isPhone() ? [] : [section(t('Layouts'), [el('div', { class: 'sheet-tiles' }, button(t('Layouts'), () => { this.#sheet?.close(); this.#openLayouts(this.#more); }, t('Layouts: choose a ready-made arrangement of the panels, or save your own')), backup)])]),
         // The +PnL positions (under the tiers alone) after Liq levels, as in the Chart deck, where the panes keep the desktop's arrangement: a
         // touch-first wide screen has this sheet and not the deck, and the layer is drawn there (a phone leaves it out).
-        section(t('Chart'), [el('div', { class: 'sheet-tiles' }, ...(['footprint', 'trades', 'liquidations', ...(liqLevelsUrl() ? ['liqLevels'] as const : [])] as const).map(f => this.#splits![f]), ...(this.#positions && !isPhone() ? [this.#positions] : []), ...(['absorption', 'traded', 'tpo', 'keyLevels', 'vwap', 'exhaustion'] as const).map(f => this.#splits![f]), ...(cohort ? [cohort] : []), this.#scriptsSplit)]),
+        section(t('Chart'), [el('div', { class: 'sheet-tiles' }, ...(['footprint', 'trades', 'liquidations', ...(liqLevelsUrl() ? ['liqLevels'] as const : [])] as const).map(f => this.#splits![f]), ...(this.#positions && !isPhone() ? [this.#positions] : []), ...(['absorption', 'traded', 'tpo', 'keyLevels', 'vwap', 'exhaustion'] as const).map(f => this.#splits![f]), this.#scriptsSplit)]),
         // Only a phone has the Tape tab; a touch tablet keeps the desktop's panes and gets this sheet without it.
         ...(this.tapeFields && isPhone() ? [section(t('Tape'), this.tapeFields().map(([label, control]) => field(label, control)), helpButton('candlePane'))] : []),
         section(t('Heatmap'), [
@@ -1193,7 +1190,10 @@ export class Toolbar {
     }
     setValue(this.#layer, state.layer);
     lamp(this.#exhaustion, state.exhaustion.on);
-    this.#toggleButtons.forEach((b, i) => b.classList.toggle('on', state.show[PANE_TOGGLES[i]![0]]));
+    this.#toggleButtons.forEach((button, key) => {
+      button.classList.toggle('on', state.show[key]);
+      button.setAttribute('aria-pressed', String(state.show[key]));
+    });
     lamp(this.#heat.auto, state.heat.auto); lamp(this.#trades, state.show.bubbles); lamp(this.#liquidations, state.liquidations.on); lamp(this.#liqLevels, state.liqLevels.on); lamp(this.#absorption, state.absorption.on); lamp(this.#highlights, state.highlight.on); lamp(this.#traded, state.show.traded); lamp(this.#keyLevels, state.keyLevels.on); lamp(this.#vwap, state.vwap.on); lamp(this.#tpo, state.tpo.on); lamp(this.#scripts, state.show.script); lamp(this.#footprint, state.show.footprint); lamp(this.#range, state.rangeTool || state.range !== null); lamp(this.#rangeCorner, state.rangeTool || state.range !== null);
     if (this.#awake.checked !== state.keepAwake) this.#awake.checked = state.keepAwake;
     if (this.#tabPrice.checked !== state.tabPrice) this.#tabPrice.checked = state.tabPrice;

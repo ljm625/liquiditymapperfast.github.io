@@ -65,7 +65,7 @@ export type { CandleRow, LayerLevel, Market, OiBar };
  * Which panes are on the first time. No pane under the map is (Karl, 2026-10-17: depth and open interest were, and no extra pane should be):
  * each is one switch away. The flow column and the book beside the map are on.
  */
-export const DEFAULT_SHOW: AppState['show'] = { profile: true, traded: false, depth: false, oi: false, delta: false, ls: false, funding: false, candles: true, footprint: false, stats: false, lt: false, mirror: true, volume: true, bubbles: true, cvd: true, book: true, script: true, sizes: false };
+export const DEFAULT_SHOW: AppState['show'] = { profile: true, traded: false, depth: false, oi: false, delta: false, ls: false, cohort: false, funding: false, candles: true, footprint: false, stats: false, lt: false, mirror: true, volume: true, bubbles: true, cvd: true, book: true, script: true, sizes: false };
 /**
  * The panes a first visit starts with. The flow column takes a few hundred pixels beside the map, so on a window that is wide enough for the
  * map to stay readable with it (a phone has its tabs instead) it starts on; a medium window (a tablet held sideways, a small laptop) starts
@@ -149,7 +149,7 @@ export interface AppState {
   sizesTable: boolean;
   /** The Flow history pane's size bars: each band's buys less its sells by its sign, or its buys up and its sells down (panes/size-history-pane.ts). */
   sizeBars: 'delta' | 'split';
-  show: { profile: boolean; /** The traded-volume column beside the profile (not on phones). */ traded: boolean; depth: boolean; oi: boolean; /** The Delta pane under the map (taker delta and CVD by candle). */ delta: boolean; /** The Long/Short pane (the venues' published long/short account ratios). */ ls: boolean; /** The Funding pane: a venue's premium and funding, and on Hyperliquid who opened. */ funding: boolean; candles: boolean; footprint: boolean; /** The Bar stats table under the map (its own switch since 2026-10-20; it was the footprint's before). */ stats: boolean; lt: boolean; mirror: boolean; volume: boolean; bubbles: boolean; /** The taker-flow (CVD) column left of the map, and the order book column right of it. */ cvd: boolean; book: boolean; /** The Scripts pane under the map: a row for each of the person's scripts (script/). */ script: boolean; /** The Flow history pane under the map: liquidations, open interest's change and market orders by size, per candle (panes/size-history-pane.ts). */ sizes: boolean };
+  show: { profile: boolean; /** The traded-volume column beside the profile (not on phones). */ traded: boolean; depth: boolean; oi: boolean; /** The Delta pane under the map (taker delta and CVD by candle). */ delta: boolean; /** The Long/Short pane (the venues' published long/short account ratios). */ ls: boolean; /** The BTC cohort net flow history below the map. */ cohort: boolean; /** The Funding pane: a venue's premium and funding, and on Hyperliquid who opened. */ funding: boolean; candles: boolean; footprint: boolean; /** The Bar stats table under the map (its own switch since 2026-10-20; it was the footprint's before). */ stats: boolean; lt: boolean; mirror: boolean; volume: boolean; bubbles: boolean; /** The taker-flow (CVD) column left of the map, and the order book column right of it. */ cvd: boolean; book: boolean; /** The Scripts pane under the map: a row for each of the person's scripts (script/). */ script: boolean; /** The Flow history pane under the map: liquidations, open interest's change and market orders by size, per candle (panes/size-history-pane.ts). */ sizes: boolean };
   /** The CVD column's settings. */
   cvd: CvdSettings;
   /** What the flow column shows: the taker flow lines, or Trades (blocks of time or each order). */
@@ -291,7 +291,7 @@ export interface AppState {
    * Shared cursor: `t` is authoritative; each pane converts it to its own x. `price` is only set by the heatmap. `touch` marks a hover
    * that a finger pinned (it stays until the next tap or drag, and its readouts sit above the finger).
    */
-  hover: { t: number; price: number | null; y: number; source: 'heat' | 'depth' | `depth:${number}` | 'oi' | 'lt' | 'bars' | 'cvd' | 'trades' | 'delta' | 'ls' | 'funding' | 'script' | 'sizes' | 'positions'; touch?: boolean } | null;
+  hover: { t: number; price: number | null; y: number; source: 'heat' | 'depth' | `depth:${number}` | 'oi' | 'lt' | 'bars' | 'cvd' | 'trades' | 'delta' | 'ls' | 'funding' | 'script' | 'sizes' | 'positions' | 'cohort'; touch?: boolean } | null;
   /**
    * The order book's row under a mouse pointer (Karl, 2026-11-04): its prices from `lo` for one `step` (the book's grouping), and its side of
    * the price. The map and the flow column's price strip draw its price, as the panes under the map follow the map's pointer. Not saved.

@@ -19,7 +19,7 @@ import { t } from './i18n.ts';
  * traded (Tape, Flow), what rests in the book and what would be forced out of it (Map, Book, Depth), then the figures worked out from both
  * (OI, Delta, L/S, Stats). The Liquidity Tracker has no tab on a phone: Liq took its place (Karl, 2026-11-01).
  */
-export type DockTab = 'map' | 'candle' | 'flow' | 'book' | 'liq' | 'depth' | 'oi' | 'delta' | 'ls' | 'stats' | 'script';
+export type DockTab = 'map' | 'candle' | 'flow' | 'book' | 'liq' | 'depth' | 'oi' | 'delta' | 'ls' | 'stats' | 'script' | 'cohort';
 
 /**
  * The pane switches a tab can need: the `show` ones, and `liq` (Liquidation levels on, with an address to read them from). `liqHere`: the
@@ -52,6 +52,8 @@ export const DOCK_TABS: readonly TabSpec[] = [
     icon: svg('<path d="M5 20V12M9.7 20V8M14.3 20v-6M19 20V5"/><path d="M3.5 12h17" stroke-dasharray="2 2.5"/>') },
   { id: 'ls', label: t('L/S'), tip: t('The share of each exchange\'s accounts that is net long, as the exchange publishes it, and of Hyperliquid\'s wallets by group.'), needs: 'ls',
     icon: svg('<path d="M3.5 12h17" stroke-dasharray="2 2.5"/><path d="M3.5 9h5v-2h5v3h7"/><path d="M3.5 16h6v1.5h4v-2h7"/>') },
+  { id: 'cohort', label: t('Groups'), tip: t('Cohort net flow (BTC)'), needs: 'cohort',
+    icon: svg('<path d="M4 16l5-5 5 2 6-7M4 12l5 2 5-3 6 6M4 20h16"/>') },
   { id: 'stats', label: t('Stats'), tip: t('The Bar stats table: a row of numbers per statistic, a cell per candle.'), needs: 'stats',
     icon: svg('<path d="M5 20V11M12 20V5M19 20V13"/>') },
   { id: 'script', label: t('Scripts'), tip: t('Your own indicators, written as scripts over the candles and the taker flow.'), needs: 'script',
@@ -94,8 +96,8 @@ export const resolveTab = (wanted: DockTab, show: TabNeeds): DockTab => tabsFor(
  * or the pixels the person dragged it to. The result is a CSS length for `--dock-size`.
  */
 export const DEFAULT_SHARE: Readonly<Record<Axis, Readonly<Partial<Record<DockTab, number>>>>> = {
-  portrait: { depth: 0.38, oi: 0.38, delta: 0.38, ls: 0.34, stats: 0.3, script: 0.4 },
-  landscape: { book: 0.46, liq: 0.46, depth: 0.42, oi: 0.42, delta: 0.42, ls: 0.4, stats: 0.38, script: 0.42 },
+  portrait: { depth: 0.38, oi: 0.38, delta: 0.38, ls: 0.34, cohort: 0.38, stats: 0.3, script: 0.4 },
+  landscape: { book: 0.46, liq: 0.46, depth: 0.42, oi: 0.42, delta: 0.42, ls: 0.4, cohort: 0.42, stats: 0.38, script: 0.42 },
 };
 /** The orientation of the phone arrangement the dock sizes for. */
 export const axisOf = (mode: LayoutMode): Axis => mode === 'phone-landscape' ? 'landscape' : 'portrait';

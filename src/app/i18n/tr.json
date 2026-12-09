@@ -4295,5 +4295,10 @@
  "Waiting for two local BTC position snapshots to start the net flow chart.": "Net akış grafiği için iki yerel BTC pozisyon görüntüsü bekleniyor.",
  "Cannot reach {path} on Node. Check the reverse proxy and the running server version.": "Node üzerindeki {path} yoluna ulaşılamıyor. Ters proxy’yi ve çalışmakta olan sunucu sürümünü kontrol edin.",
  "The latest HyperTracker snapshot could not be read. Check your key and API usage.": "En son HyperTracker görüntüsü okunamadı. Anahtarınızı ve API kullanımınızı kontrol edin.",
- "Add this host to HYPERTRACKER_COHORT_WEB_HOSTS on the server and restart it.": "Sunucuda bu ana bilgisayarı HYPERTRACKER_COHORT_WEB_HOSTS listesine ekleyin ve sunucuyu yeniden başlatın."
+ "Add this host to HYPERTRACKER_COHORT_WEB_HOSTS on the server and restart it.": "Sunucuda bu ana bilgisayarı HYPERTRACKER_COHORT_WEB_HOSTS listesine ekleyin ve sunucuyu yeniden başlatın.",
+ "Show or hide cumulative BTC trader group net flow below the map.": "Haritanın altındaki BTC yatırımcı gruplarının birikimli net akışını gösterir veya gizler.",
+ "The lines add up net position changes in full snapshot intervals in view. Gaps break the lines. Use History to see every interval the server still holds.": "Çizgiler, görünümdeki tam anlık görüntü aralıklarında net pozisyon değişimlerini toplar. Boşluklar çizgileri keser. Geçmiş, sunucunun tuttuğu tüm aralıkları gösterir.",
+ "Show all recorded BTC cohort history.": "Kaydedilmiş BTC grup geçmişinin tümünü gösterir.",
+ "Usual 30-minute move": "Olağan 30 dakikalık hareket",
+ "No BTC cohort flows in this time window.": "Bu zaman aralığında BTC grup akışı yok."
 }

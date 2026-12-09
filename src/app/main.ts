@@ -44,7 +44,7 @@ import { setTourDemo } from './tour/demo.ts';
 import { liqLevelsUrl } from './liq-url.ts';
 import { linkedWebFetch } from './liq-history.ts';
 import { GroupFlows } from './group-flows.ts';
-import { openLocalCohort } from './positions/local-cohort-panel.ts';
+import { CohortPane } from './panes/cohort-pane.ts';
 import { DeltaPane, deltaHeldKey } from './panes/delta-pane.ts';
 import { NlnsSource } from './delta/nlns-source.ts';
 import { LsPane, lsIds } from './panes/ls-pane.ts';
@@ -216,11 +216,11 @@ async function main(): Promise<void> {
   // The browser tab says the price: in its title, and its icon is the candle under way (GitHub issue #7).
   new TabTitle(store);
 
-  const toolbar = new Toolbar(store, source.venues);
+  // The same-origin cohort API can answer even while the chart's market data comes from the browser.
+  const cohortAvailable = choice.coin.coin === BTC.coin && (source.kind === 'server' || !fileHost());
+  const toolbar = new Toolbar(store, source.venues, cohortAvailable);
   toolbar.flow = hub.flow;
   toolbar.sourceKind = source.kind === 'server' ? 'server' : 'browser';
-  // The same-origin cohort API can answer even while the chart's market data comes from the browser.
-  if (choice.coin.coin === 'BTC' && (source.kind === 'server' || !fileHost())) toolbar.onLocalCohort = openLocalCohort;
   const main = document.createElement('main');
   const chart = document.createElement('div'); chart.className = 'chart-col';
   const side = document.createElement('div'); side.className = 'side-col';
@@ -299,7 +299,9 @@ async function main(): Promise<void> {
   const delta = new DeltaPane(chart, store, heat.view, hub, nlns);
   heat.divergences = () => delta.divergences; delta.onDivergences = () => heat.invalidate();
   const ls = new LsPane(chart, store, heat.view, hub);
-  onNicknames(() => { ls.invalidate(); positionsPane?.invalidate(); });
+  const cohort = cohortAvailable ? new CohortPane(chart, store, heat.view, () => hub.mapFirst()) : null;
+  if (cohort) cohort.onHistory = (t0, t1) => heat.focusOn({ t0, t1, p0: NaN, p1: NaN });
+  onNicknames(() => { ls.invalidate(); cohort?.invalidate(); positionsPane?.invalidate(); });
   // A venue's funding and premium, read by the page itself, and on Hyperliquid who opened each hour (NL/NS).
   const funding = new FundingPane(chart, store, heat.view, nlns);
   const lt = new LtPane(chart, store, heat.view, hub);
@@ -338,7 +340,7 @@ async function main(): Promise<void> {
   // Plus coming or going changes what the levels show (the free view without it, `liq-view.ts`): the map, the Liq tab and the Depth pane draw again.
   plus().subscribe(() => { heat.invalidate(); liq.invalidate(); for (const d of depthAll()) d.refresh(); });
   // Every pane drawn in the page's palette: a theme picked, or previewed by hover, repaints them all (one list, so none is left in the old one).
-  const themed = [heat, ladder, depth, oi, delta, ls, funding, lt, bars, sizes, script, cvd, candle, liq];
+  const themed = [heat, ladder, depth, oi, delta, ls, funding, lt, bars, sizes, script, cvd, candle, liq, ...(cohort ? [cohort] : [])];
   /** The same with the Depth panes made since (a copy is drawn in the palette of the moment it is made, then follows it). */
   const themedAll = (): { setPalette(name: string): void }[] => [...themed, ...depthCopies.values(), ...(positions ? [positions] : []), ...(positionsPane ? [positionsPane] : [])];
   // A phone's Settings has the Tape tab's own rows: what it shows first (the list, or the chart), then the chart's rows, there only while the
@@ -362,6 +364,7 @@ async function main(): Promise<void> {
     { id: 'oi', root: oi.root, height: 150, min: 60, head: oi.header },
     { id: 'delta', root: delta.root, height: 150, min: 60, head: delta.header },
     { id: 'ls', root: ls.root, height: 120, min: 60, head: ls.header },
+    ...(cohort ? [{ id: 'cohort', root: cohort.root, height: 170, min: 76, head: cohort.header }] : []),
     { id: 'funding', root: funding.root, height: 140, min: 70, head: funding.header },
     { id: 'lt', root: lt.root, height: 128, min: 70, head: lt.header },
     // The Scripts pane's close switches off the scripts drawn in it, not Scripts: the scripts on the map go on (`ScriptPane.switchOffPane`).
@@ -467,13 +470,13 @@ async function main(): Promise<void> {
   // The panes under the map that a maximized pane covers draw nothing meanwhile and put their cards away (TimePane.cover). Delta stays
   // drawn under a maximized map: its drawing works out the CVD divergences the map draws (review r2), and a finger's pin on it is let go
   // so that its card goes (review r3; a mouse's pointer has left it for the map).
-  const covers = { bars, sizes, depth, oi, delta, ls, funding, lt, script, ...(positionsPane ? { positions: positionsPane } : {}) } as const;
+  const covers = { bars, sizes, depth, oi, delta, ls, funding, lt, script, ...(cohort ? { cohort } : {}), ...(positionsPane ? { positions: positionsPane } : {}) } as const;
   const covered = (id: string | null, pid: string): boolean => id !== null && id !== pid && !(pid === 'delta' && id === 'heat');
   arrange.onMaximized = id => { for (const [pid, pane] of Object.entries(covers)) pane.cover(covered(id, pid)); for (const [n, pane] of depthCopies) pane.cover(covered(id, depthCopyId(n))); if (id === 'heat') delta.dismiss(); syncMapMax(); heat.invalidate(); lower(); };
   toolbar.layouts = layouts;
   // `urgent`: every pane at the next frame (the map's window moved by a hand); otherwise in the panes' turns (pane-frames.ts), so the map's own
   // drawing, six or more times a second, no longer makes one frame draw every pane under it.
-  const lower = (urgent = false) => { for (const d of depthAll()) d.invalidate(urgent); oi.invalidate(urgent); delta.invalidate(urgent); ls.invalidate(urgent); funding.invalidate(urgent); lt.invalidate(urgent); bars.invalidate(urgent); sizes.invalidate(urgent); script.invalidate(urgent); positionsPane?.invalidate(urgent); cvd.followMap(); };
+  const lower = (urgent = false) => { for (const d of depthAll()) d.invalidate(urgent); oi.invalidate(urgent); delta.invalidate(urgent); ls.invalidate(urgent); funding.invalidate(urgent); lt.invalidate(urgent); bars.invalidate(urgent); sizes.invalidate(urgent); script.invalidate(urgent); cohort?.invalidate(urgent); positionsPane?.invalidate(urgent); cvd.followMap(); };
   // Replay: the map's candle under way is rebuilt from the flow, so flow arriving while paused redraws it too (live, the map has its own pace).
   // The volume profile along the top of the map draws traded volume from the flow too: history that has landed redraws it (a live second
   // does not, `loads`; the map is drawn several times a second while frames come anyway), with the Delta pane hidden as well.
@@ -481,7 +484,7 @@ async function main(): Promise<void> {
   // The open-interest markets are worked out from the flow and the books on the map, which come after the candles: asked again as they do.
   hub.onFlowChanged = () => { cvd.invalidate(); delta.invalidate(); script.refresh(); const landed = stripLoads !== hub.flow.loads; stripLoads = hub.flow.loads; if (replaying() || (landed && topShown(store.state))) heat.invalidate(); hub.refreshOiMarkets(); };
   // A finger, a mouse drag or the wheel on a pane under the map moves the time axis it shares with the map.
-  for (const pane of [depth, oi, delta, ls, funding, lt, bars, sizes, script, ...(positionsPane ? [positionsPane] : [])]) pane.useTimeGestures(heat.timeGestures(), (x, width, e) => heat.timeWheel(x, width, e));
+  for (const pane of [depth, oi, delta, ls, funding, lt, bars, sizes, script, ...(cohort ? [cohort] : []), ...(positionsPane ? [positionsPane] : [])]) pane.useTimeGestures(heat.timeGestures(), (x, width, e) => heat.timeWheel(x, width, e));
   heat.onFrame = () => lower(); heat.onView = () => lower(true);
   heat.onTopProfile = () => toolbar.openTradedPanel();
   heat.onArrangedChange = () => toolbar.refreshTradedPanel();
@@ -918,7 +921,7 @@ async function main(): Promise<void> {
     // The Liq tab is there while Liquidation levels are on and have an address to be read from; a phone opens on it where they are there for
     // the coin on screen (BTC only for now), else on the Tape.
     const liqOn = s.liqLevels.on && !!liqLevelsUrl();
-    dock.sync({ ...s.show, script: scriptRows(s), liq: liqOn, liqHere: liqOn && currentCoin().coin === BTC.coin });
+    dock.sync({ ...s.show, script: scriptRows(s), liq: liqOn, liqHere: liqOn && currentCoin().coin === BTC.coin, cohort: cohort !== null && s.show.cohort });
   };
   script.onRowsChanged = () => layout();
 
@@ -927,9 +930,13 @@ async function main(): Promise<void> {
   /** The Bar stats rows the pane was last sized for: which, grouped or not, which kinds folded. */
   let tableShape = `${store.state.barStats.join(',')}|${store.state.barStatOptions.grouped}|${store.state.barStatOptions.folded.join(',')}`;
   // The Flow history sits under the map on a phone's Map tab: switched on from any of its switches there, that tab opens so it is seen.
-  let sizesOn = store.state.show.sizes;
+  let sizesOn = store.state.show.sizes, cohortOn = store.state.show.cohort;
   store.subscribe((state, changed) => {
     if (changed.has('show') && state.show.sizes !== sizesOn) { sizesOn = state.show.sizes; if (sizesOn && isPhone()) dock.show('map'); }
+    if (changed.has('show') && state.show.cohort !== cohortOn) {
+      cohortOn = state.show.cohort;
+      if (cohortOn && cohort && isPhone()) dock.show('cohort');
+    }
     if (changed.has('keepAwake')) wake.set(state.keepAwake);
     // Every time on the page is written from the one setting: say it changed, and have what shows times draw again.
     if (changed.has('timeZone')) { setTimeZone(state.timeZone); heat.invalidate(); lower(); cvd.invalidate(); positionsPane?.syncGroups(); range.refreshHeld(); showStatus(); }
@@ -1052,9 +1059,10 @@ async function main(): Promise<void> {
       const dragging = state.range?.draft === true;
       if (dragging && rangeDragging) heat.invalidateHover(); else heat.invalidate();
       rangeDragging = dragging;
-      oi.invalidate(); for (const d of depthAll()) d.invalidate(); lt.invalidate(); bars.invalidate(); script.invalidate(); cvd.invalidate(); sizes.invalidate(); positionsPane?.invalidate();
+      oi.invalidate(); for (const d of depthAll()) d.invalidate(); lt.invalidate(); bars.invalidate(); script.invalidate(); cvd.invalidate(); sizes.invalidate(); cohort?.invalidate(); positionsPane?.invalidate();
     }
-    if (changed.has('hover')) { heat.invalidateHover(); oi.invalidate(); delta.invalidate(); ls.invalidate(); funding.invalidate(); for (const d of depthAll()) d.invalidate(); lt.invalidate(); bars.invalidate(); sizes.invalidate(); script.invalidate(); positionsPane?.invalidate(); cvd.syncHover(); }
+    if (changed.has('hover')) { heat.invalidateHover(); oi.invalidate(); delta.invalidate(); ls.invalidate(); funding.invalidate(); for (const d of depthAll()) d.invalidate(); lt.invalidate(); bars.invalidate(); sizes.invalidate(); script.invalidate(); cohort?.invalidate(); positionsPane?.invalidate(); cvd.syncHover(); }
+    if (changed.has('replay')) cohort?.invalidate();
     if (changed.has('fundingVenue') || changed.has('fundingTable')) funding.settingsChanged();
     if (['show', 'timeframe', 'oiFine', 'range', 'replay'].some(k => changed.has(k as never))) funding.invalidate();
     // The order book's row under the pointer: the map and the flow column's price strip draw its price.

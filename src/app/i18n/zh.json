@@ -4108,5 +4108,10 @@
  "Waiting for two local BTC position snapshots to start the net flow chart.": "等待两份本地 BTC 仓位快照，以开始绘制净流量曲线。",
  "Cannot reach {path} on Node. Check the reverse proxy and the running server version.": "无法访问 Node 服务的 {path}。请检查 Nginx 反代和当前运行的服务版本。",
  "The latest HyperTracker snapshot could not be read. Check your key and API usage.": "未能读取最新 HyperTracker 快照。请检查 Key 和 API 用量。",
- "Add this host to HYPERTRACKER_COHORT_WEB_HOSTS on the server and restart it.": "请在服务器的 HYPERTRACKER_COHORT_WEB_HOSTS 中加入当前主机，并重启服务。"
+ "Add this host to HYPERTRACKER_COHORT_WEB_HOSTS on the server and restart it.": "请在服务器的 HYPERTRACKER_COHORT_WEB_HOSTS 中加入当前主机，并重启服务。",
+ "Show or hide cumulative BTC trader group net flow below the map.": "在主图下方显示或隐藏 BTC 交易者分组累计净流量。",
+ "The lines add up net position changes in full snapshot intervals in view. Gaps break the lines. Use History to see every interval the server still holds.": "折线累加视窗内完整采样区间的净仓位变化，断档处不连线。点「历史」可查看服务器仍保存的全部区间。",
+ "Show all recorded BTC cohort history.": "显示 BTC 分组已记录的全部历史。",
+ "Usual 30-minute move": "通常 30 分钟变动",
+ "No BTC cohort flows in this time window.": "这个时间范围内没有 BTC 分组净流量数据。"
 }

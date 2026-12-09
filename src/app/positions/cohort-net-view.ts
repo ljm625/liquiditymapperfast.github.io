@@ -8,7 +8,7 @@ import { cohortAllShare, cohortKey, type CohortChart } from './cohort-net.ts';
 const SVG = 'http://www.w3.org/2000/svg';
 const LINE: Record<CohortId, string> = { 8: 'var(--bid)', 9: 'var(--gf-smart)', 7: 'var(--gf-large)', 6: 'var(--muted)', 15: 'var(--ask)' };
 const percent = (n: number): string => `${Math.round(n * 100)}%`;
-const signed = (value: number, usual: boolean): string => {
+export const cohortValue = (value: number, usual: boolean): string => {
   const prefix = value === 0 ? '' : value > 0 ? '+' : '−';
   return usual ? `${prefix}${Math.abs(value).toFixed(1)}×` : `${prefix}$${usd(Math.abs(value))}`;
 };
@@ -19,10 +19,10 @@ function svg<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string,
   return node;
 }
 
-export function netFlowView(chart: CohortChart | null, snapshot: CohortOpen | null, all: HlRow | null, heading = true): HTMLElement {
+export function netFlowView(chart: CohortChart | null, snapshot: CohortOpen | null, all: HlRow | null): HTMLElement {
   const title = t('Cohort net flow (BTC)');
   const view = el('section', { class: 'gf-cohort' });
-  if (heading) view.append(el('h3', { textContent: title }));
+  view.append(el('h3', { textContent: title }));
   if (chart) {
     view.append(el('p', { class: 'gf-cohort-note', textContent: chart.usual
       ? t('Last 24 hours, in multiples of each group’s usual 30-minute move.')
@@ -30,8 +30,15 @@ export function netFlowView(chart: CohortChart | null, snapshot: CohortOpen | nu
     view.append(netChart(chart, title));
   } else view.append(el('p', { class: 'gf-cohort-note', textContent: t('No recent group flow snapshots available.') }));
 
+  view.append(cohortOpenView(snapshot, all));
+  return view;
+}
+
+/** The snapshot cards are also read from the history pane's header. */
+export function cohortOpenView(snapshot: CohortOpen | null, all: HlRow | null, heading = true): HTMLElement {
+  const view = el('div', { class: 'gf-cohort-open' });
   const time = snapshot?.fetchedAt;
-  view.append(el('h4', { textContent: t('Opened in the last 24 hours') }));
+  if (heading) view.append(el('h4', { textContent: t('Opened in the last 24 hours') }));
   if (snapshot && time !== undefined) {
     view.append(el('p', { class: 'gf-cohort-note', textContent: `${clock(time, true)} ${zoneName(timeZone(), time)}` }));
     const cards = el('div', { class: 'gf-cohort-cards' });
@@ -56,9 +63,7 @@ export function netFlowView(chart: CohortChart | null, snapshot: CohortOpen | nu
 }
 
 function netChart(chart: CohortChart, title: string): HTMLElement {
-  const { lines, from, to, usual } = chart;
-  let min = 0, max = 0;
-  for (const { points } of lines) for (const p of points) { min = Math.min(min, p.value); max = Math.max(max, p.value); }
+  const { lines, from, to, usual, low: min, high: max } = chart;
   const pad = (max - min || 1) * 0.09;
   const x = (time: number): number => 12 + (time - from) / (to - from) * 466;
   const y = (value: number): number => 14 + (max + pad - value) / (max - min + 2 * pad) * 128;
@@ -72,7 +77,7 @@ function netChart(chart: CohortChart, title: string): HTMLElement {
   plot.append(svg('line', { x1: 12, x2: 478, y1: y(0), y2: y(0), class: 'gf-cohort-zero' }));
   for (const value of new Set([min, 0, max])) {
     const label = svg('text', { x: 486, y: y(value), 'dominant-baseline': 'middle' });
-    label.textContent = signed(value, usual); plot.append(label);
+    label.textContent = cohortValue(value, usual); plot.append(label);
   }
   const legend = el('div', { class: 'gf-cohort-legend' });
   for (const { id, points } of lines) {
@@ -80,7 +85,7 @@ function netChart(chart: CohortChart, title: string): HTMLElement {
     if (!last) continue;
     const path = points.map(p => `${p.start ? 'M' : 'L'}${x(p.t).toFixed(2)},${y(p.value).toFixed(2)}`).join(' ');
     plot.append(svg('path', { d: path, stroke: LINE[id], 'stroke-width': 1.8, fill: 'none', 'vector-effect': 'non-scaling-stroke' }));
-    const key = el('span', { class: 'gf-cohort-key', textContent: `${traderName(cohortKey(id))} ${signed(last.value, usual)}` });
+    const key = el('span', { class: 'gf-cohort-key', textContent: `${traderName(cohortKey(id))} ${cohortValue(last.value, usual)}` });
     key.style.borderColor = LINE[id]; legend.append(key);
   }
   return el('div', {}, plot, legend);

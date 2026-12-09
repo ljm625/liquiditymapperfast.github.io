@@ -4301,5 +4301,10 @@
  "Waiting for two local BTC position snapshots to start the net flow chart.": "Warte auf zwei lokale BTC-Positionsaufnahmen für das Nettoflussdiagramm.",
  "Cannot reach {path} on Node. Check the reverse proxy and the running server version.": "Keine Verbindung zum Node-Endpunkt {path}. Prüfe den Reverse-Proxy und die laufende Serverversion.",
  "The latest HyperTracker snapshot could not be read. Check your key and API usage.": "Die neueste HyperTracker-Aufnahme konnte nicht gelesen werden. Prüfe deinen Schlüssel und deinen API-Verbrauch.",
- "Add this host to HYPERTRACKER_COHORT_WEB_HOSTS on the server and restart it.": "Füge diesen Host auf dem Server zu HYPERTRACKER_COHORT_WEB_HOSTS hinzu und starte den Server neu."
+ "Add this host to HYPERTRACKER_COHORT_WEB_HOSTS on the server and restart it.": "Füge diesen Host auf dem Server zu HYPERTRACKER_COHORT_WEB_HOSTS hinzu und starte den Server neu.",
+ "Show or hide cumulative BTC trader group net flow below the map.": "Zeige oder verberge den kumulierten Nettofluss der BTC-Händlergruppen unter der Karte.",
+ "The lines add up net position changes in full snapshot intervals in view. Gaps break the lines. Use History to see every interval the server still holds.": "Die Linien summieren die Nettopositionsänderungen in vollständigen Momentaufnahmeintervallen der Ansicht. Lücken unterbrechen die Linien. Verlauf zeigt alle noch auf dem Server verfügbaren Intervalle.",
+ "Show all recorded BTC cohort history.": "Zeigt den gesamten aufgezeichneten Verlauf der BTC-Gruppen.",
+ "Usual 30-minute move": "Übliche 30-Minuten-Bewegung",
+ "No BTC cohort flows in this time window.": "In diesem Zeitfenster liegen keine Nettoflüsse für BTC-Gruppen vor."
 }

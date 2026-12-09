@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { COHORT_DAY_MS, cohortAllShare, cohortChart } from '../src/app/positions/cohort-net.ts';
+import { COHORT_DAY_MS, chartFromWindow, cohortAllShare, cohortChart, knownCohorts, netWindow, pointAt } from '../src/app/positions/cohort-net.ts';
 import { COHORT_PERIOD_MS, readCohortLocal, readCohortOpen } from '../src/shared/cohort-open.ts';
 import type { FlowCell, FlowRow } from '../src/app/group-flows.ts';
 import { QuotaLedger } from '../src/core/quota.mts';
@@ -39,6 +39,27 @@ test('cohort curves use a previous-period median and break across a missing snap
   const cell = [300, 400, 90, 10] as const;
   const full = Array.from({ length: 8 }, () => cell);
   assert.equal(cohortAllShare(7, { asOf: now, createdAt: now, fetchedAt: now, mark: 96000, all: cell, pnl: full, size: full }), 0.9);
+});
+
+test('historical views use complete received intervals, reset at their first interval and leave gaps blank', () => {
+  const yesterday = now - DAY;
+  const row = (from: number, fetchedAt = from + HALF) => ({ fromAsOf: from, asOf: from + HALF, fetchedAt, net: [10, 20, -30, 40] });
+  const rows = [row(yesterday - HALF), row(yesterday), row(yesterday + HALF, now + HALF), row(yesterday + 3 * HALF)];
+  const known = knownCohorts(rows, now);
+  assert.equal(known.until, now + HALF);
+  const chart = chartFromWindow(known.rows, ...netWindow(known.rows, yesterday - 1, now, now))!;
+  assert.equal(chart.from, yesterday);
+  assert.equal(chart.to, yesterday + 4 * HALF);
+  assert.deepEqual(chart.lines[0]!.points.map(x => [x.t, x.value, x.start]), [
+    [yesterday, 0, true],
+    [yesterday + HALF, 10, false],
+    [yesterday + 3 * HALF, 10, true],
+    [yesterday + 4 * HALF, 20, false],
+  ]);
+  assert.equal(pointAt(chart.lines[0]!.points, yesterday + 2 * HALF), null);
+  assert.equal(pointAt(chart.lines[0]!.points, yesterday + HALF)?.value, 10);
+  assert.equal(chartFromWindow(rows, ...netWindow(rows, yesterday + 1, yesterday + HALF, now)), null);
+  assert.equal(knownCohorts(rows, now + HALF).rows, rows);
 });
 
 const address = (id: string): string => '0x' + id.repeat(40);

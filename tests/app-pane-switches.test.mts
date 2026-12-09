@@ -40,13 +40,13 @@ test('every pane under the map has its button in the Panels deck, Scripts aside,
   assert.doesNotMatch(toolbar, /size-history\/switch|flowHistoryRows/, "the flow column's switch rows stay in their panels");
   assert.equal(toolbar.match(/t\('Flow history'\)/g)?.length, 1, "the toolbar names Flow history once: its button in PANE_TOGGLES");
   // Switched on in a phone's Settings it closes them, the page having opened the Map tab under which the pane stands (main.ts).
-  assert.match(toolbar, /if \(key === 'sizes' && on && isPhone\(\)\) this\.#sheet\?\.close\(\);/);
+  assert.match(toolbar, /if \(\(key === 'sizes' \|\| key === 'cohort'\) && on && isPhone\(\)\) this\.#sheet\?\.close\(\);/);
   assert.match(fs.readFileSync('src/app/main.ts', 'utf8'), /if \(sizesOn && isPhone\(\)\) dock\.show\('map'\);/);
 });
 
 test('a theme previewed by hover repaints every pane, the Funding and Flow history panes and the second Depth panes included', () => {
   const main = fs.readFileSync('src/app/main.ts', 'utf8');
-  assert.match(main, /const themed = \[heat, ladder, depth, oi, delta, ls, funding, lt, bars, sizes, script, cvd, candle, liq\];/);
+  assert.match(main, /const themed = \[heat, ladder, depth, oi, delta, ls, funding, lt, bars, sizes, script, cvd, candle, liq, \.\.\.\(cohort \? \[cohort\] : \[\]\)\];/);
   // The Depth panes made since the page was built (depth-copies.ts) are in the list a preview and a picked theme repaint; one is drawn in the
   // palette of the moment it is made.
   // Under the tiers the +PnL positions' layer and pane too (positions/): nothing joins without them.

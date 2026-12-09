@@ -389,6 +389,7 @@ html[data-layout^="phone"] main[data-tab="depth"] .pane.depth:not([hidden]),
 html[data-layout^="phone"] main[data-tab="oi"] .pane.oi:not([hidden]),
 html[data-layout^="phone"] main[data-tab="delta"] .pane.delta:not([hidden]),
 html[data-layout^="phone"] main[data-tab="ls"] .pane.ls:not([hidden]),
+html[data-layout^="phone"] main[data-tab="cohort"] .pane.cohort:not([hidden]),
 html[data-layout^="phone"] main[data-tab="stats"] .pane.bars:not([hidden]),
 html[data-layout^="phone"] main[data-tab="script"] .pane.script:not([hidden]) { display: flex; flex: 0 0 var(--dock-size, 40%) !important; min-height: 0 !important; }
 /* LT has no tab on a phone (Liq took it, Karl 2026-11-01): switched on in Settings, it sits under the map on the Map tab, as on a desktop. */
@@ -701,6 +702,7 @@ html[data-layout="phone-landscape"] main[data-tab="depth"] .pane.depth:not([hidd
 html[data-layout="phone-landscape"] main[data-tab="oi"] .pane.oi:not([hidden]),
 html[data-layout="phone-landscape"] main[data-tab="delta"] .pane.delta:not([hidden]),
 html[data-layout="phone-landscape"] main[data-tab="ls"] .pane.ls:not([hidden]),
+html[data-layout="phone-landscape"] main[data-tab="cohort"] .pane.cohort:not([hidden]),
 html[data-layout="phone-landscape"] main[data-tab="stats"] .pane.bars:not([hidden]),
 html[data-layout="phone-landscape"] main[data-tab="script"] .pane.script:not([hidden]) { display: flex; grid-column: 3; grid-row: 1; flex: none !important; }
 html[data-layout="phone-landscape"] .dock { grid-column: 2; grid-row: 2; flex-direction: column; justify-content: flex-start; width: 60px; border-top: 0; border-left: 1px solid var(--line); padding-right: env(safe-area-inset-right); overflow-y: auto; }
@@ -779,6 +781,8 @@ html[data-layout="phone-landscape"] .pane.cvd .cvd-seg { flex: 0 0 min(340px, 46
 html[data-layout="phone-landscape"] .pane.cvd .pane-head .readout { order: 1; flex: 1 1 0; padding: 0 4px; }
 html[data-layout="phone-landscape"] .pane.cvd .pane-head .cvd-gear { order: 2; }
 html[data-layout^="phone"] .pane-head .readout { order: 9; flex: 1 0 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; padding-bottom: 3px; }
+html[data-layout^="phone"] .pane-head .cohort-readout { white-space: normal; }
+html[data-layout^="phone"] .pane-head .cohort-readout > span { white-space: nowrap; }
 /* A control's name is a small caption above it: there is no room beside it, and "Auto · 100" alone does not say what it sets. */
 html[data-layout^="phone"] .pane-head .ctl { display: flex; flex-direction: column; align-items: stretch; gap: 1px; font-size: 9.5px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; line-height: 1.1; }
 html[data-layout^="phone"] .pane-head .ctl select { font-size: 14px; font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--text); }
