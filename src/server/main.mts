@@ -107,8 +107,10 @@ try {
     },
   });
   const runningApp = app;
+  const memoryOnly = String(effectiveHistoryPath).trim() === ':memory:';
+  const dataDir = memoryOnly ? '' : path.dirname(path.resolve(String(effectiveHistoryPath)));
   if (cohortKey && Number.isSafeInteger(cohortCost) && cohortCost > 0 && cohortCost <= 100) {
-    cohortOpen = new CohortOpenSampler(cohortKey, runningApp.quota, cohortCost);
+    cohortOpen = new CohortOpenSampler(cohortKey, runningApp.quota, cohortCost, undefined, dataDir ? path.join(dataDir, 'cohort-net.json') : undefined);
   }
   startupStage = 'provider-configuration';
   const providerMode = hyperTrackerMode(process.env.HYPERTRACKER_MODE, process.env.ENABLE_HYPERTRACKER);
@@ -162,12 +164,11 @@ try {
   startupStage = 'listen';
   const address = await runningApp.start();
   if (address === null || typeof address !== 'object' || typeof address.address !== 'string' || !Number.isInteger(address.port)) throw new Error('Local server did not return a valid TCP address');
-  const memoryOnly = String(effectiveHistoryPath).trim() === ':memory:';
   // The server answers while its recordings are read (a week of them took some 39 s): the data plane's questions wait until they are.
   startupStage = 'recordings';
   const stopReading = (): void => { startStop.abort(new Error('stopped while the recordings were read')); };
   process.once('SIGINT', stopReading); process.once('SIGTERM', stopReading);
-  try { v2 = await installV2Async(runningApp, { dataDir: memoryOnly ? '' : path.dirname(path.resolve(String(effectiveHistoryPath))), persist: !memoryOnly, oiSampling: live, cohortOpen: () => cohortOpen?.latest ?? null }, startStop.signal); }
+  try { v2 = await installV2Async(runningApp, { dataDir, persist: !memoryOnly, oiSampling: live, cohortOpen: () => cohortOpen?.latest ?? null, cohortLocal: () => cohortOpen?.local() ?? null }, startStop.signal); }
   finally { process.off('SIGINT', stopReading); process.off('SIGTERM', stopReading); }
   startupStage = 'feed-start';
   failAtRequestedTestStage('feed-start');

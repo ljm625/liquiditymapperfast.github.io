@@ -4103,5 +4103,9 @@
  "{share} long": "{share} 多头",
  "All positions: {share}": "全部仓位：{share}",
  "${long} long · ${short} short": "多头 ${long} · 空头 ${short}",
- "No recent opened-position snapshot available.": "暂无近期新开仓快照。"
+ "No recent opened-position snapshot available.": "暂无近期新开仓快照。",
+ "Enable HyperTracker collection on your local server and restart it.": "请在本地服务端启用 HyperTracker 采集，然后重启服务。",
+ "Waiting for two local BTC position snapshots to start the net flow chart.": "等待两份本地 BTC 仓位快照，以开始绘制净流量曲线。",
+ "Local trader group data is unavailable.": "本地交易者分组数据暂不可用。",
+ "The latest HyperTracker snapshot could not be read. Check your key and API usage.": "未能读取最新 HyperTracker 快照。请检查 Key 和 API 用量。"
 }

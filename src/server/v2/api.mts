@@ -1,4 +1,4 @@
-import { COHORT_OPEN_PATH, type CohortOpen } from '../../shared/cohort-open.ts';
+import { COHORT_LOCAL_PATH, COHORT_OPEN_PATH, type CohortLocal, type CohortOpen } from '../../shared/cohort-open.ts';
 import type { IncomingMessage, ServerResponse, Server } from 'node:http';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -46,7 +46,7 @@ import { TIMEFRAMES, aggregateCandles, aggregateOi, quoteRows, timeframeMs, with
 import { FullDepthBooks, ownedMarket, type FullDepthSpec } from './full-depth.mts';
 import type { BookConnector, Market } from '../../shared/connector.ts';
 import { FLOW_STORE_MS } from '../../shared/flow.ts';
-import { MCP_PATH, mcpServer } from './mcp.mts';
+import { MCP_PATH, loopbackAddress, loopbackHost, mcpServer } from './mcp.mts';
 import { mcpInstructions, mcpTools, type McpData } from './mcp-tools.mts';
 import { MEMBER_PATH, Membership } from './member.mts';
 import { BAR_SLICE_MS, LIQUIDATION_SLICE_MS, ORDER_SLICE_MS, largestPaced, readPaced } from './paced-read.mts';
@@ -57,7 +57,7 @@ type App = ReturnType<typeof createLocalServer>;
 /** `oiSampling`: read the open interest of the venues the feed manager does not (oi-sampler.mts); a live server only, never a test. */
 /** `fullDepthMake`: how the full-depth owner makes its connector (full-depth.mts; tests give a fake that opens no socket). */
 /** `mcp`: serve the door for AI apps at `/mcp` (mcp.mts); on unless `HLM_MCP=0`. */
-export interface V2Options { dataDir: string; liveMs?: number; persist?: boolean; heartbeatMs?: number; oiSampling?: boolean; priceHistoryGet?: Fetcher; fullDepthMake?: (market: Market) => BookConnector; mcp?: boolean; cohortOpen?: () => CohortOpen | null }
+export interface V2Options { dataDir: string; liveMs?: number; persist?: boolean; heartbeatMs?: number; oiSampling?: boolean; priceHistoryGet?: Fetcher; fullDepthMake?: (market: Market) => BookConnector; mcp?: boolean; cohortOpen?: () => CohortOpen | null; cohortLocal?: () => CohortLocal | null }
 export interface V2Handle {
   recorder: DepthRecorder; footprint: FootprintRecorder; prints: PrintStream; liquidations: LiquidationStream; flow: FlowRecorder; absorption: AbsorptionRecorder; extra: ExtraVenues; close(): void; handle(req: IncomingMessage, res: ServerResponse): boolean;
   /** Where the door for AI apps is served (`/mcp`), or null when it is off. */
@@ -1189,9 +1189,15 @@ export function attachV2(app: App, options: V2Options, recordings: V2Recordings 
           case '/api/v2/price-history': priceHistoryRoute(url, res); return true;
           case '/api/v2/oi': oi(url, res); return true;
           case '/api/v2/long-short': longShortRoute(url, res); return true;
+          case COHORT_LOCAL_PATH:
           case COHORT_OPEN_PATH: {
-            const snapshot = options.cohortOpen?.() ?? null;
-            sendJson(res, snapshot, snapshot ? 200 : 404);
+            if (!loopbackAddress(req.socket.remoteAddress) || !loopbackHost(req.headers.host)
+              || ['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-real-ip'].some(name => req.headers[name] !== undefined)) {
+              sendJson(res, null, 403);
+              return true;
+            }
+            const snapshot = url.pathname === COHORT_LOCAL_PATH ? options.cohortLocal?.() : options.cohortOpen?.();
+            sendJson(res, snapshot ?? null, snapshot ? 200 : 404);
             return true;
           }
           case '/api/v2/footprint': footprintRoute(url, res); return true;

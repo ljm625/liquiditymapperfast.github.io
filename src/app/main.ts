@@ -44,6 +44,7 @@ import { setTourDemo } from './tour/demo.ts';
 import { liqLevelsUrl } from './liq-url.ts';
 import { linkedWebFetch } from './liq-history.ts';
 import { GroupFlows } from './group-flows.ts';
+import { openLocalCohort } from './positions/local-cohort-panel.ts';
 import { DeltaPane, deltaHeldKey } from './panes/delta-pane.ts';
 import { NlnsSource } from './delta/nlns-source.ts';
 import { LsPane, lsIds } from './panes/ls-pane.ts';
@@ -97,7 +98,7 @@ import './chrome.css';
 import { t } from './i18n.ts';
 import { entOf, plus, plusEnt } from './plus/pass.ts';
 import { setPlusDoors } from './plus/panel.ts';
-import { PLUS_ENT, PLUS_LEVELS_FROM, plusTiers } from './plus/config.ts';
+import { loopbackPage, PLUS_ENT, PLUS_LEVELS_FROM, plusTiers } from './plus/config.ts';
 import { Positions } from './positions/positions.ts';
 import { PositionsPrefs } from './positions/settings.ts';
 import { PositionsSource, positionsUrls } from './positions/source.ts';
@@ -218,6 +219,8 @@ async function main(): Promise<void> {
   const toolbar = new Toolbar(store, source.venues);
   toolbar.flow = hub.flow;
   toolbar.sourceKind = source.kind === 'server' ? 'server' : 'browser';
+  const localCohort = source.kind === 'server' && loopbackPage(location.hostname);
+  if (localCohort) toolbar.onLocalCohort = openLocalCohort;
   const main = document.createElement('main');
   const chart = document.createElement('div'); chart.className = 'chart-col';
   const side = document.createElement('div'); side.className = 'side-col';
@@ -260,7 +263,7 @@ async function main(): Promise<void> {
     new PositionsSource({ pass: now => { const pass = plus().pass(now); return pass !== null && levelOf(pass) >= PLUS_ENT ? pass : null; }, urls: () => positionsUrls(liqLevelsUrl()), refused: pass => { plus().refused(pass); } }),
   ) : null;
   // Shared group-flows reader for "Unusual for this group" and Range "Who closed?" (Plus, BTC only, asked only when open).
-  const groupFlows = positions ? new GroupFlows(linkedWebFetch, now => { const pass = plus().pass(now); return pass !== null && levelOf(pass) >= PLUS_ENT ? pass : null; }, liqLevelsUrl, source.kind === 'server') : null;
+  const groupFlows = positions ? new GroupFlows(linkedWebFetch, now => { const pass = plus().pass(now); return pass !== null && levelOf(pass) >= PLUS_ENT ? pass : null; }, liqLevelsUrl, localCohort) : null;
   // Shared live-flows reader for Market orders by group in the positions pane (Plus, BTC only, asked only when that view is shown).
   const liveFlows = positions ? new LiveFlows(linkedWebFetch, now => { const pass = plus().pass(now); return pass !== null && levelOf(pass) >= PLUS_ENT ? pass : null; }, liqLevelsUrl, pass => { plus().refused(pass); }) : null;
   const positionsToggle = positions ? createPositionsToggle(positions, () => positionsStatus(positions)) : null;

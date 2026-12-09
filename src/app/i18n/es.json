@@ -4367,5 +4367,9 @@
  "{share} long": "{share} en largo",
  "All positions: {share}": "Todas las posiciones: {share}",
  "${long} long · ${short} short": "${long} en largo · ${short} en corto",
- "No recent opened-position snapshot available.": "No hay una lectura reciente de las posiciones abiertas en el período."
+ "No recent opened-position snapshot available.": "No hay una lectura reciente de las posiciones abiertas en el período.",
+ "Enable HyperTracker collection on your local server and restart it.": "Activa la recopilación de HyperTracker en tu servidor local y reinícialo.",
+ "Waiting for two local BTC position snapshots to start the net flow chart.": "A la espera de dos lecturas locales de posiciones BTC para iniciar el gráfico de flujo neto.",
+ "Local trader group data is unavailable.": "No hay datos locales de grupos de operadores.",
+ "The latest HyperTracker snapshot could not be read. Check your key and API usage.": "No se pudo leer la última lectura de HyperTracker. Comprueba tu clave y el uso de la API."
 }

@@ -4290,5 +4290,9 @@
  "{share} long": "{share} uzun",
  "All positions: {share}": "Tüm pozisyonlar: {share}",
  "${long} long · ${short} short": "${long} uzun · ${short} kısa",
- "No recent opened-position snapshot available.": "Bu dönemde açılan pozisyonların güncel görüntüsü yok."
+ "No recent opened-position snapshot available.": "Bu dönemde açılan pozisyonların güncel görüntüsü yok.",
+ "Enable HyperTracker collection on your local server and restart it.": "Yerel sunucunuzda HyperTracker toplamayı etkinleştirin ve sunucuyu yeniden başlatın.",
+ "Waiting for two local BTC position snapshots to start the net flow chart.": "Net akış grafiği için iki yerel BTC pozisyon görüntüsü bekleniyor.",
+ "Local trader group data is unavailable.": "Yerel yatırımcı grubu verileri kullanılamıyor.",
+ "The latest HyperTracker snapshot could not be read. Check your key and API usage.": "En son HyperTracker görüntüsü okunamadı. Anahtarınızı ve API kullanımınızı kontrol edin."
 }

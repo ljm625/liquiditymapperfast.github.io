@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { COHORT_DAY_MS, cohortAllShare, cohortChart } from '../src/app/positions/cohort-net.ts';
-import { COHORT_PERIOD_MS, readCohortOpen } from '../src/shared/cohort-open.ts';
+import { COHORT_PERIOD_MS, readCohortLocal, readCohortOpen } from '../src/shared/cohort-open.ts';
 import type { FlowCell, FlowRow } from '../src/app/group-flows.ts';
 import { QuotaLedger } from '../src/core/quota.mts';
-import { CohortOpenSampler, readOpenedHeatmap } from '../src/server/v2/cohort-open.mts';
+import { CohortOpenSampler } from '../src/server/v2/cohort-open.mts';
+import { netPositionChanges, readPositionSnapshot, snapshotDownload } from '../src/server/v2/cohort-positions.mts';
 
 const HALF = COHORT_PERIOD_MS;
 const DAY = COHORT_DAY_MS;
@@ -40,40 +41,68 @@ test('cohort curves use a previous-period median and break across a missing snap
   assert.equal(cohortAllShare(7, { asOf: now, createdAt: now, fetchedAt: now, mark: 96000, all: cell, pnl: full, size: full }), 0.9);
 });
 
-const raw = {
-  heatmap: [{ coin: 'ETH', segments: [{ segmentId: 8, totalLongValue: 1, totalShortValue: 2 }] },
-    { coin: 'BTC', segments: [{ segmentId: 9, totalLongValue: 9, totalShortValue: 19 }, { segmentId: 8, totalLongValue: 8, totalShortValue: 18 }] }],
-};
+const address = (id: string): string => '0x' + id.repeat(40);
+const head = 'address,coin,side,size,value,openTime,profile_perpPnlSegmentId,profile_sizeSegmentId';
+const csv = (...rows: string[]): string => [head, ...rows].join('\r\n');
+const body = (asOf: number, ...rows: string[]): Response => new Response(csv(...rows), { headers: { 'last-modified': new Date(asOf).toUTCString() } });
+const file = 'https://test.s3.eu-west-1.amazonaws.com/btc.csv?X-Amz-Signature=fixture';
+const redirect = (): Response => new Response(null, { status: 302, headers: { location: file } });
+const position = (id: string, size: number, pnl: number, account: number, open = begin + HALF, mark = 100): string =>
+  [address(id), 'BTC', size > 0 ? 'long' : 'short', size, Math.abs(size) * mark, open, pnl, account].join(',');
 
-test('the open-position adapter keeps only BTC cohorts and validates both wire shapes', () => {
-  const snapshot = readOpenedHeatmap(raw, now);
-  assert.deepEqual(snapshot, { fetchedAt: now, sides: [[8, 18], [9, 19], [0, 0], [0, 0], [0, 0]] });
-  assert.deepEqual(readCohortOpen(snapshot), snapshot);
-  assert.equal(readOpenedHeatmap({ heatmap: [{ coin: 'BTC', segments: [{ segmentId: 8, totalLongValue: 'bad', totalShortValue: 2 }] }] }, now), null);
-  assert.equal(readOpenedHeatmap({ heatmap: [{ coin: 'BTC', segments: [raw.heatmap[0]!.segments[0], raw.heatmap[0]!.segments[0]] }] }, now), null);
-  assert.equal(readCohortOpen({ ...snapshot, sides: [[8, 18]] }), null);
+test('position samples count new and all sides, and price moves and regrouping alone produce no flow', async () => {
+  const previous = await readPositionSnapshot(body(now - HALF, position('a', 2, 8, 7), position('b', -1, 9, 6, begin - DAY)), now - HALF);
+  const repriced = await readPositionSnapshot(body(now, position('a', 2, 9, 6, begin + HALF, 200), position('b', -1, 9, 6, begin - DAY, 200)), now);
+  const traded = await readPositionSnapshot(body(now, position('a', 3, 9, 6, begin + HALF, 200), position('c', -1, 15, 7, now, 200)), now);
+  assert.ok(previous && repriced && traded);
+  assert.deepEqual(netPositionChanges(previous, repriced), [0, 0, 0, 0]);
+  assert.deepEqual(netPositionChanges(previous, traded), [200, 200, 0, -200], 'growth follows the prior group, a new position follows its first group');
+  assert.deepEqual(repriced.recent, [[0, 0], [400, 0], [0, 0], [400, 0], [0, 0]]);
+  assert.deepEqual(repriced.all, [[0, 0], [400, 200], [0, 0], [400, 200], [0, 0]]);
+  assert.equal(await readPositionSnapshot(body(now, position('a', 2, 15, 7), position('a', 2, 15, 7)), now), null);
+  assert.equal(readCohortOpen({ fetchedAt: now, sides: [[8, 18]] }), null);
 });
 
-test('a shared ledger limits the collector to one request per UTC half hour, including after restart', async () => {
+test('only HTTPS provider-issued S3 downloads are eligible', () => {
+  assert.equal(snapshotDownload(file)?.href, file);
+  for (const blocked of ['http://test.s3.eu-west-1.amazonaws.com/btc.csv?X-Amz-Signature=fixture',
+    'https://test.s3.eu-west-1.amazonaws.com.evil.test/btc.csv?X-Amz-Signature=fixture',
+    'https://localhost/btc.csv?X-Amz-Signature=fixture', 'https://user:test@test.s3.amazonaws.com/btc.csv?X-Amz-Signature=fixture',
+    'https://test.s3.amazonaws.com/btc.csv']) assert.equal(snapshotDownload(blocked), null);
+});
+
+test('one API call per UTC half hour, including after restart, and no credential on the file request', async () => {
   const midnight = now - 47 * HALF;
   const ledger = new QuotaLedger({ limit: 100, now: midnight });
-  let upstream = 0;
+  let upstream = 0, downloads = 0, at = midnight;
   const fetcher: typeof fetch = async (url, init) => {
-    assert.match(String(url), /^https:\/\/ht-api\.coinmarketman\.com\/api\/external\/positions\/heatmap\?openedWithin=24h$/);
-    assert.equal(init?.redirect, 'error');
+    if (String(url) === file) {
+      assert.equal(init?.headers, undefined);
+      assert.equal(init?.redirect, 'error');
+      downloads++;
+      return body(at, position('a', upstream, 8, 7, at - HALF));
+    }
+    assert.equal(String(url), 'https://ht-api.coinmarketman.com/api/external/positions/open/coin/BTC');
+    assert.equal(init?.redirect, 'manual');
+    assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer test-token');
     upstream++;
-    return Response.json(raw);
+    return redirect();
   };
   const collector = new CohortOpenSampler('test-token', ledger, 1, fetcher);
   for (let n = 0; n < 48; n++) {
-    const at = midnight + n * HALF;
+    at = midnight + n * HALF;
     await Promise.all([collector.sample(at), collector.sample(at + 1)]);
   }
   const resumed = new CohortOpenSampler('test-token', ledger, 1, fetcher);
   await resumed.sample(now + 1000);
   assert.equal(upstream, 48);
+  assert.equal(downloads, 48);
   assert.equal(ledger.snapshot(now).used, 48);
   assert.equal(collector.latest?.fetchedAt, now);
+  const local = collector.local(now);
+  assert.equal(local.rows.length, 47);
+  assert.deepEqual(readCohortLocal(local), local);
+  assert.ok(!JSON.stringify(local).includes(address('a')));
   collector.close();
   resumed.close();
 });
@@ -81,7 +110,8 @@ test('a shared ledger limits the collector to one request per UTC half hour, inc
 test('quota backoff keeps the previous reading and a higher token cost respects the account budget', async () => {
   const ledger = new QuotaLedger({ limit: 100, now: now - 2 * HALF });
   let upstream = 0;
-  const fetcher: typeof fetch = async () => ++upstream === 1 ? Response.json(raw) : new Response(null, { status: 429 });
+  const fetcher: typeof fetch = async (url) => String(url) === file ? body(now - 2 * HALF, position('a', 1, 8, 7, begin))
+    : ++upstream === 1 ? redirect() : new Response(null, { status: 429 });
   const collector = new CohortOpenSampler('test-token', ledger, 5, fetcher);
   await collector.sample(now - 2 * HALF);
   await collector.sample(now - HALF);

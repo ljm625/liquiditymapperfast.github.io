@@ -19,9 +19,10 @@ function svg<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string,
   return node;
 }
 
-export function netFlowView(chart: CohortChart | null, snapshot: CohortOpen | null, all: HlRow | null): HTMLElement {
+export function netFlowView(chart: CohortChart | null, snapshot: CohortOpen | null, all: HlRow | null, heading = true): HTMLElement {
   const title = t('Cohort net flow (BTC)');
-  const view = el('section', { class: 'gf-cohort' }, el('h3', { textContent: title }));
+  const view = el('section', { class: 'gf-cohort' });
+  if (heading) view.append(el('h3', { textContent: title }));
   if (chart) {
     view.append(el('p', { class: 'gf-cohort-note', textContent: chart.usual
       ? t('Last 24 hours, in multiples of each group’s usual 30-minute move.')
@@ -36,7 +37,8 @@ export function netFlowView(chart: CohortChart | null, snapshot: CohortOpen | nu
     const cards = el('div', { class: 'gf-cohort-cards' });
     for (const [i, id] of COHORT_IDS.entries()) {
       const [long, short] = snapshot.sides[i]!, total = long + short;
-      const share = total > 0 ? long / total : null, full = cohortAllShare(id, all);
+      const share = total > 0 ? long / total : null;
+      const own = snapshot.allSides?.[i], full = own && own[0] + own[1] > 0 ? own[0] / (own[0] + own[1]) : cohortAllShare(id, all);
       const words = share === null ? '—' : t('{share} long', { share: percent(share) });
       const bar = el('div', { class: 'gf-cohort-bar' });
       if (share !== null) {

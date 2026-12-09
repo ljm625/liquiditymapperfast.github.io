@@ -1,51 +1,54 @@
 /**
- * One HyperTracker heatmap GET per UTC half hour. The heatmap is the full market list even with a coin filter, so keep only BTC's five
- * requested cohorts. The durable shared ledger books the attempt before the request, including across restarts. HTTP errors keep the
- * last successful reading and quota or authorization errors cool down for a day. Page reads never start a provider request.
+ * Once per UTC half-hour, a local owner's HyperTracker key reads one BTC position snapshot. The durable shared ledger books the one API
+ * request before transport. Only the snapshot's aggregate sides and changes leave the sampler. It keeps one wallet snapshot in memory
+ * and saves nine days of aggregate changes beside the recorder. A restart or a gap over three slots leaves a break in the line.
  */
+import { readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { HYPERTRACKER_BASE_URL } from '../../adapters/hypertracker.mts';
-import { readBoundedJsonResponse } from '../../core/bounded-json-response.mts';
 import type { QuotaLedger } from '../../core/quota.mts';
-import { COHORT_IDS, COHORT_PERIOD_MS, nonnegative, type CohortOpen } from '../../shared/cohort-open.ts';
+import { COHORT_HISTORY_MS, COHORT_PERIOD_MS, readCohortRows, type CohortLocal, type CohortNetRow, type CohortOpen } from '../../shared/cohort-open.ts';
+import { netPositionChanges, readPositionSnapshot, snapshotDownload, type PositionSnapshot } from './cohort-positions.mts';
 
 const QUOTA_LABEL = 'hypertracker:cohort-open-24h';
 const PAUSE_LABEL = 'hypertracker:cohort-open-paused';
 const DAY = 86_400_000;
-const URL = HYPERTRACKER_BASE_URL + '/api/external/positions/heatmap?openedWithin=24h';
-
-export function readOpenedHeatmap(raw: unknown, fetchedAt: number): CohortOpen | null {
-  if (!raw || typeof raw !== 'object' || !('heatmap' in raw) || !Array.isArray(raw.heatmap) || raw.heatmap.length > 2_000) return null;
-  const btc: unknown = raw.heatmap.find((row: unknown) => !!row && typeof row === 'object' && 'coin' in row && row.coin === 'BTC');
-  if (!btc || typeof btc !== 'object' || !('segments' in btc) || !Array.isArray(btc.segments) || btc.segments.length > 16) return null;
-  const byId = new Map<number, CohortOpen['sides'][number]>();
-  const segments: unknown[] = btc.segments;
-  for (const row of segments) {
-    if (!row || typeof row !== 'object' || !('segmentId' in row) || !('totalLongValue' in row) || !('totalShortValue' in row)
-      || !nonnegative(row.segmentId) || !Number.isInteger(row.segmentId) || row.segmentId < 1 || row.segmentId > 16 || byId.has(row.segmentId)
-      || !nonnegative(row.totalLongValue) || !nonnegative(row.totalShortValue) || !Number.isFinite(row.totalLongValue + row.totalShortValue)) return null;
-    byId.set(row.segmentId, [row.totalLongValue, row.totalShortValue]);
-  }
-  // HyperTracker omits cohort rows with no open positions in the requested window.
-  return { fetchedAt, sides: COHORT_IDS.map(id => byId.get(id) ?? [0, 0]) };
-}
+const URL = HYPERTRACKER_BASE_URL + '/api/external/positions/open/coin/BTC';
 
 export class CohortOpenSampler {
   #timer: ReturnType<typeof setTimeout> | null = null;
   #abort = new AbortController();
   #held: CohortOpen | null = null;
+  #positions: PositionSnapshot | null = null;
+  #rows: CohortNetRow[] = [];
   #pausedUntil = 0;
+  #failed = false;
 
   constructor(private readonly token: string, private readonly quota: QuotaLedger,
-    private readonly cost: number, private readonly fetcher = globalThis.fetch) {}
+    private readonly cost: number, private readonly fetcher = globalThis.fetch, private readonly rowsFile?: string) {
+    if (!rowsFile) return;
+    try {
+      if (statSync(rowsFile).size <= 512 * 1024) {
+        const rows = readCohortRows(JSON.parse(readFileSync(rowsFile, 'utf8')));
+        if (rows) this.#rows = rows;
+      }
+    } catch { /* A fresh installation has no aggregate history. */ }
+  }
 
   get latest(): CohortOpen | null { return this.#held; }
+  local(now = Date.now()): CohortLocal {
+    return {
+      snapshot: this.#held && now - this.#held.fetchedAt <= 3 * COHORT_PERIOD_MS ? this.#held : null,
+      rows: this.#rows.filter(row => row.asOf >= now - COHORT_HISTORY_MS && row.fetchedAt <= now),
+      failed: this.#failed,
+    };
+  }
 
   start(): void { if (!this.#timer && !this.#abort.signal.aborted) this.#schedule(0); }
   close(): void { this.#abort.abort(); if (this.#timer) clearTimeout(this.#timer); this.#timer = null; }
 
   #schedule(delay: number): void {
     this.#timer = setTimeout(() => {
-      void this.sample().catch(() => {}).finally(() => {
+      void this.sample().catch(() => { this.#failed = true; }).finally(() => {
         if (!this.#abort.signal.aborted) this.#schedule(COHORT_PERIOD_MS - Date.now() % COHORT_PERIOD_MS);
       });
     }, delay);
@@ -57,20 +60,41 @@ export class CohortOpenSampler {
     const slot = now - now % COHORT_PERIOD_MS, requests = this.quota.snapshot(now).requests;
     if (requests.some(r => (r.label === QUOTA_LABEL && r.at >= slot) || (r.label === PAUSE_LABEL && now < r.at + DAY))) return;
     if (!this.quota.spend(this.cost, QUOTA_LABEL, now, { provider: 'hypertracker', automatic: true })) return;
-    const response = await this.fetcher(URL, {
-      headers: { accept: 'application/json', authorization: 'Bearer ' + this.token },
-      redirect: 'error', signal: AbortSignal.any([this.#abort.signal, AbortSignal.timeout(12_000)]),
-    });
-    if (!response.ok) {
+    const signal = AbortSignal.any([this.#abort.signal, AbortSignal.timeout(45_000)]);
+    const response = await this.fetcher(URL, { headers: { authorization: 'Bearer ' + this.token }, redirect: 'manual', signal });
+    const download = response.status === 302 ? snapshotDownload(response.headers.get('location')) : null;
+    await response.body?.cancel();
+    if (!download) {
+      this.#failed = true;
       if (response.status === 429 || response.status === 401 || response.status === 403) {
         this.#pausedUntil = now + DAY;
         this.quota.spend(0, PAUSE_LABEL, now);
       }
-      await response.body?.cancel();
       return;
     }
-    const raw = await readBoundedJsonResponse(response, { maxBytes: 4 * 1024 * 1024, label: 'HyperTracker cohorts' });
-    const next = readOpenedHeatmap(raw, now);
-    if (next && !this.#abort.signal.aborted && (!this.#held || next.fetchedAt >= this.#held.fetchedAt)) this.#held = next;
+    // S3's signature authorizes the download. Do not forward the HyperTracker key or follow another redirect.
+    const file = await this.fetcher(download, { redirect: 'error', signal });
+    const asOf = Date.parse(file.headers.get('last-modified') ?? '');
+    const before = this.#positions;
+    if (!file.ok || !Number.isFinite(asOf) || asOf > now || asOf < now - 3 * COHORT_PERIOD_MS || (before && asOf <= before.asOf)) {
+      this.#failed = !file.ok || !Number.isFinite(asOf) || asOf > now || asOf < now - 3 * COHORT_PERIOD_MS;
+      await file.body?.cancel();
+      return;
+    }
+    const next = await readPositionSnapshot(file, asOf);
+    this.#failed = !next;
+    if (!next || this.#abort.signal.aborted || (this.#positions && next.asOf <= this.#positions.asOf)) return;
+    const previous = this.#positions;
+    this.#positions = next;
+    this.#held = { fetchedAt: now, sides: next.recent, allSides: next.all };
+    if (previous && next.asOf - previous.asOf <= 3 * COHORT_PERIOD_MS && previous.asOf >= (this.#rows.at(-1)?.asOf ?? 0)) {
+      this.#rows = this.#rows.filter(row => row.asOf >= now - COHORT_HISTORY_MS);
+      this.#rows.push({ fromAsOf: previous.asOf, asOf: next.asOf, fetchedAt: now, net: netPositionChanges(previous, next) });
+      if (this.rowsFile) {
+        const temporary = this.rowsFile + '.' + process.pid + '.tmp';
+        writeFileSync(temporary, JSON.stringify(this.#rows), { mode: 0o600 });
+        renameSync(temporary, this.rowsFile);
+      }
+    }
   }
 }

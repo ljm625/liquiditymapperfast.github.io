@@ -4103,5 +4103,9 @@
  "{share} long": "롱 {share}",
  "All positions: {share}": "전체 포지션: {share}",
  "${long} long · ${short} short": "롱 ${long} · 숏 ${short}",
- "No recent opened-position snapshot available.": "최근 개설 포지션 스냅샷이 없습니다."
+ "No recent opened-position snapshot available.": "최근 개설 포지션 스냅샷이 없습니다.",
+ "Enable HyperTracker collection on your local server and restart it.": "로컬 서버에서 HyperTracker 수집을 켠 후 재시작하세요.",
+ "Waiting for two local BTC position snapshots to start the net flow chart.": "순흐름 차트를 시작하기 위해 로컬 BTC 포지션 스냅샷 두 개를 기다리는 중입니다.",
+ "Local trader group data is unavailable.": "로컬 트레이더 그룹 데이터를 사용할 수 없습니다.",
+ "The latest HyperTracker snapshot could not be read. Check your key and API usage.": "최신 HyperTracker 스냅샷을 읽지 못했습니다. 키와 API 사용량을 확인하세요."
 }

@@ -313,6 +313,9 @@ export class Toolbar {
   onPriceSimulation: (anchor: HTMLElement) => void = () => {};
   #mapSimulation = el('button', { type: 'button', class: 'map-simulation', ariaLabel: t('Price simulation'), tip: t('If price gets here'),
     onclick: () => this.onPriceSimulation(this.#mapSimulation) }, el('i', { ariaHidden: 'true', textContent: '±' }), t('Price simulation'));
+  onLocalCohort: ((anchor: HTMLElement) => void) | null = null;
+  #cohort = el('button', { type: 'button', class: 'led-btn', textContent: t('Cohort net flow (BTC)'),
+    onclick: () => this.onLocalCohort?.(this.#cohort) });
   /** Go to a date and time (the map's corner, beside Select; G). */
   #goto = el('button', { type: 'button', class: 'map-goto', textContent: t('Go to'), tip: t('Go to a date and time (keyboard: G)'), onclick: () => this.openGoTo() });
   /** What Go to moves and reads (set by main). */
@@ -982,7 +985,7 @@ export class Toolbar {
         deck('heat', t('Heatmap'), [this.#source, ...(LAYER_CHOICE ? [this.#layer] : []), this.#heat.style], [this.#heatSplit]),
         deck('panels', t('Panels'), [this.#toggles]),
         // The Range tool is the map corner's Select when the map holds its tools (Karl, 2026-10-27: the deck's Range was the same button twice).
-        deck('chart', t('Chart'), [sp.footprint, sp.trades, sp.liquidations, ...(liqLevelsUrl() ? [sp.liqLevels] : []), ...(this.#positions ? [this.#positions] : []), sp.absorption], [sp.traded, sp.tpo, sp.keyLevels, sp.vwap, sp.exhaustion, this.#scriptsSplit, ...(inCorner ? [] : [this.#range])]),
+        deck('chart', t('Chart'), [sp.footprint, sp.trades, sp.liquidations, ...(liqLevelsUrl() ? [sp.liqLevels] : []), ...(this.#positions ? [this.#positions] : []), sp.absorption], [sp.traded, sp.tpo, sp.keyLevels, sp.vwap, sp.exhaustion, ...(this.onLocalCohort ? [this.#cohort] : []), this.#scriptsSplit, ...(inCorner ? [] : [this.#range])]),
         // Waves beside Sounds (Karl, 2026-10-30, from the status bar's corner): with Highlights, the three ways the page says that something large
         // happened, marked, heard and seen across the screen.
         deck('alerts', t('Alerts'), [this.#alertSplits!.highlights, this.#notifyBell], [this.#alertSplits!.sound, this.#alertSplits!.waves]),
@@ -1124,6 +1127,8 @@ export class Toolbar {
     const backup = button(t('Back up and restore'), () => { this.#sheet?.close(); this.openBackup(this.#more); }, t('Everything the page keeps in this browser, to one file and back'));
     const simulation = currentCoin().coin === 'BTC' && liqLevelsUrl()
       ? button(t('Price simulation'), () => { this.#sheet?.close(); this.onPriceSimulation(this.#more); }, t('If price gets here')) : null;
+    const cohort = this.onLocalCohort
+      ? button(t('Cohort net flow (BTC)'), () => { this.#sheet?.close(); this.onLocalCohort?.(this.#more); }) : null;
     // On a phone Plus has the fold arrow's place in the bar: folding it is here.
     const fold = button(t('Hide the controls'), () => { this.#sheet?.close(); this.store.set({ barCollapsed: true }); });
     this.#sheet = openSheet(t('Settings'), body => {
@@ -1135,7 +1140,7 @@ export class Toolbar {
         ...(isPhone() ? [] : [section(t('Layouts'), [el('div', { class: 'sheet-tiles' }, button(t('Layouts'), () => { this.#sheet?.close(); this.#openLayouts(this.#more); }, t('Layouts: choose a ready-made arrangement of the panels, or save your own')), backup)])]),
         // The +PnL positions (under the tiers alone) after Liq levels, as in the Chart deck, where the panes keep the desktop's arrangement: a
         // touch-first wide screen has this sheet and not the deck, and the layer is drawn there (a phone leaves it out).
-        section(t('Chart'), [el('div', { class: 'sheet-tiles' }, ...(['footprint', 'trades', 'liquidations', ...(liqLevelsUrl() ? ['liqLevels'] as const : [])] as const).map(f => this.#splits![f]), ...(this.#positions && !isPhone() ? [this.#positions] : []), ...(['absorption', 'traded', 'tpo', 'keyLevels', 'vwap', 'exhaustion'] as const).map(f => this.#splits![f]), this.#scriptsSplit)]),
+        section(t('Chart'), [el('div', { class: 'sheet-tiles' }, ...(['footprint', 'trades', 'liquidations', ...(liqLevelsUrl() ? ['liqLevels'] as const : [])] as const).map(f => this.#splits![f]), ...(this.#positions && !isPhone() ? [this.#positions] : []), ...(['absorption', 'traded', 'tpo', 'keyLevels', 'vwap', 'exhaustion'] as const).map(f => this.#splits![f]), ...(cohort ? [cohort] : []), this.#scriptsSplit)]),
         // Only a phone has the Tape tab; a touch tablet keeps the desktop's panes and gets this sheet without it.
         ...(this.tapeFields && isPhone() ? [section(t('Tape'), this.tapeFields().map(([label, control]) => field(label, control)), helpButton('candlePane'))] : []),
         section(t('Heatmap'), [

@@ -4433,5 +4433,9 @@
  "{share} long": "{share} у лонгах",
  "All positions: {share}": "Усі позиції: {share}",
  "${long} long · ${short} short": "${long} у лонгах · ${short} у шортах",
- "No recent opened-position snapshot available.": "Немає свіжого зрізу позицій, відкритих за цей період."
+ "No recent opened-position snapshot available.": "Немає свіжого зрізу позицій, відкритих за цей період.",
+ "Enable HyperTracker collection on your local server and restart it.": "Увімкніть збір HyperTracker на локальному сервері та перезапустіть його.",
+ "Waiting for two local BTC position snapshots to start the net flow chart.": "Очікуються два локальні зрізи позицій BTC для побудови графіка чистого потоку.",
+ "Local trader group data is unavailable.": "Локальні дані груп трейдерів недоступні.",
+ "The latest HyperTracker snapshot could not be read. Check your key and API usage.": "Не вдалося прочитати останній зріз HyperTracker. Перевірте ключ і використання API."
 }
