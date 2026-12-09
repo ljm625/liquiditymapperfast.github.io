@@ -27,11 +27,11 @@ test('a request waits for the worker to say it is ready, and its time is counted
     assert.equal(w.posted.length, 0, 'not handed over before the worker is ready, however long its script takes');
     w.ready();
     assert.equal(w.posted.length, 1, 'handed over once it is ready');
-    mock.timers.tick(5_000);
+    mock.timers.tick(31_000);
     w.answer(w.posted[0]!.id, 200);
-    assert.deepEqual(await asked, { status: 200, text: '' }, 'answered: 50 s after the request, but 5 s after the worker had it');
+    assert.deepEqual(await asked, { status: 200, text: '' }, 'answered 31 s after the worker received it, despite the earlier startup wait');
     const late = t.request({ url: 'https://ntfy.sh/', method: 'POST', body: '{}' });
-    mock.timers.tick(20_000);
+    mock.timers.tick(43_000);
     assert.equal((await late).error, 'timeout', 'a ready worker that never answers is given up after its time');
     const t2 = new Transport();
     const never = t2.request({ url: 'https://ntfy.sh/', method: 'POST', body: '{}' });

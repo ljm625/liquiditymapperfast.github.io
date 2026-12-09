@@ -109,6 +109,21 @@ test('a failure that arrives for a retired connection does not drop the new one'
   });
 });
 
+test('a REST snapshot can bring a book live after the socket-only startup deadline', async () => {
+  await withFakes(async ({ snapshots, sockets }) => {
+    const c = new BinanceUsConnector();
+    const started = Date.now();
+    try {
+      c.start(); sockets[0]!.onopen?.();
+      c.check(started + 31_000);
+      assert.equal(c.state, 'connecting');
+      snapshots[0]!(snapshot(1));
+      await settle();
+      assert.equal(c.state, 'live');
+    } finally { c.stop(); }
+  });
+});
+
 test('a socket that opens and is never answered is dropped after the startup deadline, not left connecting for ever', async () => {
   await withFakes(async ({ sockets }) => {
     const c = new BybitConnector();

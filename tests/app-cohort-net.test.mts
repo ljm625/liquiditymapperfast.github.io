@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { COHORT_DAY_MS, chartFromWindow, cohortAllShare, cohortChart, knownCohorts, netWindow, pointAt } from '../src/app/positions/cohort-net.ts';
+import { readLocalCohorts } from '../src/app/positions/cohort-source.ts';
 import { COHORT_PERIOD_MS, readCohortLocal, readCohortOpen } from '../src/shared/cohort-open.ts';
+import { DATA_REQUEST_TIMEOUT_MS } from '../src/shared/request-timeout.ts';
 import type { FlowCell, FlowRow } from '../src/app/group-flows.ts';
 import { QuotaLedger } from '../src/core/quota.mts';
 import { CohortOpenSampler } from '../src/server/v2/cohort-open.mts';
@@ -17,6 +19,35 @@ function flow(fromAsOf: number, net: number): FlowRow {
   const cell: FlowCell = net >= 0 ? [net, 0, 0, 0] : [0, 0, -net, 0];
   return { fromAsOf, asOf, createdAt: asOf, fetchedAt: asOf, fromMark: 95000, mark: 96000, all: cell, pnl: bands(cell), size: bands(cell) };
 }
+
+test('the cohort request accepts a reply after 30 seconds and still honours the deadline and caller cancellation', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let pending: { signal: AbortSignal; answer: (response: Response) => void } | undefined;
+  t.mock.method(globalThis, 'fetch', (_path: RequestInfo | URL, init?: RequestInit) => new Promise<Response>((resolve, reject) => {
+    const signal = init?.signal;
+    assert.ok(signal);
+    pending = { signal, answer: resolve };
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  }));
+
+  const reply = { snapshot: null, rows: [], failed: false };
+  const slow = readLocalCohorts(new AbortController().signal);
+  t.mock.timers.tick(31_000);
+  assert.ok(pending);
+  assert.equal(pending.signal.aborted, false);
+  pending.answer(Response.json(reply));
+  assert.deepEqual(await slow, reply);
+
+  const stalled = readLocalCohorts(new AbortController().signal);
+  const timeout = assert.rejects(stalled, { name: 'TimeoutError' });
+  t.mock.timers.tick(DATA_REQUEST_TIMEOUT_MS);
+  await timeout;
+
+  const caller = new AbortController();
+  const closed = assert.rejects(readLocalCohorts(caller.signal), { name: 'AbortError' });
+  caller.abort();
+  await closed;
+});
 
 test('cohort curves use a previous-period median and break across a missing snapshot pair', () => {
   const historical = Array.from({ length: 24 }, (_, i) => flow(begin - (24 - i) * HALF, 10));

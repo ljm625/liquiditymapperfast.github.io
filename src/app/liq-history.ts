@@ -14,6 +14,7 @@
  * What it says is where the money would be liquidated (or the orders would trigger), as the positions stood: not what happened, and not
  * where price will go.
  */
+import { DATA_REQUEST_TIMEOUT_MS } from '../shared/request-timeout.ts';
 import { DUE_EVERY_MS, MAX_LEAD_MS, ON_TIME_MS, clockSetBack, nextAskAt, placeSnapshot } from './liq-schedule.ts';
 import { liqLevelsUrl, plusUrls, type LiqGroup } from './liq-url.ts';
 import { FREE_VIEW, curveOf, ordersFamilyOf, ordersShown, takesBeside, viewKey, type LiqView } from './liq-view.ts';
@@ -57,7 +58,7 @@ export interface LiqAnswer { status: number; body: unknown; retryAfter?: number 
  */
 export type LiqFetch = (url: string, pass?: string | null) => Promise<LiqAnswer>;
 /** A read of the levels service or its gate is given up after this long (a rollup is the largest file, a few MB). */
-const READ_TIMEOUT_MS = 30_000;
+const READ_TIMEOUT_MS = DATA_REQUEST_TIMEOUT_MS;
 export const webFetch: LiqFetch = async (url, pass) => {
   const stripped = !!pass && !isTrustedPlusTarget(url, plusApi(), pass);
   const auth = pass && !stripped ? pass : null;

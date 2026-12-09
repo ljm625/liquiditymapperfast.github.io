@@ -1,3 +1,4 @@
+import { DATA_REQUEST_TIMEOUT_MS } from '../shared/request-timeout.ts';
 import { BTC, ONLY_BTC, SCALES, instrumentIdFor, parseCatalogue, type Catalogue, type Coin } from '../shared/coins.ts';
 import { BROWSER_RETENTION_MS } from '../shared/recorder.ts';
 import type { AppState } from './store.ts';
@@ -51,7 +52,7 @@ function writeJson(key: string, value: unknown): void { try { localStorage.setIt
 export async function loadCatalogue(): Promise<Catalogue> {
   if (list) return list;
   try {
-    const response = await fetch('coins.json', { cache: 'no-cache', signal: AbortSignal.timeout(6_000) });
+    const response = await fetch('coins.json', { cache: 'no-cache', signal: AbortSignal.timeout(DATA_REQUEST_TIMEOUT_MS) });
     const fresh = response.ok ? parseCatalogue(await response.json()) : null;
     if (fresh) { writeJson(LIST_KEY, fresh); list = fresh; return fresh; }
   } catch { /* the saved copy below */ }

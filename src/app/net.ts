@@ -1,3 +1,4 @@
+import { DATA_REQUEST_TIMEOUT_MS } from '../shared/request-timeout.ts';
 import type { PrintSumsAnswer, SumRow } from '../shared/print-sums.ts';
 import { parseLsSeries, type LsMetric, type LsSeries } from '../shared/long-short.ts';
 import { COLUMNS_PER_REQUEST } from '../shared/columns.ts';
@@ -31,7 +32,7 @@ export async function getFootprint(inst: string, tf: string, from: number, to: n
 }
 export const getBootstrap = async (): Promise<BootstrapState> => (await request('/api/v2/state')).json();
 /** A read of candles that has had no answer in this long is given up (a busy server answers in seconds; one that never does would hold a connection). */
-const CANDLES_TIMEOUT_MS = 30_000;
+const CANDLES_TIMEOUT_MS = DATA_REQUEST_TIMEOUT_MS;
 export async function getCandles(inst: string, tf: string, from: number, to: number): Promise<CandleRow[]> {
   const body = await (await request(`/api/v2/candles?inst=${encodeURIComponent(inst)}&tf=${tf}&from=${from}&to=${to}`, AbortSignal.timeout(CANDLES_TIMEOUT_MS))).json() as { candles: CandleRow[] };
   return body.candles;

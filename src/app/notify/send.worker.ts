@@ -1,3 +1,4 @@
+import { DATA_REQUEST_TIMEOUT_MS } from '../../shared/request-timeout.ts';
 import type { Answer, Request } from './channels.ts';
 
 /**
@@ -7,7 +8,7 @@ import type { Answer, Request } from './channels.ts';
  * following a redirect, and is given up after `TIMEOUT_MS`.
  */
 
-const TIMEOUT_MS = 12_000;
+const TIMEOUT_MS = DATA_REQUEST_TIMEOUT_MS;
 const scope = self as unknown as { postMessage(message: { id: number; answer: Answer } | { ready: true }): void; onmessage: ((event: MessageEvent<{ id: number; req: Request }>) => void) | null };
 
 /** https anywhere, plain http only to this computer (an ntfy server of the person's own). */

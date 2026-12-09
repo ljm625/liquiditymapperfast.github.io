@@ -101,7 +101,8 @@ test('one action reads at most 20 pages, 20,000 rows or 30 s, two requests in fl
   let clock = 0;
   const slow = history(0, 10_000_000, t, { onCall: () => { clock += 4_000; } });
   const byTime = await runRecovery(many, slow.fetcher, { sleep: noSleep, now: () => clock, budget: { ...RECOVERY_BUDGET, pages: 100, rows: 1e9 } });
-  assert.equal(byTime.stoppedBy, 'time'); assert.ok(byTime.ms >= 30_000 && byTime.pages <= 9, `${byTime.pages} pages in ${byTime.ms} ms`);
+  assert.equal(byTime.stoppedBy, 'time');
+  assert.ok(byTime.ms >= RECOVERY_BUDGET.ms && byTime.pages <= Math.ceil(RECOVERY_BUDGET.ms / 4_000) + 1, `${byTime.pages} pages in ${byTime.ms} ms`);
   assert.deepEqual(byTime.failed, []);
   // A request cut short by the action's time (its abort) is not the venue's failure: the venue is not rested for it.
   let late = 0;

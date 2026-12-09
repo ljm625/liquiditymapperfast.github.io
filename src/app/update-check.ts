@@ -11,6 +11,7 @@
  * daily rebuild of the coin list changes `coins.json` alone, which the page fetches). A page that is not a build (the development server's
  * `/boot.ts`), or not served over HTTP, has no name and asks nothing.
  */
+import { DATA_REQUEST_TIMEOUT_MS } from '../shared/request-timeout.ts';
 import { STALE_EVENT } from './lazy.ts';
 
 /** How often a tab that is shown asks (ms). */
@@ -25,7 +26,7 @@ export const SHOWN_AGAIN_MS = 5 * 60_000;
  */
 export const QUIET_MS = 24 * 3_600_000;
 /** How long one question may take (ms). */
-export const CHECK_TIMEOUT_MS = 20_000;
+export const CHECK_TIMEOUT_MS = DATA_REQUEST_TIMEOUT_MS;
 
 /** The name of a build from the address of its first script (`./assets/index-NYsfP7Ku.js` gives `index-NYsfP7Ku.js`); null for a script that is not a build's. */
 export function buildOf(src: string | null | undefined): string | null {

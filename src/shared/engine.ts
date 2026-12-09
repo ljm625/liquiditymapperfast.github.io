@@ -1,3 +1,4 @@
+import { DATA_REQUEST_TIMEOUT_MS } from './request-timeout.ts';
 import type { ValuedBook } from './levels.ts';
 import { BROWSER_RETENTION_MS, COLUMN_MS, DepthRecorder, MIN_BIN_USD, SAMPLE_MS, STALE_MS, type Column, type ColumnStore } from './recorder.ts';
 import { FootprintRecorder, MAX_CUT_USD, MAX_CUTS, MAX_PROFILE_INSTRUMENTS, type FootprintStore, type ProfileAnswer, type RangeAnswer, type SizesAnswer, type ValueAreaAnswer } from './footprint.ts';
@@ -161,7 +162,7 @@ interface Run {
 }
 
 const defaultPing = async (url: string, init?: { method: string; headers: Record<string, string>; body: string }): Promise<boolean> => {
-  try { return (await fetch(url, { ...init, signal: AbortSignal.timeout(6_000), cache: 'no-store' })).ok; } catch { return false; }
+  try { return (await fetch(url, { ...init, signal: AbortSignal.timeout(DATA_REQUEST_TIMEOUT_MS), cache: 'no-store' })).ok; } catch { return false; }
 };
 
 /** Columns as the page reads them: three flat arrays per instrument, concatenated across its columns. */

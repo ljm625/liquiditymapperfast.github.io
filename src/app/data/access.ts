@@ -1,3 +1,4 @@
+import { DATA_REQUEST_TIMEOUT_MS } from '../../shared/request-timeout.ts';
 import { plusTiers } from '../plus/config.ts';
 import { plus, plusEnt } from '../plus/pass.ts';
 import { isLoopbackHost } from '../env-url.ts';
@@ -31,7 +32,7 @@ export async function downloadLink(coin: string): Promise<string | null> {
   const pass = dataPass(), base = dataBase(coin);
   if (!pass || !base) return '';
   try {
-    const answer = await fetch(`${base}/hours.json`, { cache: 'no-store', signal: AbortSignal.timeout(15_000), headers: { authorization: `Bearer ${pass}` } });
+    const answer = await fetch(`${base}/hours.json`, { cache: 'no-store', signal: AbortSignal.timeout(DATA_REQUEST_TIMEOUT_MS), headers: { authorization: `Bearer ${pass}` } });
     if (answer.status === 403) return '';
     const link = answer.ok ? (await answer.json() as { link?: unknown }).link : null;
     return typeof link === 'string' && LINK.test(link) ? new URL(link, base).href : null;

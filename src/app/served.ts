@@ -1,3 +1,5 @@
+import { DATA_REQUEST_TIMEOUT_MS } from '../shared/request-timeout.ts';
+
 /** A host that only serves files (GitHub Pages, Cloudflare Pages): no server answers there, so it is not asked (a round trip of every start, ~0.2 s). */
 export const fileHost = (): boolean => /(?:\.github\.io|\.pages\.dev|(?:^|\.)liquiditymapper\.com)$/.test(location.hostname);
 
@@ -26,7 +28,7 @@ export function readHealth(body: unknown): LocalServer {
 }
 
 /** Ask this page's own server about itself. Not the data source (a page on another coin reads the exchanges itself wherever it is served from), and never asked on a file host. */
-export async function localServer(waitMs = 1_500): Promise<LocalServer> {
+export async function localServer(waitMs = DATA_REQUEST_TIMEOUT_MS): Promise<LocalServer> {
   const not = (failed: boolean): LocalServer => ({ local: false, mcp: null, port: null, failed });
   if (fileHost()) return not(false);
   let response: Response;
@@ -51,7 +53,7 @@ export class ServedBy {
   async now(): Promise<LocalServer> {
     const answer = await this.#answer;
     if (!answer.failed) return answer;
-    this.#again ??= localServer(5_000).then(next => { this.#answer = Promise.resolve(next); this.#again = null; return next; });
+    this.#again ??= localServer(60_000).then(next => { this.#answer = Promise.resolve(next); this.#again = null; return next; });
     return this.#again;
   }
 }

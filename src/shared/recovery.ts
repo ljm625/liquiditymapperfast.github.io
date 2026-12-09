@@ -11,9 +11,10 @@
  * Coinbase `trades` page back from an id; Bybit `recent-trade` and Hyperliquid `recentTrades` give their latest page only (seconds to a few
  * minutes of BTC), so they recover a short gap or nothing. Deribit and MEXC are not recovered.
  *
- * One recovery action is bounded (`RECOVERY_BUDGET`): at most 20 pages, 20,000 rows or 30 s, two requests in flight, each of the venues'
+ * One recovery action is bounded (`RECOVERY_BUDGET`): at most 20 pages, 20,000 rows or 45 s, two requests in flight, each of the venues'
  * limits (`bucket`: OKX's swap and spot share one endpoint and one limit) paced well inside what it publishes. A gap the budget did not reach stays a gap, visibly.
  */
+import { DATA_REQUEST_TIMEOUT_MS } from './request-timeout.ts';
 import type { CoinVenue, Listing } from './coins.ts';
 import { complement, type CoverGap, type SeamTrade } from './coverage.ts';
 import { OrderBuilder, type MarketOrder } from './orders.ts';
@@ -168,9 +169,9 @@ export function chronological(list: readonly HistoryTrade[], ordered: boolean): 
 
 /** One recovery action's ceiling: pages read, rows read, ms from its start, requests in flight at once. */
 export interface RecoveryBudget { pages: number; rows: number; ms: number; inflight: number }
-export const RECOVERY_BUDGET: Readonly<RecoveryBudget> = Object.freeze({ pages: 20, rows: 20_000, ms: 30_000, inflight: 2 });
+export const RECOVERY_BUDGET: Readonly<RecoveryBudget> = Object.freeze({ pages: 20, rows: 20_000, ms: DATA_REQUEST_TIMEOUT_MS + 10_000, inflight: 2 });
 /** No request waits longer than this for its answer. */
-const REQUEST_MS = 10_000;
+const REQUEST_MS = DATA_REQUEST_TIMEOUT_MS;
 
 /** A venue's answer: its status and parsed body (null when it was not JSON). Rejects when the request did not complete. */
 export type HistoryFetch = (request: PageRequest, signal: AbortSignal) => Promise<{ ok: boolean; status: number; body: unknown }>;

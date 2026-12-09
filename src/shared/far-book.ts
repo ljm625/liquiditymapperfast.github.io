@@ -1,3 +1,4 @@
+import { DATA_REQUEST_TIMEOUT_MS } from './request-timeout.ts';
 /**
  * The far book: a venue whose WebSocket sends only the levels near the price, but whose REST book goes much deeper, is read from REST
  * every so often and those levels are drawn beyond the WebSocket's (measured 2026-10-12, BTC): OKX's `books` channel stops at 400 levels
@@ -10,7 +11,7 @@
 export const FAR_EVERY_MS = 15_000, FAR_STALE_MS = 60_000;
 /** The first read after a book goes live (its WebSocket book comes first). */
 const FAR_FIRST_MS = 3_000;
-const FAR_TIMEOUT_MS = 10_000;
+const FAR_TIMEOUT_MS = DATA_REQUEST_TIMEOUT_MS;
 
 /** Levels as listed (price, size in the venue's own unit: the same as its WebSocket book's), bids best first, asks best first. */
 export interface FarBook { bids: [number, number][]; asks: [number, number][]; at: number }

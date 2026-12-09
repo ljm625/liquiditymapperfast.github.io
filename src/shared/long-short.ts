@@ -1,3 +1,4 @@
+import { DATA_REQUEST_TIMEOUT_MS } from './request-timeout.ts';
 import type { Fetcher } from './history.ts';
 
 /**
@@ -115,7 +116,7 @@ const NEWEST_ONLY: ReadonlySet<string> = new Set(['bitget']);
  * every later question for it (Bybit's and OKX's hourly BTC readings) waited for good (2026-10-15). `webGet`'s 15 s limit was then only the
  * signal handed to fetch; since 2026-11-22 it is a timer race too, and this deadline stays as a second guard for any fetcher.
  */
-export const LS_PAGE_DEADLINE_MS = 20_000;
+export const LS_PAGE_DEADLINE_MS = DATA_REQUEST_TIMEOUT_MS + 5_000;
 
 /** Whether `promise` settles before the wall-clock time `until` (Infinity: it is waited for). A rejection counts as settled. */
 async function settledBy(promise: Promise<unknown>, until: number): Promise<boolean> {

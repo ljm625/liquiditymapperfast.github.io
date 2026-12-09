@@ -3,6 +3,7 @@ import { ServerSource } from './server-source.ts';
 import { BrowserSource } from './browser-source.ts';
 import { chooseCoin, currentCoin, forCoin, keepCoinRecordings, scaledUsd, type CoinChoice } from './coin.ts';
 import { BTC, instrumentIdFor } from '../shared/coins.ts';
+import { withRequestTimeout } from '../shared/request-timeout.ts';
 import { MAX_ANCHORS, changeAnchor, putBackAnchor, withAnchor } from './vwap/settings.ts';
 import { ruleName } from './anchors/anchors.ts';
 import { closeAnchorEditor } from './vwap/panel.ts';
@@ -139,12 +140,12 @@ async function jsonOf(response: Response): Promise<unknown> {
  */
 async function serverAnswers(): Promise<boolean> {
   try {
-    const ready = await jsonOf(await fetch('api/v2/ready', { signal: AbortSignal.timeout(1_500), cache: 'no-store' }));
-    if (typeof ready === 'object' && ready !== null && typeof (ready as { ready?: unknown }).ready === 'boolean') return true;
-  } catch { return false; } // no answer in time: nothing is serving the data plane here
-  try {
-    const response = await fetch('api/v2/state', { signal: AbortSignal.timeout(1_500), cache: 'no-store' });
-    return response.ok && (response.headers.get('content-type') ?? '').includes('json');
+    return await withRequestTimeout(async signal => {
+      const ready = await jsonOf(await fetch('api/v2/ready', { signal, cache: 'no-store' }));
+      if (typeof ready === 'object' && ready !== null && typeof (ready as { ready?: unknown }).ready === 'boolean') return true;
+      const response = await fetch('api/v2/state', { signal, cache: 'no-store' });
+      return response.ok && (response.headers.get('content-type') ?? '').includes('json');
+    });
   } catch { return false; }
 }
 /**

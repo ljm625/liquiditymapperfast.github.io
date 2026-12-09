@@ -1,6 +1,7 @@
 import { fetchOiHistory, fetchOiReading, venueOf, webGet, type Fetcher, type HistoryListing } from '../../shared/history.ts';
 import { unitOf, type CoinVenue } from '../../shared/coins.ts';
 import { OI_CLOSE_AT_MS, OI_LATE_MS, closeRead } from '../../shared/oi-close.ts';
+import { DATA_REQUEST_TIMEOUT_MS } from '../../shared/request-timeout.ts';
 
 /**
  * Open interest of the perpetuals the feed manager does not read (it reads Binance's and Hyperliquid's): Bybit, OKX, Bitget and Deribit,
@@ -48,13 +49,13 @@ const OI_LOG_EVERY_MS = 10 * 60_000;
  * each, stopped for every venue with nothing in the diagnostics (failures 0, no error): Bitget's and Deribit's parts went missing from the
  * summed open interest.
  */
-export const OI_READ_DEADLINE_MS = 30_000;
+export const OI_READ_DEADLINE_MS = DATA_REQUEST_TIMEOUT_MS + 5_000;
 /**
  * A round, or a read of one instrument, still under way after this long is taken as stuck: it is logged and no longer waited for (the next
  * round starts beside it; a read of the same instrument starts again). Longer than the slowest history read (two reads of at most `OI_PAGES`
- * pages, each given up after `webGet`'s 15 s).
+ * pages, each given up after `webGet`'s request deadline).
  */
-export const OI_STALL_MS = 10 * 60_000;
+export const OI_STALL_MS = 15 * 60_000;
 
 export interface OiSampleMessage { kind: 'openInterest'; instrumentId: string; sourceTimestamp: number | null; observationTimestamp?: number; receivedAt: number; base: number; quality: 'native' | 'sampled'; source?: string;
   /** Set on a venue's history reading: the store puts it only in a minute no live sample is in (`HistoryStore.recordOi`). */

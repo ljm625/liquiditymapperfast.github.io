@@ -1,3 +1,4 @@
+import { DATA_REQUEST_TIMEOUT_MS } from '../../shared/request-timeout.ts';
 import { TIMEFRAMES } from '../../shared/series.ts';
 import { LIQUIDATIONS_PER_ANSWER, type Liquidation } from '../../shared/liquidations.ts';
 import { PRINTS_PER_ANSWER, type Print } from '../../shared/prints.ts';
@@ -130,7 +131,7 @@ export class ChartHistory {
   }
 
   async #read(pass: string, member: number): Promise<void> {
-    const answer = await this.#fetch(`${this.options.base}/latest.json`, { cache: 'no-store', signal: AbortSignal.timeout(15_000), headers: { authorization: `Bearer ${pass}` } });
+    const answer = await this.#fetch(`${this.options.base}/latest.json`, { cache: 'no-store', signal: AbortSignal.timeout(DATA_REQUEST_TIMEOUT_MS), headers: { authorization: `Bearer ${pass}` } });
     if (member !== this.#member) return;
     if (answer.status === 403) { this.#refused = pass; this.#set(null); return; }
     if (!answer.ok) throw new Error(`the chart history answered ${answer.status}`);
@@ -172,7 +173,7 @@ export class ChartHistory {
   }
 
   async #load(info: Info, name: string, start: number): Promise<Map<number, ChartBlock>> {
-    const answer = await this.#fetch(`${info.link}btc/${name}.bin`, { signal: AbortSignal.timeout(30_000) });
+    const answer = await this.#fetch(`${info.link}btc/${name}.bin`, { signal: AbortSignal.timeout(DATA_REQUEST_TIMEOUT_MS) });
     if (answer.status === 404) return new Map();
     // A link that ran out: the list gives the next one.
     if (answer.status === 403 && this.#info === info) info.at = -Infinity;

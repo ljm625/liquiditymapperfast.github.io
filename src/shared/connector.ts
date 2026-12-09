@@ -1,3 +1,4 @@
+import { DATA_REQUEST_TIMEOUT_MS } from './request-timeout.ts';
 import { BookSide } from './book-side.ts';
 import { MAX_CROSSED_BP, crossedByBp, splitTouch, TOUCH_HINT_MS, type ValuedBook, type SideLevels } from './levels.ts';
 import { gridStepFor } from './grid.ts';
@@ -453,8 +454,11 @@ export abstract class BinanceDiffDepthConnector extends BookConnector {
   #loadingFor = -1;
   protected url() { return `${this.wsBase}/ws/${this.symbol.toLowerCase()}@depth@100ms`; }
   protected open() { void this.#snapshot(); }
+  protected override startupMs(): number {
+    return this.#loadingFor === this.generation ? DATA_REQUEST_TIMEOUT_MS + 5_000 : super.startupMs();
+  }
   /** The snapshot's answer from the venue's REST (Binance spot asks its route instead, shared/venues.ts). */
-  protected snapshotBody(): Promise<unknown> { return this.restSnapshot(this.restBase, 10_000); }
+  protected snapshotBody(): Promise<unknown> { return this.restSnapshot(this.restBase, DATA_REQUEST_TIMEOUT_MS); }
   /**
    * The REST snapshot from `base`, given `timeoutMs`; a refused answer is an error that carries its `status`, and a body that breaks off
    * one marked as answered (shared/binance-routes.ts).

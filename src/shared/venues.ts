@@ -1,3 +1,4 @@
+import { DATA_REQUEST_TIMEOUT_MS } from './request-timeout.ts';
 import { BinanceDiffDepthConnector, BookConnector, type Market } from './connector.ts';
 import { BTC, EARLIER_BROWSER_VENUES, type Coin, type MarketVenue } from './coins.ts';
 import { farSource } from './far-book.ts';
@@ -123,6 +124,11 @@ export class BinancePerpConnector extends MarketBook {
   #asking: AbortController | null = null;
   protected url() { return `wss://fstream.binance.com/public/ws/${this.symbol.toLowerCase()}@depth@100ms`; }
   protected open() { void this.#snapshot(); }
+  protected override startupMs(): number {
+    if (this.#loadingFor !== this.generation) return super.startupMs();
+    const fallback = BINANCE_ROUTES.perpSnapshot.on === 'other' ? DATA_REQUEST_TIMEOUT_MS : 0;
+    return DATA_REQUEST_TIMEOUT_MS + 5_000 + fallback;
+  }
   async #snapshot(): Promise<void> {
     const generation = this.generation;
     if (this.#loadingFor === generation) return; this.#loadingFor = generation;
@@ -137,7 +143,7 @@ export class BinancePerpConnector extends MarketBook {
   }
   /** The snapshot from fapi.binance.com's REST; a refused answer is an error that carries its `status`, any answer read one marked as answered. */
   async #restSnapshot(): Promise<Record<string, unknown>> {
-    const response = await fetch(`https://fapi.binance.com/fapi/v1/depth?symbol=${this.symbol}&limit=1000`, { signal: AbortSignal.timeout(10_000) });
+    const response = await fetch(`https://fapi.binance.com/fapi/v1/depth?symbol=${this.symbol}&limit=1000`, { signal: AbortSignal.timeout(DATA_REQUEST_TIMEOUT_MS) });
     if (!response.ok) throw Object.assign(new Error(`snapshot HTTP ${response.status}`), { status: response.status });
     let answer: unknown;
     try { answer = await response.json(); } catch (error) { throw answeredBy(error, response.status); }
@@ -156,7 +162,7 @@ export class BinancePerpConnector extends MarketBook {
     if (generation !== this.generation || signal.aborted) throw new DOMException('the connection ended', 'AbortError');
     PERP_SOCKET_TURN.at = Date.now() + PERP_SOCKET_TURN.spacingMs;
     const id = `depth${generation}`;
-    const reply = this.record(await socketRequest(PERP_SOCKET_API, JSON.stringify({ id, method: 'depth', params: { symbol: this.symbol, limit: 1000 } }), 10_000, signal));
+    const reply = this.record(await socketRequest(PERP_SOCKET_API, JSON.stringify({ id, method: 'depth', params: { symbol: this.symbol, limit: 1000 } }), DATA_REQUEST_TIMEOUT_MS, signal));
     const fault = (message: string, status?: unknown): Error => Object.assign(new Error(message), typeof status === 'number' ? { status } : { answered: 200 });
     if (!reply || reply.id !== id) throw fault('socket snapshot: not its reply');
     if (reply.status === 429 || reply.status === 418) PERP_SOCKET_TURN.at = Math.max(PERP_SOCKET_TURN.at, Date.now() + this.#restAfter(reply));
@@ -204,7 +210,7 @@ export class BinancePerpConnector extends MarketBook {
 // ---- Bybit --------------------------------------------------------------------------------------------------------------------------
 
 /** How long a full-depth snapshot may take (the BTC perpetual's is about 1.4 MB, 420 KB on the wire, read in 0.4-3 s from here). */
-const BYBIT_SNAPSHOT_TIMEOUT_MS = 20_000;
+const BYBIT_SNAPSHOT_TIMEOUT_MS = DATA_REQUEST_TIMEOUT_MS;
 /** The first snapshot is asked for this long after subscribing, so a few deltas are held first and it usually bridges at once. */
 const BYBIT_SNAPSHOT_FIRST_MS = 500;
 /** A snapshot that could not be used is asked for again after a pause that doubles up to this, with up to a quarter more at random. */
@@ -228,7 +234,7 @@ const BYBIT_BOOK_STALL_MS = 30_000;
 const socketTopic = (symbol: string): string => `orderbook.1000.${symbol}`;
 /** Bybit's clock: the small request a moved route asks to learn whether the REST serves this visitor again (the venue registry's probe too). */
 const BYBIT_TIME_URL = 'https://api.bybit.com/v5/market/time';
-const BYBIT_RECHECK_TIMEOUT_MS = 10_000;
+const BYBIT_RECHECK_TIMEOUT_MS = DATA_REQUEST_TIMEOUT_MS;
 /** Snapshot requests refused in a row, with no answer from the REST before them in this realm, that move Bybit's markets to the socket's book. */
 export const BYBIT_REFUSALS_TO_MOVE = 3;
 /**
@@ -615,7 +621,7 @@ export class OkxConnector extends OkxBook {
   protected override open(send: (p: unknown) => void) {
     super.open(send);
     send({ op: 'subscribe', args: [{ channel: 'liquidation-orders', instType: 'SWAP' }, { channel: 'open-interest', instId: this.symbol }] });
-    void fetch(`https://www.okx.com/api/v5/public/instruments?instType=SWAP&instId=${this.symbol}`, { signal: AbortSignal.timeout(10_000) })
+    void fetch(`https://www.okx.com/api/v5/public/instruments?instType=SWAP&instId=${this.symbol}`, { signal: AbortSignal.timeout(DATA_REQUEST_TIMEOUT_MS) })
       .then(r => r.json() as Promise<{ data?: { ctVal?: string }[] }>).then(body => { const v = num(body.data?.[0]?.ctVal); if (v > 0) this.contract = v; }).catch(() => { /* the documented value stands */ });
   }
 }
@@ -889,10 +895,10 @@ export class BinanceSpotBook extends BinanceDiffDepthConnector {
   protected readonly restBase = SPOT_REST.usual;
   protected override readonly snapshotLimit = 5000;
   protected override snapshotBody(): Promise<unknown> {
-    return onRoute(BINANCE_ROUTES.spotRest, host => this.restSnapshot(SPOT_REST[host], host === 'usual' ? 10_000 : 20_000));
+    return onRoute(BINANCE_ROUTES.spotRest, host => this.restSnapshot(SPOT_REST[host], DATA_REQUEST_TIMEOUT_MS));
   }
-  /** On the market-data host the snapshot may take its 20 s after a slow refusal of the usual one: there a connection has longer to go live. */
-  protected override startupMs(): number { return super.startupMs() + (BINANCE_ROUTES.spotRest.on === 'other' ? 15_000 : 0); }
+  /** Allow one more request when falling back to the market-data host. */
+  protected override startupMs(): number { return super.startupMs() + (BINANCE_ROUTES.spotRest.on === 'other' ? DATA_REQUEST_TIMEOUT_MS : 0); }
   protected override socketOpened(url: string) { spotStreamOpened(url); }
   protected override socketEnded(url: string, opened: boolean) { spotStreamEnded(url, opened); }
 }

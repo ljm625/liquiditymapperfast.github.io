@@ -1,3 +1,4 @@
+import { DATA_REQUEST_TIMEOUT_MS } from '../../shared/request-timeout.ts';
 import type { Answer, Request } from './channels.ts';
 
 /**
@@ -11,7 +12,7 @@ import type { Answer, Request } from './channels.ts';
  * ever and the calls held stay few.
  */
 
-const PAGE_TIMEOUT_MS = 20_000, START_TIMEOUT_MS = 60_000;
+const PAGE_TIMEOUT_MS = DATA_REQUEST_TIMEOUT_MS + 8_000, START_TIMEOUT_MS = 60_000;
 
 interface Call { req: Request; resolve: (answer: Answer) => void; timer: ReturnType<typeof setTimeout> | null }
 

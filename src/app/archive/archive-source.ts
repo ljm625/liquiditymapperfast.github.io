@@ -20,6 +20,7 @@
  * afresh for each answer (the raster worker takes the ones it is handed). On the page it runs in a worker of its own (`archive-client.ts`):
  * a view over weeks is hundreds of windows of eleven books, read and put on one grid for each answer.
  */
+import { DATA_REQUEST_TIMEOUT_MS } from '../../shared/request-timeout.ts';
 import { packLt, type ColumnSet, type ColumnsFrame } from '../../shared/columns.ts';
 import { LT_LENGTH } from '../../shared/lt-sample.ts';
 import { decodeTile, headUrl, packMs, packStarts, packUrl, type TileColumn, type TileFile, type TilesInfo } from './tiles.ts';
@@ -32,7 +33,7 @@ export const MISSING_FRESH_MS = 10 * MINUTE;
 /** Waits before a failed file is tried again, one after another (the last repeats). */
 export const RETRY_MS: readonly number[] = [15_000, 60_000, 5 * MINUTE];
 /** A request (and the reading of its answer) is given up after this: it fails, and is tried again like any failure. */
-export const FETCH_DEADLINE_MS = 30_000;
+export const FETCH_DEADLINE_MS = DATA_REQUEST_TIMEOUT_MS;
 /** Bytes of tiles kept (as fetched, decoded on use): a week of 16-minute windows for eleven books is about 3 MB; the files a view needs stay. */
 export const ARCHIVE_BYTES = 48 << 20;
 /**

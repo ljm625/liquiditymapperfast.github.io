@@ -2,6 +2,7 @@
  * The Data window: the recorded data sets, each with what it is, a sample of its rows, and (the $100 tier) a download of the days chosen as a ZIP
  * of CSV files. Opened from the status bar and from a pane's own button, and by anyone from the Plus sheet, who sees the samples.
  */
+import { DATA_REQUEST_TIMEOUT_MS } from '../../shared/request-timeout.ts';
 import './data.css';
 import { el } from '../dom.ts';
 import { openPanel, openedPanel, type Panel } from '../ui.ts';
@@ -45,7 +46,7 @@ interface Known { markets: string[]; books: string[]; hour: number; edges: numbe
 
 async function json(url: string, pass: string | null = null): Promise<Record<string, unknown> | null> {
   try {
-    const answer = await fetch(url, { cache: 'no-cache', signal: AbortSignal.timeout(15_000), ...(pass ? { headers: { authorization: `Bearer ${pass}` } } : {}) });
+    const answer = await fetch(url, { cache: 'no-cache', signal: AbortSignal.timeout(DATA_REQUEST_TIMEOUT_MS), ...(pass ? { headers: { authorization: `Bearer ${pass}` } } : {}) });
     const body: unknown = answer.ok ? await answer.json() : null;
     return body && typeof body === 'object' && !Array.isArray(body) ? body as Record<string, unknown> : null;
   } catch { return null; }

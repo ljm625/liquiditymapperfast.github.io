@@ -60,7 +60,7 @@ export class CohortPane extends TimePane {
     if (this.#attempt || now < this.#nextRead) return;
     const attempt = this.#attempt = new AbortController();
     this.#nextRead = now + REFRESH_MS;
-    void readLocalCohorts(AbortSignal.any([attempt.signal, AbortSignal.timeout(8_000)])).then(answer => {
+    void readLocalCohorts(attempt.signal).then(answer => {
       if (attempt.signal.aborted) return;
       if (typeof answer === 'string') {
         this.#problem = answer;

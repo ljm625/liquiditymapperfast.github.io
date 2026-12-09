@@ -115,8 +115,8 @@ test('the monotonic clock standing still while the wall clock jumps ends the att
   assert.throws(() => { const c = new TabWaits(u.c).attempt(); c.next(); c.sent(); c.next(); }, /in flight/, 'no step while an ask is in flight');
 });
 
-test('a request is given up after 20 s without AbortSignal.timeout; the timer and the listener go when it answers; a caller\'s signal aborts it', async () => {
-  assert.equal(REQUEST_TIMEOUT_MS, 20_000);
+test('a request is given up after 35 s without AbortSignal.timeout; the timer and the listener go when it answers; a caller\'s signal aborts it', async () => {
+  assert.equal(REQUEST_TIMEOUT_MS, 35_000);
   mock.timers.enable({ apis: ['setTimeout'] });
   try {
     let signal: AbortSignal | null = null;

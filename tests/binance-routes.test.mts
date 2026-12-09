@@ -4,6 +4,7 @@ import { BINANCE_ROUTES, PERP_SOCKET_API, Route, answeredBy, onRoute, refusal, s
 import { BinancePerpConnector, BinanceSpotBook, BinanceSpotTrades, BROWSER_VENUES, PERP_SOCKET_TURN } from '../src/shared/venues.ts';
 import { webGetWithin, type Fetcher } from '../src/shared/history.ts';
 import { webHistoryFetch, type PageRequest } from '../src/shared/recovery.ts';
+import { DATA_REQUEST_TIMEOUT_MS } from '../src/shared/request-timeout.ts';
 import type { BookConnector } from '../src/shared/connector.ts';
 
 /** The connectors' sockets, faked: what each sent, and frames and events the test delivers. */
@@ -401,18 +402,19 @@ test('Binance perpetual: a socket snapshot whose update id is not a whole number
   });
 });
 
-test('Binance spot: on the market-data host a connection has 45 s to go live, its snapshot having 20 s after the refusal', async () => {
+test('Binance spot: the startup watchdog allows an extra request on the market-data host after a refusal', async () => {
   await withFakes(async ({ asked, sockets }) => {
     const spot = new BinanceSpotBook();
     spot.start(); sockets[0]!.onopen?.(); await settle();
-    spot.check(Date.now() + 31_000);
-    assert.equal(spot.state, 'error', 'on the usual host, 30 s as before');
+    const afterOne = DATA_REQUEST_TIMEOUT_MS + 6_000;
+    spot.check(Date.now() + afterOne);
+    assert.equal(spot.state, 'error', 'the usual host cannot hold the connection past one request');
     spot.stop(); spot.start(); sockets[1]!.onopen?.(); await settle();
     asked[1]!.refuse(); await settle();
     assert.equal(BINANCE_ROUTES.spotRest.on, 'other');
-    spot.check(Date.now() + 31_000);
+    spot.check(Date.now() + afterOne);
     assert.equal(spot.state, 'connecting', 'still waiting for its snapshot');
-    spot.check(Date.now() + 46_000);
+    spot.check(Date.now() + afterOne + DATA_REQUEST_TIMEOUT_MS);
     assert.equal(spot.state, 'error');
     spot.stop();
   });

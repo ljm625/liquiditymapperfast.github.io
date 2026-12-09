@@ -13,7 +13,7 @@ import { isLoopbackHost } from '../env-url.ts';
 import type { LiqAnswer, LiqFetch } from '../liq-history.ts';
 import { DEFAULT_LIQ_LEVELS_URL } from '../liq-url.ts';
 import { PLUS_API, boundPassIssuer, freeFrom, issuerOriginOf, plusApi } from './config.ts';
-import { withTimeout } from './request-timeout.ts';
+import { REQUEST_TIMEOUT_MS, withTimeout } from './request-timeout.ts';
 
 /**
  * A link is given up this long before the server said its slot ends, and the next one asked for, so the tabs move to it together. One that
@@ -29,7 +29,7 @@ export const LINK_WAIT_MIN_MS = 30_000, LINK_WAIT_MAX_MS = 15 * 60_000;
 /** After the server refused a link to a pass (a 403), none is asked for with that pass for this long: a burst of reads asks once. */
 export const LINK_REFUSED_MS = 60_000;
 /** A request for a link is given up after this long: the paid read that asked waits for it. */
-export const LINK_TIMEOUT_MS = 10_000;
+export const LINK_TIMEOUT_MS = REQUEST_TIMEOUT_MS;
 
 /** What the server hands out: the link, the end of its slot, and the server's clock when it answered (ms). */
 export interface LinkGrant { base: string; until: number; now: number }

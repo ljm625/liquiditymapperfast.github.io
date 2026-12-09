@@ -1,3 +1,4 @@
+import { DATA_REQUEST_TIMEOUT_MS } from './request-timeout.ts';
 import { CANDLE_VENUES, fetchCandles, type Fetcher, type HistoryListing } from './history.ts';
 import { instrumentIdFor, type Coin, type MarketVenue } from './coins.ts';
 import { TIMEFRAMES, type Candle } from './series.ts';
@@ -93,7 +94,7 @@ function candlePage(venue: string, answer: unknown): boolean {
  */
 export class PriceHistoryCache {
   readonly #entries = new Map<string, Entry>();
-  constructor(private get: Fetcher, private now: () => number = Date.now, private deadlineMs = 20_000) {}
+  constructor(private get: Fetcher, private now: () => number = Date.now, private deadlineMs = DATA_REQUEST_TIMEOUT_MS + 5_000) {}
 
   async series(target: PriceTarget, tfMs: number, from: number, to: number): Promise<PriceHistoryAnswer> {
     if (!Object.values(PRICE_TIMEFRAMES).includes(tfMs) || ![from, to].every(v => Number.isSafeInteger(v) && v >= 0) || to <= from || to - from > PRICE_QUERY_BARS * tfMs) throw new Error('Invalid price window');

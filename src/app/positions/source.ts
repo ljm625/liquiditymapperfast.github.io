@@ -25,6 +25,7 @@
  *   the newest first (today's pair while the view reaches today, then the days in view, newest first), the days out of view (today's pair
  *   among them) letting a day in view in before it is asked.
  */
+import { DATA_REQUEST_TIMEOUT_MS } from '../../shared/request-timeout.ts';
 import { isRefusal, retryAfterSeconds, type LiqAnswer, type LiqFetch } from '../liq-history.ts';
 import { dataLink, withLink, type LinkSource } from '../plus/link.ts';
 import { DAY_MS, dayStartOf, parseDay, parseDots, parseIndex, sameAnchor, type PositionsDay, type PositionsDots, type PositionsIndex } from './format.ts';
@@ -99,7 +100,7 @@ async function bodyWithin(answer: Response, cap: number): Promise<string | typeo
   return parts.join('');
 }
 /** A read of the levels service is given up after this long, as the Depth history's are. */
-const READ_TIMEOUT_MS = 30_000;
+const READ_TIMEOUT_MS = DATA_REQUEST_TIMEOUT_MS;
 /**
  * The page's read of a positions file, asking the browser's cache as `cache` says: as the Depth history's `webFetch` (the body taken whole
  * before it is parsed, a body lost on a file being no answer at all), except that a body past its size (`DOTS_BYTES_MAX` for a dots file,

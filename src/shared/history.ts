@@ -1,3 +1,4 @@
+import { DATA_REQUEST_TIMEOUT_MS } from './request-timeout.ts';
 import { aggregateCandles, aggregateOi, withLiveOi, type Candle, type CandleRow, type OiBar, type OiRow } from './series.ts';
 import { BTC, type CoinVenue, type Listing } from './coins.ts';
 import { hyperliquidOneSide } from './oi-sides.ts';
@@ -41,7 +42,7 @@ export function socketRequest(url: string, body: string, timeoutMs: number, sign
   });
 }
 /** How long `webGet` waits for an answer, its body included. */
-export const WEB_GET_TIMEOUT_MS = 15_000;
+export const WEB_GET_TIMEOUT_MS = DATA_REQUEST_TIMEOUT_MS;
 
 /** How long a refused answer's body is read for the error (the status is what matters; a body that stalls must not lose it). */
 const ERROR_BODY_MS = 2_000;
