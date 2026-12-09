@@ -100,11 +100,15 @@ export function openPanel(anchor: HTMLElement, options: PanelOptions, build: (to
   let side: Side | null = null;
   /** The box it is placed beside instead of its button (`placeNear`), or none. */
   let near: Box | null = null;
+  /** A panel moved by hand keeps its place, but one about a new selection is raised until all of it shows, until it is next taken hold of. */
+  let whole = false;
   const drag = makeDraggable(root, {
     grabs: target => head.contains(target) && !target.closest('button, a, input, select, textarea'),
     enabled: () => !compactBar(),
     size: () => ({ width: root.offsetWidth, need: natural() }),
   });
+
+  head.addEventListener('pointerdown', () => { whole = false; });
 
   const reposition = (rechoose = false): void => {
     // On a phone the stylesheet makes every panel a bottom sheet, so no inline position or size may be left behind to fight it.
@@ -112,7 +116,7 @@ export function openPanel(anchor: HTMLElement, options: PanelOptions, build: (to
     root.classList.toggle('sized', sized !== null);
     root.style.width = `${Math.min(sized?.width ?? width, window.innerWidth - 2 * EDGE)}px`;
     root.style.height = sized ? `${Math.min(sized.height, window.innerHeight - 2 * EDGE)}px` : '';
-    if (drag.moved()) { drag.clamp(); return; }
+    if (drag.moved()) { drag.clamp(whole); return; }
     if (near) {
       const at = besideBox(near, natural(), root.offsetWidth, { width: window.innerWidth, height: window.innerHeight });
       root.style.maxHeight = `${at.maxHeight}px`; root.style.top = `${at.top}px`; root.style.left = `${at.left}px`;
@@ -151,14 +155,17 @@ export function openPanel(anchor: HTMLElement, options: PanelOptions, build: (to
       // A control that rebuilds the panel keeps the keyboard where it was when it carries a key of its own (`data-focus`): arrows through a
       // group of round buttons go on from the one just chosen.
       const keep = body.scrollTop, active = document.activeElement, focus = active instanceof HTMLElement && body.contains(active) ? active.dataset.focus : undefined;
-      tools.replaceChildren(); body.replaceChildren(); next(tools, body);
+      // The text a "?" of the tool strip opened (help.ts) stays at the top of the body it scrolls with.
+      const help = [...body.querySelectorAll(':scope > .help-inline[data-topic]')];
+      tools.replaceChildren(); body.replaceChildren(); next(tools, body); body.prepend(...help);
+      if (active instanceof HTMLElement && help.some(x => x.contains(active))) active.focus({ preventScroll: true });
       tools.hidden = tools.childElementCount === 0;
       reposition(); body.scrollTop = keep;
       if (focus) [...body.querySelectorAll<HTMLElement>('[data-focus]')].find(x => x.dataset.focus === focus)?.focus({ preventScroll: true });
     },
     reposition: () => reposition(),
     placeNear(box) {
-      near = box; reposition(true);
+      near = box; whole = box !== null; reposition(true);
       if (!box || compactBar() || drag.moved()) return;
       // Started again on every new place (a class left on would not run its animation a second time).
       root.classList.remove('arrive'); void root.offsetWidth; root.classList.add('arrive');

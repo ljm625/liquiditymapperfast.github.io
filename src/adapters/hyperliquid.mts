@@ -2,7 +2,7 @@ import type { PriceAmount, OpenInterestSample, HyperliquidMetadataSnapshot, Trad
 import { recordValue, arrayValue, type AdapterOptions, type AdapterTransport, type NormalizedAdapterCandle, type WireRecord } from './common.mts';
 import { AdapterTransportError, epochMs, finiteNumber, intervalMilliseconds, sideLevels, validateCandle } from './common.mts';
 import { bookKey, bookResolutionKey } from '../core/book-key.mts';
-import { hyperliquidBookStep, hyperliquidLevelBounds, hyperliquidSideStep } from '../analytics/hyperliquid-bounds.mts';
+import { hyperliquidBookStep, hyperliquidLevelBounds, hyperliquidSideStep } from '../shared/hyperliquid-bounds.ts';
 
 /** Hyperliquid public Info REST endpoint. No request is sent by this module. */
 export const HYPERLIQUID_INFO_URL = 'https://api.hyperliquid.xyz/info';

@@ -5,8 +5,9 @@ import { Ranker } from '../src/app/cvd/rank.ts';
 import { buildModel, type CvdModel } from '../src/app/cvd/model.ts';
 import { CVD_DEFAULTS, readCvd } from '../src/app/cvd/settings.ts';
 import { laneNet } from '../src/app/cvd/hero.ts';
-import { aggregateHover, aggregateLabel, divergence, rowHover, rowLabel, signedUsd, windowName } from '../src/app/cvd/text.ts';
+import { aggregateHover, aggregateLabel, divergence, flowWindows, labelHeight, lengthText, rowHover, rowLabel, signedUsd, windowName, type FlowWindows } from '../src/app/cvd/text.ts';
 import { hueGap, hueOf, laneColors, nearDirection } from '../src/app/cvd/colors.ts';
+import { clock } from '../src/app/format.ts';
 import { PALETTES, contrastRatio } from '../src/app/theme.ts';
 
 const NOW = Date.UTC(2026, 9, 6, 12, 30, 0);
@@ -23,6 +24,9 @@ function feed(book: FlowBook, id: string, buy: number, sell: number, seconds = 7
 const model = (book: FlowBook, ids: string[], over: Partial<Parameters<typeof buildModel>[0]> = {}): CvdModel => buildModel({
   flow: book, ids, kindOf, t0: NOW - 3_600_000, t1: NOW, columns: 60, now: NOW, settings: { ...CVD_DEFAULTS, span: '1h', rank: '1h' }, ranker: new Ranker(), ...over,
 });
+
+/** The windows the labels name: an hour drawn as the map's span (no chip) ending now, ranked over the hour, unless told otherwise. */
+const W = (over: Partial<Parameters<typeof flowWindows>[0]> = {}): FlowWindows => flowWindows({ t0: NOW - 3_600_000, t1: NOW, live: true, chip: null, rankSec: 3_600, rankEnd: NOW, rankLive: true, rebase: true, bare: false, now: NOW, merge: true, ...over });
 
 function market(): { book: FlowBook; ids: string[] } {
   const book = new FlowBook();
@@ -115,55 +119,123 @@ test('figures are signed, with a real minus, and a window has a short name', () 
   assert.deepEqual([900, 3_600, 86_400].map(windowName), ['15M', '1H', '1D']);
 });
 
-test('a row label fits its height: four lines when roomy, folded lanes when short', () => {
+test('a row label fits its height: the lanes\' nets over the window drawn, then the ranking window\'s share, named; a short row drops the share, then folds', () => {
   const { book, ids } = market();
   const m = model(book, ids), row = m.rows[0]!;
-  const tall = rowLabel(row, '1H', 90, true);
+  const tall = rowLabel(row, W(), 90, true);
   assert.equal(tall.length, 4);
   assert.equal(tall[0]!.text, '#1 BINANCE'); assert.equal(tall[0]!.bold, true);
   assert.deepEqual(tall.slice(1, 3).map(l => [l.dot, l.text]), [['spot', 'S −$21.6M'], ['perp', 'P +$72M']]);
-  assert.match(tall[3]!.text, /^\d+% · \$/);
-  const short = rowLabel(row, '1H', 44, true);
-  assert.ok(short.length <= 3 && short[1]!.text.includes('S −$21.6M') && short[1]!.text.includes('P +$72M'), JSON.stringify(short));
-  const single = rowLabel(m.rows[2]!, '1H', 90, true);
+  assert.match(tall[3]!.text, /^1h share \d+%$/); assert.match(tall[3]!.alt!, /^1h \d+%$/);
+  assert.deepEqual(rowLabel(row, W(), 44, true).map(l => l.text), ['#1 BINANCE', 'S −$21.6M', 'P +$72M'], 'three lines: the figures before the share');
+  const short = rowLabel(row, W(), 30, true);
+  assert.ok(short.length === 2 && short[1]!.text.includes('S −$21.6M') && short[1]!.text.includes('P +$72M'), JSON.stringify(short));
+  const single = rowLabel(m.rows[2]!, W(), 90, true);
   assert.equal(single.filter(l => l.dot).length, 1, 'coinbase has one lane');
+});
+
+test('the figure beside a line is its net over the window drawn, not the ranking window\'s (Karl, 2026-12-04)', () => {
+  const { book, ids } = market();
+  // Ten minutes drawn, ranked over the hour: the label says the ten minutes, where the line ends.
+  const m = model(book, ids, { t0: NOW - 600_000 }), w = W({ t0: NOW - 600_000 });
+  assert.deepEqual(rowLabel(m.rows[0]!, w, 90, false).slice(1, 3).map(l => l.text), ['S −$3.6M', 'P +$12M']);
+  assert.equal(laneNet(m.rows[0]!.lanes[1]!, true), 12_000_000);
+  // Drawn as running totals (the baseline off), the figure is still the window's: the end less where the window began.
+  const off = model(book, ids, { t0: NOW - 600_000, settings: { ...CVD_DEFAULTS, span: '1h', rank: '1h', rebase: false } });
+  assert.deepEqual(rowLabel(off.rows[0]!, W({ t0: NOW - 600_000, rebase: false }), 90, false).slice(1, 3).map(l => l.text), ['S −$3.6M', 'P +$12M']);
+});
+
+test('the windows are named: the drawn one by its length and end, the ranking one by its chip; one block where they are one', () => {
+  assert.deepEqual(['under 1 min', '45 min', '90 min', '5.5 h', '7 days', '6.9 days'], [30_000, 2_700_000, 5_400_000, 19_800_000, 7 * 86_400_000, 6.94 * 86_400_000].map(lengthText));
+  assert.deepEqual(W({ t0: NOW - 6.94 * 86_400_000 }).caption, ['Last 6.9 days']);
+  const past = W({ t0: NOW - 3 * 86_400_000, t1: NOW - 86_400_000, live: false });
+  assert.deepEqual(past.caption, ['2 days', `to ${clock(NOW - 86_400_000, true)}`], 'a window that ends before now says where, with the date of another day');
+  assert.match(past.caption[1]!, /^to [A-Z][a-z]{2} \d+ \d\d:\d\d$/);
+  assert.equal(past.rankHead, `Last 1h to ${clock(NOW)}`, 'beside it, the box names where the last hour ends (today: no date)');
+  assert.equal(W().rankHead, 'Last 1h');
+  assert.equal(W({ t1: NOW - 600_000, live: false, rankEnd: NOW - 600_000, rankLive: false }).rankCaption, `1h to ${clock(NOW - 600_000)}`, 'a replay: the hour to its moment');
+  assert.equal(W().same, false, 'the map\'s span is no chip'); assert.equal(W({ chip: '1h' }).same, true);
+  assert.equal(W({ chip: '1h', merge: false }).same, false, 'the By size view never says them as one');
+  assert.equal(W({ chip: '4h', t0: NOW - 4 * 3_600_000 }).same, false);
+});
+
+test('a ranking window the page holds only part of is named by what it holds: a browser that opened 4 minutes ago has no "last hour" (2026-12-04)', () => {
+  const young = W({ chip: '1h', rankFrom: NOW - 4 * 60_000 });
+  assert.equal(young.rank, '4 min'); assert.equal(young.rankCaption, 'Last 4 min'); assert.equal(young.rankHead, 'Last 4 min');
+  assert.equal(young.same, false, 'the 1h chip draws the recorded hour; the ranking figures are of 4 minutes: two blocks, each named');
+  assert.equal(W({ rankFrom: NOW - 20_000 }).rank, '1 min', 'under a minute says a minute');
+  assert.equal(W({ t1: NOW - 600_000, live: false, rankEnd: NOW - 600_000, rankLive: false, rankFrom: NOW - 1_800_000 }).rankCaption, `20 min to ${clock(NOW - 600_000)}`);
+  for (const rankFrom of [NOW - 3_600_000, NOW - 7_200_000, NOW, NOW + 60_000, null, undefined]) assert.equal(W({ rankFrom }).rank, '1h', `held whole, or nothing held in it: ${rankFrom}`);
+  const { book, ids } = market();
+  const m = model(book, ids), lines = rowLabel(m.rows[0]!, W({ rankFrom: NOW - 4 * 60_000 }), 200, false);
+  assert.match(lines.at(-1)!.text, /^4 min share \d+%$/); assert.match(lines.at(-1)!.alt!, /^4 min \d+%$/);
+  assert.deepEqual(aggregateLabel(m, W({ rankFrom: NOW - 4 * 60_000 }), 200).map(l => l.text).slice(4, 5), ['Last 4 min']);
+  // The window drawn fitted to the same 32 recorded minutes as the ranking window: one block, never the same figures twice under one name.
+  const both = W({ t0: NOW - 32 * 60_000, rankFrom: NOW - 32 * 60_000 });
+  assert.equal(both.same, true); assert.equal(W({ t0: NOW - 32 * 60_000, rankFrom: NOW - 32 * 60_000, merge: false }).same, false);
+  assert.deepEqual(aggregateLabel(m, both, 200).map(l => l.text), ['ALL VENUES', 'Last 32 min', 'S −$18M', 'P +$36M']);
+});
+
+test('the top row: the window\'s caption and nets, then the ranking window\'s apart and fainter; that block is left out whole, never in part', () => {
+  const { book, ids } = market();
+  const m = model(book, ids);
+  const full = aggregateLabel(m, W(), 200);
+  assert.deepEqual(full.map(l => l.text), ['ALL VENUES', 'Last 60 min', 'S −$18M', 'P +$36M', 'Last 1h', 'S −$18M', 'P +$36M']);
+  assert.deepEqual(full.map(l => !!l.dim), [false, false, false, false, false, true, true]); assert.equal(full[4]!.gap, 4);
+  assert.deepEqual(aggregateLabel(m, W({ chip: '1h' }), 200).map(l => l.text), ['ALL VENUES', 'Last 1h', 'S −$18M', 'P +$36M'], 'one window, one block');
+  for (let h = 20; h <= 200; h++) {
+    const lines = aggregateLabel(m, W(), h), texts = lines.map(l => l.text), at = texts.indexOf('Last 1h');
+    assert.ok(labelHeight(lines) <= Math.max(h - 6, 24), `h ${h}: ${labelHeight(lines)}`);
+    if (at >= 0) assert.deepEqual(texts.slice(at), ['Last 1h', 'S −$18M', 'P +$36M'], `h ${h}`);
+    if (h >= 42) assert.equal(lines.filter(l => l.dot && !l.dim).length, 2, `h ${h}: both of the window's lanes before anything else gives way`);
+  }
 });
 
 test('the quiet flag shows in the label of a quiet exchange only', () => {
   const book = new FlowBook(); feed(book, 'bybit:BTCUSDT', 1, 1, 7_200, 700); feed(book, 'binance:BTCUSDT', 9, 9);
   const m = model(book, ['bybit:BTCUSDT', 'binance:BTCUSDT']);
-  assert.equal(rowLabel(m.rows[1]!, '1H', 90, true)[0]!.text, '#2 BYBIT !5m');
-  assert.equal(rowLabel(m.rows[1]!, '1H', 90, false)[0]!.text, '#2 BYBIT');
-  assert.equal(rowLabel(m.rows[0]!, '1H', 90, true)[0]!.text, '#1 BINANCE');
+  assert.equal(rowLabel(m.rows[1]!, W(), 90, true)[0]!.text, '#2 BYBIT !5m');
+  assert.equal(rowLabel(m.rows[1]!, W(), 90, false)[0]!.text, '#2 BYBIT');
+  assert.equal(rowLabel(m.rows[0]!, W(), 90, true)[0]!.text, '#1 BINANCE');
 });
 
-test('the aggregate label gives each kind and the total over the window, and says so when spot and perps diverge', () => {
+test('the aggregate label gives each kind over the window, no total (spot and perpetual can cancel), and says so when they diverge', () => {
   const { book, ids } = market();
   const m = model(book, ids);
-  const label = aggregateLabel(m, 100);
+  const label = aggregateLabel(m, W(), 100);
   assert.equal(label[0]!.text, 'ALL VENUES');
-  assert.deepEqual(label.filter(l => l.dot).map(l => l.dot), ['spot', 'perp']);
-  assert.match(label.at(-1)!.text, /^Δ1H [+−]\$/);
+  assert.deepEqual(label.filter(l => l.dot).map(l => l.dot), ['spot', 'perp', 'spot', 'perp']);
+  assert.ok(!label.some(l => /^Δ/.test(l.text)));
   assert.match(divergence(m)!, /Spot is being sold/, 'perps are being bought and spot is being sold in this market');
   const calm = new FlowBook(); feed(calm, 'binance:BTCUSDT', 10_000, 9_000); feed(calm, 'binancespot:BTCUSDT', 10_000, 9_500);
   assert.equal(divergence(model(calm, ['binance:BTCUSDT', 'binancespot:BTCUSDT'])), null, 'both buying: no divergence');
 });
 
-test('hover text names the exchange, the lanes and what they did, and a divergence is stated', () => {
+test('hover text names the exchange, the window\'s nets, the nets to the cursor, the ranking window\'s figures, and a divergence is stated', () => {
   const { book, ids } = market();
-  const m = model(book, ids);
-  const lines = rowHover(m.rows[0]!, 30, NOW - 1_800_000, '1H');
+  const m = model(book, ids), cursor = { column: 29, time: NOW - 1_800_000 };
+  const lines = rowHover(m.rows[0]!, W(), cursor);
   assert.equal(lines[0]!.text, 'Binance · #1');
-  assert.ok(lines.some(l => l.label === 'Spot CVD here' && /^[+−]\$/.test(l.text)));
-  assert.ok(lines.some(l => l.label === 'Perp net, 1H' && l.text === '+$72M'));
-  assert.ok(lines.some(l => l.label === 'Share of all volume'));
-  const agg = aggregateHover(m, 30, NOW - 1_800_000, '1H');
+  assert.deepEqual(lines.filter(l => l.label).map(l => l.label), ['Spot window net', 'Perp window net', 'Spot net to cursor', 'Perp net to cursor', 'Spot net', 'Spot buys / sells', 'Perp net', 'Perp buys / sells', 'Share / traded']);
+  assert.ok(lines.some(l => l.label === 'Perp window net' && l.text === '+$72M'));
+  assert.ok(lines.some(l => l.label === 'Perp net to cursor' && l.text === '+$36M'), 'half the hour to the cursor');
+  assert.ok(lines.some(l => l.text === 'Last 1h' && l.rule));
+  assert.match(lines.find(l => l.label === 'Share / traded')!.text, /^\d+% · \$/);
+  // Over the labels: the windows alone. One window: its net once, the buys and sells after it.
+  assert.ok(!rowHover(m.rows[0]!, W(), null).some(l => /to cursor/.test(l.label ?? '')));
+  assert.ok(!rowHover(m.rows[0]!, W({ chip: '1h' }), cursor).some(l => l.label === 'Perp net'));
+  // Drawn as running totals: the net to the cursor still from the left edge, and where the line stands there.
+  const off = model(book, ids, { settings: { ...CVD_DEFAULTS, span: '1h', rank: '1h', rebase: false } });
+  const box = rowHover(off.rows[0]!, W({ rebase: false }), cursor);
+  assert.ok(box.some(l => l.label === 'Perp net to cursor' && l.text === '+$36M'));
+  assert.ok(box.some(l => l.label === 'Perp running CVD'));
+  const agg = aggregateHover(m, W(), cursor);
   assert.equal(agg[0]!.text, 'All venues');
   // perps net +72M+(-)… bybit is net -30k/s: perp delta = (20k - 10k)*3600 = +36M; spot = (-6k+1k)*3600 = -18M: opposite signs
   assert.match(divergence(m)!, /being sold while perpetuals are being bought/);
   assert.ok(agg.some(l => l.wrap && /perpetuals are being bought/.test(l.text)));
   const quietHalf = model(book, ids, { settings: { ...CVD_DEFAULTS, top: 2 }, ranker: new Ranker() });
-  assert.ok(aggregateHover(quietHalf, 0, NOW, '1H').some(l => /more venues have traded/.test(l.text)));
+  assert.ok(aggregateHover(quietHalf, W(), null).some(l => /more venues have traded/.test(l.text)));
 });
 
 test('settings read from storage field by field and never come out invalid', () => {
@@ -218,10 +290,10 @@ test('lane colours are the same blue and amber on every theme, except where a th
 test('the aggregate label says which kind it is and how many exchanges the filter leaves out', () => {
   const { book, ids } = market();
   const m = model(book, ids);
-  assert.equal(aggregateLabel(m, 100)[0]!.text, 'ALL VENUES');
-  const spot = aggregateLabel(m, 120, { kind: 'spot', hidden: 6 });
-  assert.equal(spot[0]!.text, 'ALL SPOT VENUES'); assert.equal(spot.at(-1)!.text, '6 filtered out'); assert.equal(spot.at(-1)!.tone, 'muted');
-  assert.equal(aggregateLabel(m, 120, { kind: 'perp', hidden: 0 })[0]!.text, 'ALL PERP VENUES');
-  assert.ok(!aggregateLabel(m, 120, { kind: 'perp', hidden: 0 }).some(l => /hidden/.test(l.text)), 'nothing hidden, nothing said');
-  assert.ok(aggregateLabel(m, 60, { kind: 'spot', hidden: 6 }).length <= 4, 'a short row keeps to its height');
+  assert.equal(aggregateLabel(m, W(), 100)[0]!.text, 'ALL VENUES');
+  const spot = aggregateLabel(m, W(), 120, { kind: 'spot', hidden: 6 });
+  assert.equal(spot[0]!.text, 'ALL SPOT VENUES'); assert.equal(spot[4]!.text, '6 filtered out'); assert.equal(spot[4]!.tone, 'muted');
+  assert.equal(aggregateLabel(m, W(), 120, { kind: 'perp', hidden: 0 })[0]!.text, 'ALL PERP VENUES');
+  assert.ok(!aggregateLabel(m, W(), 120, { kind: 'perp', hidden: 0 }).some(l => /filtered/.test(l.text)), 'nothing hidden, nothing said');
+  assert.ok(aggregateLabel(m, W(), 60, { kind: 'spot', hidden: 6 }).length <= 4, 'a short row keeps to its height');
 });

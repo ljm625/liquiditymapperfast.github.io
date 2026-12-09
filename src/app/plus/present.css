@@ -9,7 +9,7 @@
 .px-pill { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px; font-size: 13px; white-space: nowrap; }
 .px-pill.on { border-color: var(--ui); background: color-mix(in srgb, var(--ui) 14%, var(--panel)); }
 .px-pill[hidden], .px-cta[hidden] { display: none; }
-.px-check { flex: none; width: 14px; height: 14px; background: var(--bid); -webkit-mask: var(--mark-check) center / contain no-repeat; mask: var(--mark-check) center / contain no-repeat; }
+.px-check { flex: none; width: 14px; height: 14px; background: var(--ui); -webkit-mask: var(--mark-check) center / contain no-repeat; mask: var(--mark-check) center / contain no-repeat; }
 .px-cta, .px-subscribe { display: inline-flex; align-items: center; justify-content: center; min-height: 34px; padding: 0 16px; border: 1px solid var(--ui); border-radius: var(--radius); background: var(--ui); color: var(--on-ui, #fff); font-size: 14px; font-weight: 600; text-decoration: none; white-space: nowrap; cursor: pointer; }
 .px-cta:hover, .px-subscribe:hover { border-color: color-mix(in srgb, var(--ui) 86%, var(--text)); background: color-mix(in srgb, var(--ui) 86%, var(--text)); }
 .px-feat { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 20px 36px; align-items: center; margin-top: 56px; }

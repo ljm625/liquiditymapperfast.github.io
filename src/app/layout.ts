@@ -117,6 +117,10 @@ export class Layout {
   /** What a pane's menu offers beyond the moves (a Depth pane's "Add a Depth panel"), and what choosing one does (set by the page). */
   paneItems: (id: string) => MenuItem[] = () => [];
   onPaneItem: (id: string, item: string) => void = () => {};
+  /** Whether a pane under the map offers its data as a download (a button before its menu), and what its button does. */
+  paneData: (id: string) => boolean = () => false;
+  onPaneData: (id: string, button: HTMLElement) => void = () => {};
+  readonly #dataButtons = new Map<string, HTMLButtonElement>();
   /** What the close button of a pane, and the edge tab of a closed one, do (the page's switches are the page's). */
   onClose: (id: string) => void = () => {};
   onOpen: (id: string) => void = () => {};
@@ -242,7 +246,10 @@ export class Layout {
   /** Weigh the fold again after something that changes the map's own columns (the volume profile's places, the market): laid out again only when it changed. */
   refit(): void { if (this.#refold()) this.#renderSides(); }
   /** The page's items changed (a Depth pane added or gone, the phone's layout): each pane's button for its own item shows or goes with them. */
-  refreshPaneItems(): void { for (const [id, button] of this.#addButtons) this.#syncAdd(id, button); }
+  refreshPaneItems(): void {
+    for (const [id, button] of this.#addButtons) this.#syncAdd(id, button);
+    for (const [id, button] of this.#dataButtons) { const off = !this.paneData(id); if (button.hidden !== off) button.hidden = off; }
+  }
   /** The page's item for a pane that is also a button in its header (`MenuItem.button`), or null. */
   #buttonItem(id: string): MenuItem | null { return this.paneItems(id).find(item => item.button) ?? null; }
   #syncAdd(id: string, button: HTMLButtonElement): void {
@@ -496,6 +503,8 @@ export class Layout {
     }
   }
 
+  /** Whether the order last asked for (the saved page, a layout applied) names `id`: a pane added later stands where that order put it. */
+  asked(id: string): boolean { return this.#askedOrder.includes(id); }
   /**
    * A pane under the map that comes after the page is built (a second Depth pane, depth-copies.ts): put right under `after` where it is given (the
    * pane it was made from), else where the order last asked for puts it (the saved page, a layout applied, an undo: `#askedOrder`), else last; at the
@@ -540,7 +549,7 @@ export class Layout {
     this.#gone.set(id, { prev: this.#panes[i - 1]?.id ?? null, next: this.#panes[i + 1]?.id ?? null,
       height: self.height === undefined ? undefined : this.#saved.heights?.[id] ?? (drawn > 0 ? drawn : undefined) });
     const [pane] = this.#panes.splice(i, 1);
-    this.#movers.delete(id); this.#maxButtons.delete(id); this.#addButtons.delete(id); this.#fitted.delete(id);
+    this.#movers.delete(id); this.#maxButtons.delete(id); this.#addButtons.delete(id); this.#dataButtons.delete(id); this.#fitted.delete(id);
     const heights = { ...this.#saved.heights };
     delete heights[id];
     this.#saved = { ...this.#saved, heights };
@@ -570,7 +579,9 @@ export class Layout {
     // alone nobody found it, Karl 2026-11-27 "I can't find that option in the UI").
     const add = m.kind === 'strip' ? el('button', { type: 'button', class: 'pane-add', hidden: true, onclick: () => { const item = this.#buttonItem(m.id); if (item) this.onPaneItem(m.id, item.id); } }) : null;
     if (add) { add.dataset.pane = m.id; this.#addButtons.set(m.id, add); this.#syncAdd(m.id, add); }
-    const tools = el('div', { class: 'pane-tools' }, ...(max ? [max] : []), ...(add ? [add] : []), more, ...(m.closable ? [close] : []));
+    const data = m.kind === 'strip' ? el('button', { type: 'button', class: 'pane-data', tip: t('Download this data'), ariaLabel: t('Download this data'), hidden: !this.paneData(m.id), onclick: () => this.onPaneData(m.id, data!) }) : null;
+    if (data) { data.dataset.pane = m.id; this.#dataButtons.set(m.id, data); }
+    const tools = el('div', { class: 'pane-tools' }, ...(max ? [max] : []), ...(data ? [data] : []), ...(add ? [add] : []), more, ...(m.closable ? [close] : []));
     const handle = m.head;
     handle.prepend(el('span', { class: 'grip', tip: t('Drag to move this pane') }));
     if (m.kind === 'side') {

@@ -6,14 +6,32 @@
  * as it is printed (`splitText` with that figure).
  */
 import { INFO, type InfoLine } from './infobox.ts';
-import { t } from './i18n.ts';
+import { t, tn } from './i18n.ts';
 import { distanceText } from './panes/ladder-info.ts';
-import { onTheWay, partsBetween, partsOnTheWay, partsSaid, rowInCoins, standingSaid, type LevelsKind, type LiqParts, type LiqRow, type LiqSet, type LiqStanding } from './liq-levels.ts';
+import { binsIn, binsTotal, levelsInCoins, onTheWay, partsBetween, partsOnTheWay, partsSaid, rowInCoins, standingBelow, standingSaid, type LevelsKind, type LiqLevels, type LiqParts, type LiqProfile, type LiqRow, type LiqSet, type LiqStanding } from './liq-levels.ts';
 import { countLabel, ordersAbsent, sideTitle, splitLabel, splitText, topLabel } from './liq-words.ts';
 import { amount, inCoins } from './units.ts';
 
 /** An amount as the boxes write it, in the page's units: "$1.2M", or "13.2 BTC" in coins (app/units.ts). */
 export const dollars = (value: number): string => amount(value);
+
+/**
+ * Who sits at a liquidation level (one wallet holds one BTC position, so one liquidation level): one trader alone, or the largest wallet's
+ * share and the rest of the crowd. Where the largest is not known (NaN, e.g. a subtracted cohort), the count alone. Share and remainder use
+ * `basis` (the row's whole amount in the printed units); remainder is never negative. `share`: the largest one's share where it is worked out elsewhere (in coins, the dollars').
+ */
+export function liqWalletLines(wallets: number, top: number, basis: number, share: number = top / basis): InfoLine[] {
+  if (wallets === 1) return [{ label: t('Wallets'), text: t('1 wallet holds all of it') }];
+  if (wallets > 1 && Number.isFinite(top) && top > 0 && Number.isFinite(basis) && basis > 0) {
+    const pct = Math.min(100, Math.round(share * 100));
+    const rest = Math.max(0, basis - top);
+    return [
+      { label: t('Largest wallet'), text: `${dollars(top)} (${pct}%)` },
+      { label: tn(wallets - 1, '{n} other wallet', '{n} other wallets'), text: dollars(rest) },
+    ];
+  }
+  return [{ label: t('Wallets'), text: String(wallets) }];
+}
 
 /**
  * The stripe's box for a row under the pointer (`HeatPane.#liquidationLines` finds the row), for each side `shown` holds: what is at that
@@ -47,8 +65,12 @@ export function stripeBoxLines(row: LiqRow, kind: LevelsKind, price: number, sta
       const split = parts && way?.side === side ? partsOnTheWay(parts, price, far) : null;
       if (split) lines.push({ text: splitText(split, usdWay), color: 'muted', wrap: true });
     }
-    lines.push({ label: countLabel(kind), text: String(row[`${side}Wallets`]) });
-    if (top > 0) lines.push({ label: topLabel(kind), text: `${dollars(top)} (${Math.round(share * 100)}%)` });
+    if (kind === 'liq') {
+      lines.push(...liqWalletLines(row[`${side}Wallets`], top, total, share));
+    } else {
+      lines.push({ label: countLabel(kind), text: String(row[`${side}Wallets`]) });
+      if (top > 0) lines.push({ label: topLabel(kind), text: `${dollars(top)} (${Math.round(share * 100)}%)` });
+    }
     if (!parts) lines.push({ label: splitLabel(kind), text: `${dollars(iso)} / ${dollars(total - iso)}` });
   }
   return lines;
@@ -96,10 +118,43 @@ export const PROBE_LEAST = 3;
  */
 export const probeWrap = (W: number): number => Math.max(120, Math.min(300, W - 2 * INFO.pad - 4));
 /**
- * What a finger reads at its price in one set: `probeBoxLines`' figures. `takes`: the take profits on the way there where they are shown beside
- * the levels (above the price the sells that close longs, below the buys that close shorts), else null or absent.
+ * What a finger reads at its price in one set: `probeBoxLines`' figures. `total`: the whole snapshot total of the row's bins (before price
+ * took any of them), used as the basis for wallet shares and the remainder (falls back to `level` when absent). `takes`: the take profits on
+ * the way there where they are shown beside the levels (above the price the sells that close longs, below the buys that close shorts), else null or absent.
  */
-export interface ProbeFacts { kind: LevelsKind; side: 'long' | 'short'; at: number; price: number; way: number; other: number; level: number; lo: number; hi: number; positions: number; top: number; parts: LiqParts | null; takes?: number | null }
+export interface ProbeFacts { kind: LevelsKind; side: 'long' | 'short'; at: number; price: number; way: number; other: number; level: number; total?: number; share?: number; lo: number; hi: number; positions: number; top: number; parts: LiqParts | null; takes?: number | null }
+
+/**
+ * Pure builder for the phone Liq tab's finger box (`LiqPane.#probeReading`): standing totals on the way, at the row and the same distance the
+ * other way, plus the whole snapshot total (`total`) and wallet counts/largest of the row's bins in the requested units.
+ */
+export function phoneProbeFacts(
+  s: LiqStanding,
+  levels: LiqLevels,
+  prof: LiqProfile,
+  step: number,
+  at: number,
+  price: number,
+  coins = inCoins(),
+  heldParts: LiqParts | null = null,
+  ts: LiqStanding | null = null,
+): ProbeFacts {
+  const side: 'long' | 'short' = at >= price ? 'short' : 'long', d = Math.abs(at - price);
+  const cs = standingSaid(s, coins);
+  const way = side === 'short' ? standingBelow(cs, 'short', at) - standingBelow(cs, 'short', price) : standingBelow(cs, 'long', price) - standingBelow(cs, 'long', at);
+  const other = side === 'short' ? standingBelow(cs, 'long', price) - standingBelow(cs, 'long', price - d) : standingBelow(cs, 'short', price + d) - standingBelow(cs, 'short', price);
+  const r = Math.floor(at / step) - prof.row0, a = (prof.row0 + r) * step;
+  const level = r < 0 || r >= prof.long.length ? 0 : !coins ? (side === 'long' ? prof.long[r]! : prof.short[r]!) : Math.max(0, standingBelow(cs, side, a + step) - standingBelow(cs, side, a));
+  const tcs = ts ? standingSaid(ts, coins) : null;
+  const takes = tcs ? Math.max(0, side === 'short' ? standingBelow(tcs, 'short', at) - standingBelow(tcs, 'short', price) : standingBelow(tcs, 'long', price) - standingBelow(tcs, 'long', at)) : null;
+  const said = coins ? levelsInCoins(levels) : levels;
+  const { positions, top } = binsIn(levels, side, a, a + step, said);
+  const total = binsTotal(levels, side, a, a + step, said);
+  // In coins too, the largest one's share of the row is the dollars', as the stripe's box says it.
+  const usd = coins ? binsTotal(levels, side, a, a + step) : total, share = usd > 0 ? (coins ? binsIn(levels, side, a, a + step).top : top) / usd : 0;
+  const parts = heldParts ? partsSaid(heldParts, coins) : null;
+  return { kind: levels.kind, side, at, price, way, other, level, total, share, lo: a, hi: a + step, positions, top, parts, takes };
+}
 
 /**
  * The phone Liq tab's box at a finger's price `at`: the side, the distance, what goes on the way there (`way`), what is at that level (`level`,
@@ -110,6 +165,15 @@ export interface ProbeFacts { kind: LevelsKind; side: 'long' | 'short'; at: numb
  * too (the same in both boxes, and on the finger's tag); at 3 (`PROBE_LEAST`) without the level, keeping what goes on the way there. A total
  * of liquidations and stops keeps its two parts under it at every detail.
  */
+/** Take profits on the way to a finger's price, with their share of the liquidations/stops on the same stretch ("1.14K BTC (12%)") so the
+ * trader can judge at a glance whether resting TPs are thick enough to act as a brake against a cascade (Karl, 2026-12-06). */
+export function takesWithShare(takes: number, way: number): string {
+  const t0 = Math.max(0, takes), shown = dollars(t0);
+  if (!(t0 > 0 && way > 0)) return shown;
+  const pct = Math.round(t0 / way * 100);
+  return pct > 0 ? `${shown} (${pct}%)` : `${shown} (<1%)`;
+}
+
 export function probeBoxLines(f: ProbeFacts, o: { detail?: number; whose?: string | null } = {}): InfoLine[] {
   const way = Math.max(0, f.way), waySplit = f.parts ? partsOnTheWay(f.parts, f.price, f.at) : null, sells = f.kind === 'takes' ? f.side === 'short' : f.side === 'long';
   const detail = o.detail ?? 0, title = sideTitle(f.kind, f.side);
@@ -120,15 +184,20 @@ export function probeBoxLines(f: ProbeFacts, o: { detail?: number; whose?: strin
     { label: t('If price gets here'), text: dollars(way), bold: true },
     ...(waySplit ? [{ text: splitText(waySplit, way), color: 'muted', wrap: true } satisfies InfoLine] : []),
     // The take profits on the way, in the colour of what they do: sells above the price, buys below (the other way round from the levels).
-    ...(typeof f.takes === 'number' ? [{ label: t('Take profits'), text: dollars(f.takes), color: f.side === 'short' ? 'sell' : 'buy' } satisfies InfoLine] : []),
+    ...(typeof f.takes === 'number' ? [{ label: t('Take profits'), text: detail === 0 ? takesWithShare(f.takes, way) : dollars(Math.max(0, f.takes)), color: f.side === 'short' ? 'sell' : 'buy' } satisfies InfoLine] : []),
   ];
   if (detail < 3) {
     lines.push({ label: t('At this level'), text: dollars(f.level) });
     if (f.parts && f.level > 0) lines.push({ text: splitText(partsBetween(f.parts, f.side, f.lo, f.hi), f.level), color: 'muted', wrap: true });
   }
   if (detail > 0) return lines;
-  if (f.positions > 0) lines.push({ label: countLabel(f.kind), text: String(f.positions) });
-  if (f.top > 0 && f.level > 0) lines.push({ label: topLabel(f.kind), text: dollars(f.top) });
+  const basis = f.total ?? f.level;
+  if (f.kind === 'liq') {
+    if (f.positions > 0) lines.push(...liqWalletLines(f.positions, f.top, basis, f.share));
+  } else {
+    if (f.positions > 0) lines.push({ label: countLabel(f.kind), text: String(f.positions) });
+    if (f.top > 0 && basis > 0) lines.push({ label: topLabel(f.kind), text: dollars(f.top) });
+  }
   lines.push({ label: t('Same distance, other side'), text: dollars(Math.max(0, f.other)), color: sells ? 'buy' : 'sell' });
   return lines;
 }
@@ -149,7 +218,9 @@ export function probeColumnsLines(cols: readonly { name: string; facts: ProbeFac
   const takes = detail < 2 && cols.some(c => typeof c.facts?.takes === 'number'), here = detail < 1;
   const money = (v: number | null | undefined): string => typeof v === 'number' ? dollars(Math.max(0, v)) : dash;
   // Each column's figures, padded on the left to its widest with figure spaces, so the figures stand in right-aligned columns.
-  const figures = cols.map(c => c.facts ? [money(c.facts.way), ...(here ? [money(c.facts.level)] : []), ...(takes ? [money(c.facts.takes)] : [])] : null);
+  // At full detail (detail === 0), include each column's TP-to-liq share ("1.14K (12%)"); drop the share when tight (detail >= 1).
+  const tpCell = (x: ProbeFacts): string => typeof x.takes === 'number' ? (detail === 0 ? takesWithShare(x.takes, Math.max(0, x.way)) : money(x.takes)) : dash;
+  const figures = cols.map(c => c.facts ? [money(c.facts.way), ...(here ? [money(c.facts.level)] : []), ...(takes ? [tpCell(c.facts)] : [])] : null);
   const widths = [0, 1, 2].map(i => Math.max(0, ...figures.map(f => f?.[i]?.length ?? 0)));
   const padded = (f: string[] | null): string => f ? f.map((x, i) => '\u2007'.repeat(Math.max(0, widths[i]! - x.length)) + x).join(' · ') : dash;
   const title = same ? sideTitle(f.kind, f.side) : f.side === 'long' ? t('Longs') : t('Shorts');

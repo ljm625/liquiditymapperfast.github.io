@@ -38,7 +38,19 @@ test('another website cannot drive or read the server through the browser', () =
   assert.equal(refused({ host: '127.0.0.1:8787', origin: 'http://localhost:8787' }), 'cross-origin request', 'the origin must be the very host the request names');
   assert.equal(refused({ host: '127.0.0.1:8787', 'sec-fetch-site': 'cross-site' }, 'POST'), 'cross-site request', 'a browser that sent no Origin still says where the request came from');
   assert.equal(refused({ host: '127.0.0.1:8787', 'sec-fetch-site': 'same-site' }, 'POST'), 'cross-site request');
-  assert.equal(refused({ host: '127.0.0.1:8787', 'sec-fetch-site': 'cross-site' }), 'allowed', 'a plain read is harmless: without CORS headers the page never sees the answer');
+  assert.equal(refused({ host: '127.0.0.1:8787', 'sec-fetch-site': 'cross-site' }), 'allowed', 'a link to the page from another site opens it');
+});
+
+test(`the data routes are read by this server's own page and by programs, never for another site`, () => {
+  const verdict = (url: string, headers: Record<string, string>, method = 'GET') => { const v = checkRequest({ headers, method, url }); return v.ok ? 'allowed' : v.reason; };
+  for (const url of ['/api/v2/columns?from=0&to=604800000', '/api/health', '/mcp']) {
+    assert.equal(verdict(url, { host: '127.0.0.1:8787', 'sec-fetch-site': 'cross-site' }), 'cross-site request', `${url}: a script or an image on another site would make the recorder work`);
+    assert.equal(verdict(url, { host: '127.0.0.1:8787', 'sec-fetch-site': 'same-site' }), 'cross-site request', `${url}: another port of localhost is another site's page`);
+    assert.equal(verdict(url, { host: '127.0.0.1:8787', 'sec-fetch-site': 'same-origin' }), 'allowed', `${url}: the page itself`);
+    assert.equal(verdict(url, { host: '127.0.0.1:8787', 'sec-fetch-site': 'none' }), 'allowed', `${url}: typed into the address bar`);
+    assert.equal(verdict(url, { host: '127.0.0.1:8787' }), 'allowed', `${url}: curl, an AI app, the tests`);
+  }
+  for (const url of ['/', '/?coin=BTC', '/assets/index-abc.js', '/coins.json']) assert.equal(verdict(url, { host: '127.0.0.1:8787', 'sec-fetch-site': 'cross-site' }), 'allowed', `${url}: the page opened from a link`);
 });
 
 test('a deployment lists its public name explicitly', () => {

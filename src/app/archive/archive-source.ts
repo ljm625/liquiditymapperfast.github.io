@@ -15,8 +15,10 @@
  * those meeting the windows the map holds at the step it reads (`view`, from the hub's own record, whatever asked and whenever its answer
  * came): they are fetched again when they go stale (a head, a pack the service did not have), tried again after a failure, and kept
  * whatever the byte budget. A head that has moved on to a later pack says the one before is complete: its range is said with the new one's.
+ * An answer some of whose files are still coming says so (`ColumnsFrame.partial`): the hub keeps the step on screen until they are in.
  * A request is given up after a deadline; a body is read up to a cap and refused past it. Bytes are kept as fetched; arrays are decoded
- * afresh for each answer (the raster worker takes the ones it is handed).
+ * afresh for each answer (the raster worker takes the ones it is handed). On the page it runs in a worker of its own (`archive-client.ts`):
+ * a view over weeks is hundreds of windows of eleven books, read and put on one grid for each answer.
  */
 import { packLt, type ColumnSet, type ColumnsFrame } from '../../shared/columns.ts';
 import { LT_LENGTH } from '../../shared/lt-sample.ts';
@@ -144,13 +146,20 @@ export class ArchiveColumns {
     const lo = Math.max(from, info.first), hi = reach;
     if (!(hi > lo)) return frame;
     const files = this.#files(lo, hi, level, info);
-    if (!files.length) return frame;
+    if (!files.length) return this.#coming(level) ? { ...frame, partial: true } : frame;
     const instruments = frame.instruments.map(set => {
       const end = ends.get(set.id) ?? to;
       const archived = this.#columnsOf(files, set.id, from, to, stepMs, end);
       return archived.length ? merged(set, archived, end, grids?.[set.id] ?? 0) : set;
     });
-    return { ...frame, instruments };
+    return { ...frame, instruments, ...(this.#coming(level) ? { partial: true } : {}) };
+  }
+
+  /** Whether files of this level the page does not hold yet are on their way, or have come and are still to be said (`onChange`). */
+  #coming(level: number): boolean {
+    if (this.#pending.has(level)) return true;
+    for (const url of [...this.#flying, ...this.#queue]) if (this.#ranges.get(url)?.level === level && !this.#held.has(url)) return true;
+    return false;
   }
 
   /** The files that hold [lo, hi) at this level, decoded afresh: complete packs, or the head for the pack under way (the rest are fetched). */
@@ -362,25 +371,46 @@ export const MAX_REBIN_BINS = 200_000;
 
 /**
  * A window recorded on another grid, on `step`'s: each bin's USD shared among the bins it overlaps, in proportion (as the recorder shares a
- * level among bins), so the total is kept. Only where a book's grid changed (rare: the service moves a book only when its price has gone two
- * 1-2-5 steps away); the shares are an estimate. Bounded for any input: grids too far apart, or a result too large, give an empty window.
+ * level among bins), so the total is kept. Where a book's grid is not the page's: every window of a coin whose price has crossed a 1-2-5 step (the service moves
+ * a book only when its price has gone two away, a page picks by the price it opens on); the shares are an estimate. Bounded for any input: grids too far apart, or a result too large, give an empty window.
  */
 export function rebin(c: { bins: Int32Array; bid: Float32Array; ask: Float32Array; step: number }, step: number): { bins: Int32Array; bid: Float32Array; ask: Float32Array } {
-  const empty = { bins: new Int32Array(0), bid: new Float32Array(0), ask: new Float32Array(0) }, s0 = c.step, ratio = s0 / step;
-  if (!(Number.isFinite(ratio) && ratio > 0 && ratio <= MAX_REBIN_RATIO && 1 / ratio <= MAX_REBIN_RATIO)) return empty;
-  const bid = new Map<number, number>(), ask = new Map<number, number>();
-  for (let i = 0; i < c.bins.length; i++) {
-    const lo = c.bins[i]! * s0, hi = lo + s0;
+  const s0 = c.step, ratio = s0 / step, n = c.bins.length;
+  if (!(Number.isFinite(ratio) && ratio > 0 && ratio <= MAX_REBIN_RATIO && 1 / ratio <= MAX_REBIN_RATIO)) return noBins();
+  // The bins ascend, so the shares land on bins that ascend too: one pass, no map and no sort. (In maps and a sort a view over weeks of eleven
+  // books took the page's thread 3 to 4 s at a time: ETH fell to where a page records on 0.2 while the service's windows are on 0.5.)
+  let at = scratch(Math.min(MAX_REBIN_BINS + 1, n * (Math.ceil(ratio) + 1)));
+  let count = 0;
+  for (let i = 0; i < n; i++) {
+    const lo = c.bins[i]! * s0, hi = lo + s0, b = c.bid[i]!, a = c.ask[i]!;
     const first = Math.floor(lo / step), last = Math.ceil(hi / step) - 1;
-    if (!(Number.isFinite(first) && Number.isFinite(last)) || last - first > MAX_REBIN_RATIO + 1) return empty;
+    if (!(Number.isFinite(first) && Number.isFinite(last)) || last - first > MAX_REBIN_RATIO + 1) return noBins();
     for (let k = first; k <= last; k++) {
       const share = (Math.min(hi, (k + 1) * step) - Math.max(lo, k * step)) / s0;
       if (!(share > 1e-12)) continue;
-      bid.set(k, (bid.get(k) ?? 0) + c.bid[i]! * share);
-      ask.set(k, (ask.get(k) ?? 0) + c.ask[i]! * share);
+      // A bin already begun (two source bins share it); rounding at an edge can reach one before the newest.
+      let j = count - 1;
+      while (j >= 0 && at.bins[j]! > k) j--;
+      if (j >= 0 && at.bins[j] === k) { at.bid[j]! += b * share; at.ask[j]! += a * share; continue; }
+      if (j !== count - 1) continue;
+      if (count >= at.bins.length) at = scratch(at.bins.length * 2, at, count);
+      at.bins[count] = k; at.bid[count] = b * share; at.ask[count] = a * share; count++;
     }
-    if (bid.size > MAX_REBIN_BINS) return empty;
+    if (count > MAX_REBIN_BINS) return noBins();
   }
-  const keys = [...bid.keys()].sort((a, b) => a - b);
-  return { bins: Int32Array.from(keys), bid: Float32Array.from(keys, k => bid.get(k)!), ask: Float32Array.from(keys, k => ask.get(k)!) };
+  return { bins: at.bins.slice(0, count), bid: Float32Array.from(at.bid.subarray(0, count)), ask: Float32Array.from(at.ask.subarray(0, count)) };
+}
+
+interface Scratch { bins: Int32Array; bid: Float64Array; ask: Float64Array }
+/** A window with nothing in it: grids too far apart. */
+const noBins = (): { bins: Int32Array; bid: Float32Array; ask: Float32Array } => ({ bins: new Int32Array(0), bid: new Float32Array(0), ask: new Float32Array(0) });
+let held: Scratch = { bins: new Int32Array(0), bid: new Float64Array(0), ask: new Float64Array(0) };
+/** Room for `size` bins, the one kept between windows or a larger one (with the `count` of `from` copied over). */
+function scratch(size: number, from?: Scratch, count = 0): Scratch {
+  if (held.bins.length < size) {
+    const next: Scratch = { bins: new Int32Array(size), bid: new Float64Array(size), ask: new Float64Array(size) };
+    if (from) { next.bins.set(from.bins.subarray(0, count)); next.bid.set(from.bid.subarray(0, count)); next.ask.set(from.ask.subarray(0, count)); }
+    held = next;
+  }
+  return held;
 }

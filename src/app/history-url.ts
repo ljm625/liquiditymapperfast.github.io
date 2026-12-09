@@ -1,16 +1,21 @@
-/**
- * Where the recorded history is read (hlm-history behind a Cloudflare tunnel, 2026-11-02; on this site's own domain since 2026-11-22, the
- * hiverust.dev name serving the same files until older pages are gone): the address of the coin's folder, with `latest.json` and one file
- * per hour under it. Empty means no service: the page records what it sees from the moment it opens, as it always did.
- */
-export const HISTORY_BASE = 'https://history.liquiditymapper.com/v1';
+import { resolveConfiguredUrl, resolveLoopbackUrl } from './env-url.ts';
+import { RECORDED_COINS } from './recorded-coins.ts';
+export { RECORDED_COINS } from './recorded-coins.ts';
+
+/** Default public history base (overridable at build time via `VITE_HISTORY_BASE`, or `''`/`off` for exchange-only builds). */
+export const DEFAULT_HISTORY_BASE = 'https://history.liquiditymapper.com/v1';
 
 /**
- * The coins the service records (its folders are named by them, in lower case): BTC with its books and trade side, the others their trade
- * side only (flow, liquidations, open interest, large trades). The same list as hlm-history's `alt_coins` (config/hlm-history.production.json),
- * the twenty most traded after BTC when it was set (2026-11-02).
+ * Where the recorded history is read (the history recorder behind a Cloudflare tunnel, 2026-11-02; on this site's own domain since 2026-11-22):
+ * the address of the coin's folder, with `latest.json` and one file per hour under it. Empty means no service: the page records what it sees
+ * from the moment it opens, as it always did.
  */
-export const RECORDED_COINS: readonly string[] = ['BTC', 'ETH', 'SOL', 'ZEC', 'HYPE', 'PEPE', 'XRP', 'NEAR', 'TRUMP', 'XPL', 'LIT', 'UNI', 'DOGE', 'BNB', 'PUMP', 'AAVE', 'ENA', 'LINK', 'WLD', 'TRX', 'SUI'];
+export const HISTORY_BASE = resolveConfiguredUrl(
+  typeof import.meta.env === 'object' ? import.meta.env.VITE_HISTORY_BASE : undefined,
+  DEFAULT_HISTORY_BASE,
+  { stripTrailingSlash: true },
+);
+
 /**
  * Whether the public address serves the other coins' folders: the tunnel's route passes every coin's folder since 2026-11-02
  * (hlm-history docs/DEPLOY.md). `false` sends the other coins back to a local stand-in only.
@@ -27,12 +32,8 @@ export function historyUrl(coin: string, search: string = typeof location === 'u
   const folder = `/${coin.toLowerCase()}`;
   const asked = new URLSearchParams(search).get('history');
   if (asked === 'off') return '';
-  if (asked) {
-    try {
-      const url = new URL(asked);
-      if ((url.protocol === 'http:' || url.protocol === 'https:') && (url.hostname === 'localhost' || url.hostname === '127.0.0.1')) return url.href.replace(/\/+$/, '').replace(/(\/v1)\/[^/]+$/, '$1') + folder;
-    } catch { /* not a URL: the configured address stands */ }
-  }
+  const local = resolveLoopbackUrl(asked, { stripTrailingSlash: true });
+  if (local) return local.replace(/(\/v1)\/[^/]+$/, '$1') + folder;
   // No service configured (HISTORY_BASE ''), or one that does not serve this coin yet: off, unless a local one stands in above.
   return HISTORY_BASE && (coin === 'BTC' || OTHER_COINS_SERVED) ? HISTORY_BASE + folder : '';
 }

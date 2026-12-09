@@ -1,10 +1,11 @@
 import type { AppState, Market, Scope } from './store.ts';
+import type { Kind } from './types.ts';
 import type { LiveBook } from './wire.ts';
 import { t } from './i18n.ts';
 
+export type { Kind };
 export const SCOPE_OPTIONS: readonly (readonly [Scope, string])[] = [['all', t('Both')], ['spot', t('Spot')], ['perp', t('Perp')]];
 
-export type Kind = 'spot' | 'perp';
 const kinds = new WeakMap<readonly Market[], Map<string, Kind>>();
 
 /** Whether an instrument is a spot or a perpetual market (null when the market list does not say). */

@@ -34,6 +34,20 @@ export function describeItems(items: Readonly<Record<string, string>>): string {
   return parts.length ? parts.join(', ') : t('nothing but small choices');
 }
 
+/**
+ * Write everything the page keeps in this browser to one file, which the browser downloads: what it holds (`describeItems`), or null where
+ * the browser did not let the page read its storage. The panel's Save a backup, and the Run locally panel's (run-local/panel.ts).
+ */
+export function saveBackup(): string | null {
+  let items: Record<string, string>;
+  try { items = collectItems(window.localStorage); } catch { return null; }
+  const now = Date.now();
+  const url = URL.createObjectURL(new Blob([backupFile(items, now)], { type: 'application/json' }));
+  el('a', { href: url, download: `liquiditymapperfast-backup-${new Date(now).toISOString().slice(0, 10)}.json` }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  return describeItems(items);
+}
+
 export function buildBackup(body: HTMLElement, redraw: () => void, ui: BackupState): void {
   const say = (text: string, error = false): void => { ui.message = { text, error }; redraw(); };
   body.append(note(t('One file with everything this page keeps in this browser: the settings, your layouts, scripts, drawings and themes, the coin and the venues. Keep it, or open it in another browser or on another computer. The recorded market history is not in it.')));
@@ -71,13 +85,9 @@ export function buildBackup(body: HTMLElement, redraw: () => void, ui: BackupSta
     }, () => say(t('This is not a backup file.'), true));
   };
   const save = (): void => {
-    let items: Record<string, string>;
-    try { items = collectItems(window.localStorage); } catch { say(t('This browser did not let the page keep it.'), true); return; }
-    const now = Date.now();
-    const url = URL.createObjectURL(new Blob([backupFile(items, now)], { type: 'application/json' }));
-    el('a', { href: url, download: `liquiditymapperfast-backup-${new Date(now).toISOString().slice(0, 10)}.json` }).click();
-    setTimeout(() => URL.revokeObjectURL(url), 10_000);
-    say(t('Saved a backup with {what}.', { what: describeItems(items) }));
+    const what = saveBackup();
+    if (what === null) say(t('This browser did not let the page keep it.'), true);
+    else say(t('Saved a backup with {what}.', { what }));
   };
   body.append(el('div', { class: 'layout-tools' },
     button(t('Save a backup'), save, t('Write everything the page keeps in this browser to one file')),

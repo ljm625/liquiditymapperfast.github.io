@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { GROUPS, WheelNotches, holdsMark, ladderWheel, offsetKeepingPrice, priceAtRow, stepBy } from '../src/app/panes/ladder-zoom.ts';
+import { GROUPS, ROW_PX, STEP_SLACK, WheelZoom, bookFrame, holdsMark, offsetHolding, priceAtY, rowAtY, scaleRange, stepBy, stepForScale } from '../src/app/panes/ladder-zoom.ts';
 import { View } from '../src/app/view.ts';
 
 test('the zoom steps are strictly increasing so that finer and coarser are unambiguous', () => {
@@ -22,99 +22,139 @@ test('stepBy moves along the list, from a step that is off it too, and stops at 
   for (const s of GROUPS) for (const n of [-3, -1, 1, 3]) assert.ok(GROUPS.includes(stepBy(s, n)));
 });
 
-test('the price under the pointer stays on its row when the step changes, and a same-step round trip changes nothing', () => {
-  const rows = 40, half = Math.floor(rows / 2);
-  for (const mark of [100_003.4, 99_999.9, 61_250.05, 100_000]) for (const offsetRows of [-17, 0, 4]) for (const row of [0, 7, 20, 39]) for (const from of [5, 20, 100]) for (const to of [1, 2, 10, 25, 250]) {
-    const price = priceAtRow({ mark, step: from, offsetRows, rows, row });
-    assert.equal(offsetKeepingPrice({ mark, step: from, rows, row, price }), offsetRows, 'the same step gives the same offset back');
-    const next = offsetKeepingPrice({ mark, step: to, rows, row, price });
-    const bin = Math.floor(mark / to) + next + half - row;
-    assert.ok(bin * to <= price && price < (bin + 1) * to, `row ${row} still shows ${price} when grouped by ${to} (bin ${bin})`);
+test('the step for a scale: the finest whose rows are at least ROW_PX, kept within the slack so a zoom never regroups as it starts', () => {
+  for (const g of GROUPS) assert.equal(stepForScale(ROW_PX / g, 0), g, `rows of ${g} at exactly ROW_PX take ${g}`);
+  assert.equal(stepForScale(ROW_PX / 10 * 1.5, 0), 10, 'rows of 10 at 1.5x ROW_PX: still 10 (5 would be 0.75x)');
+  assert.equal(stepForScale(ROW_PX / 5 * (1 + STEP_SLACK * 1.5), 10), 5, 'once rows of 5 pass ROW_PX by the slack the finer step takes over');
+  assert.equal(stepForScale(ROW_PX / 5 * (1 + STEP_SLACK / 2), 10), 10, 'but not before');
+  assert.equal(stepForScale(ROW_PX / 5, 0), 5, 'with no step drawn yet, the finest at ROW_PX');
+  assert.equal(stepForScale(ROW_PX / 10 * (1 - STEP_SLACK / 2), 10), 10, 'zooming out, 10 stays a little below ROW_PX');
+  assert.equal(stepForScale(ROW_PX / 10 * (1 - STEP_SLACK * 2), 10), 25, 'and gives way past the slack');
+  // The automatic step 20 (off the list) stays while its rows are tall enough and no list step is clearly fine enough.
+  assert.equal(stepForScale(ROW_PX / 20, 20), 20);
+  assert.equal(stepForScale(ROW_PX / 20 * 1.6, 20), 20, 'rows of 10 would be 0.8x: 20 stays');
+  assert.equal(stepForScale(ROW_PX / 10 * 1.1, 20), 10, 'rows of 10 past the slack: the list takes over');
+  const { min, max } = scaleRange();
+  assert.equal(stepForScale(min, 0), 1000); assert.equal(stepForScale(max, 0), 0.1);
+  // A sweep in and out never flaps: each step is entered once on the way in and once on the way out.
+  for (const dir of [1, -1]) {
+    let cur = dir > 0 ? 1000 : 0.1, changes = 0;
+    for (let i = 0; i <= 2000; i++) {
+      const t = i / 2000, s = Math.exp(Math.log(dir > 0 ? min : max) + t * (Math.log(dir > 0 ? max : min) - Math.log(dir > 0 ? min : max)));
+      const next = stepForScale(s, cur); if (next !== cur) changes++; cur = next;
+      const rh = cur * s; assert.ok(rh >= ROW_PX * (1 - STEP_SLACK) - 1e-9 && rh <= ROW_PX * 2.5 * (1 + STEP_SLACK) + 1e-9, `rows ${rh.toFixed(2)} px at step ${cur}`);
+    }
+    assert.equal(changes, GROUPS.length - 1, 'one change per step boundary');
   }
 });
 
-test('wheel deltas become whole notches: a click is one, a trackpad adds up, a pause or a reversal starts over', () => {
-  const w = new WheelNotches();
-  assert.equal(w.add(100, 0), 1, 'a click scrolling down');
-  assert.equal(w.add(100, 40), 1, 'the next click right after');
-  assert.equal(w.add(-100, 80), -1, 'turning back is immediate');
-  assert.equal(w.add(120, 1000), 1, 'a click after a pause');
-  const pad = new WheelNotches(); let total = 0, t = 0;
-  for (let i = 0; i < 9; i++) total += pad.add(10, t += 16);
-  assert.equal(total, 0, 'small deltas add up and nothing happens before a notch is reached');
-  total += pad.add(10, t += 16);
-  assert.equal(total, 1, 'the hundredth pixel is the notch');
-  for (let i = 0; i < 20; i++) total += pad.add(10, t += 16);
-  assert.equal(total, 3, 'then one more per hundred pixels');
-  const small = new WheelNotches();
-  assert.equal(small.add(40, 0), 1, 'a deliberate click of a small wheel counts straight away');
-  assert.equal(small.add(0, 10), 0); assert.equal(new WheelNotches().add(3, 0), 0, 'a tiny first delta does not');
-  const flip = new WheelNotches(); flip.add(8, 0); flip.add(8, 10);
-  let back = 0;
-  for (let i = 0; i < 5; i++) back += flip.add(-20, 20 + i * 10);
-  assert.equal(back, -1, 'reversing drops what had built up the other way: five small steps back make exactly one notch');
-});
-
-/** Feed `events` (delta, time in ms) to a wheel and return the notches it gave, in order. */
-const feed = (wheel: WheelNotches, events: readonly (readonly [number, number])[]): number[] => events.map(([delta, at]) => wheel.add(delta, at)).filter(n => n !== 0);
-const clicks = (count: number, every: number, from = 0, delta = 100): [number, number][] => Array.from({ length: count }, (_, i) => [delta, from + i * every]);
-
-test('without limits a wheel gives a notch for every click as fast as they come, and merged clicks count as several (the class on its own)', () => {
-  const wheel = new WheelNotches(100, 250, 30, 40, 90); let total = 0, t = 0;
-  for (let i = 0; i < 6; i++) total += wheel.add(100, t += 20);
-  assert.equal(total, 6);
-  const plain = new WheelNotches();
-  assert.equal(plain.add(10, 0) + plain.add(10, 10) + plain.add(10, 20), 0, 'with the defaults a device that sends small deltas still needs a hundred pixels');
-  const merged = new WheelNotches(100, 250, 30, 40, 90);
-  assert.equal(merged.add(200, 0), 2); assert.equal(merged.add(300, 500), 3); assert.equal(merged.add(-200, 1000), -2);
-});
-
-test("the book's wheel: a click is a step, but a spin of the wheel is not a dozen of them", () => {
-  assert.deepEqual(feed(ladderWheel(), [[100, 0]]), [1], 'one click is one step');
-  assert.deepEqual(feed(ladderWheel(), clicks(10, 25)), [1], 'ten clicks in a quarter of a second: one step (this threw the zoom from 20 to 1000)');
-  assert.deepEqual(feed(ladderWheel(), clicks(3, 300)), [1, 1, 1], 'three deliberate clicks, 300 ms apart: three steps');
-  assert.deepEqual(feed(ladderWheel(), clicks(3, 120)), [1], 'three quick clicks, 120 ms apart: one spin, one step');
-  assert.equal(feed(ladderWheel(), clicks(40, 50)).length, 8, 'two seconds of steady spinning: at most four steps a second');
-  assert.deepEqual(feed(ladderWheel(), [...clicks(10, 25), [100, 2_000]]), [1, 1], 'a click after a pause is a step again');
-  // however many clicks the browser folded into one event, and in whatever unit the display reports them
-  assert.deepEqual(feed(ladderWheel(), [[300, 0]]), [1], 'a merged event of three clicks is one step');
-  assert.deepEqual(feed(ladderWheel(), [[1000, 0]]), [1], 'a page-sized delta is one step');
-  assert.deepEqual(feed(ladderWheel(), [[99, 0]]), [1], 'Firefox: three lines of 33');
-  for (const unit of [100, 120, 80, 66.67, 53.33]) {
-    const wheel = ladderWheel();
-    assert.deepEqual(feed(wheel, [[unit, 0]]), [1], `a lone click of ${unit}`);
-    assert.deepEqual(feed(wheel, clicks(6, 40, 1_000, unit)), [1], `six clicks of ${unit} 40 ms apart: a step at once, and the rest are the same spin`);
-    assert.deepEqual(feed(wheel, [[-unit, 1_300]]), [-1], 'turning the wheel back is not held up by the gap');
-    assert.deepEqual(feed(wheel, [[-unit, 1_340], [-unit, 1_380]]), [], 'and the clicks right after it are inside the gap');
-    assert.deepEqual(feed(wheel, [[-unit, 4_000]]), [-1], 'a click after a pause');
+test('at rest the rows are exactly the whole rows of ROW_PX from the header down, with the mark on the middle row', () => {
+  for (const [h, head] of [[700, 30], [523, 44], [400, 30], [90, 30]]) for (const mark of [85_794.3, 100_000, 61_250.05]) for (const step of [0.5, 10, 20, 250]) {
+    const f = bookFrame({ mark, step, rowH: ROW_PX, offset: 0, head, h });
+    const whole = Math.max(6, Math.floor((h - head) / ROW_PX));
+    assert.equal(f.rows, whole); assert.equal(f.y0, head); assert.equal(f.yEnd, head + whole * ROW_PX);
+    assert.equal(f.top - Math.floor(whole / 2), Math.floor(mark / step), 'the middle row holds the mark');
+    // and scrolled by whole rows it is the same grid, moved
+    const g = bookFrame({ mark, step, rowH: ROW_PX, offset: 3, head, h });
+    assert.equal(g.rows, whole); assert.equal(g.y0, head); assert.equal(g.top, f.top + 3);
   }
 });
 
-test("the book's touchpad: a gentle swipe zooms, a long swipe and its momentum are a few steps, and nothing is left to trickle out afterwards", () => {
-  const gentle = ladderWheel(); let total = 0, t = 0;
-  for (const d of [2, 3, 5, 7, 9, 8, 6, 4, 3, 2]) total += gentle.add(d, t += 16);   // 49 px in all
-  assert.equal(total, 1, 'one step for a swipe of about fifty pixels');
-  const flick = ladderWheel(); let steps = 0; t = 0;
-  for (let i = 0; i < 60; i++) steps += flick.add(20, t += 8);                      // 1200 px in about half a second
-  assert.ok(steps >= 1 && steps <= 2, `a flick of half a second: ${steps} (about three steps a second at most)`);
-  const swipe = ladderWheel(); const got: number[] = [];
-  for (let i = 0; i < 80; i++) { const n = swipe.add(Math.max(1, Math.round(14 * Math.exp(-i / 30))), i * 16); if (n) got.push(n); } // a swipe and its momentum, 1.3 s
-  assert.ok(got.length >= 2 && got.length <= 4, `a long swipe with momentum: ${got.length} steps (it made six and went to the end of the list before)`);
-  assert.deepEqual(feed(swipe, [[3, 3_000], [3, 3_016], [3, 3_032]]), [], 'nothing was banked: after a pause the next swipe starts from nothing again');
-  const back = ladderWheel(); feed(back, [[20, 0], [20, 10], [20, 20]]);
-  assert.ok(back.add(-20, 30) <= 0 && back.add(-30, 40) <= 0, 'turning round never gives a notch the old way');
-  const turn = ladderWheel(); feed(turn, [[40, 0], [40, 10], [40, 20]]);
-  assert.deepEqual(feed(turn, [[-40, 100], [-40, 110], [-40, 120]]), [-1], 'turning back is a step at once (after the fifty pixels it takes), inside the gap');
+test('taller rows: the frame covers the header to the foot, and the price at a height is the bins the rows show there', () => {
+  for (const rowH of [17, 20.3, 33.7, 42]) for (const offset of [0, 2.37, -5.5]) {
+    const mark = 85_794.3, step = 5, head = 30, h = 640;
+    const f = bookFrame({ mark, step, rowH, offset, head, h });
+    assert.ok(f.y0 <= head + 1e-9 && f.y0 > head - rowH, 'the first row starts at or above the header');
+    assert.ok(f.y0 + f.rows * rowH >= f.yEnd - 1e-9 && f.y0 + (f.rows - 1) * rowH < f.yEnd, 'the last row reaches the foot');
+    for (let r = 0; r < f.rows; r++) {
+      const mid = f.y0 + (r + 0.5) * rowH, price = priceAtY({ mark, step, rowH, offset, yc: f.yc, y: mid });
+      assert.ok(Math.abs(price - (f.top - r + 0.5) * step) < 1e-6, `row ${r} shows bin ${f.top - r}`);
+    }
+  }
 });
 
-test('zooming about the current price leaves the book centred on it at every step, so the zoom swells the book instead of sliding it', () => {
-  const rows = 40, row = Math.floor(rows / 2);
-  for (const mark of [85_794, 100_003.4, 61_250.05, 99_999.9]) for (const from of [5, 50, 250]) for (const to of GROUPS) {
-    assert.equal(offsetKeepingPrice({ mark, step: to, rows, row, price: mark }), 0, `mark ${mark} stays on the middle row when grouped by ${to} (from ${from})`);
+test('a zoom about a height holds that price there across a regroup, and about the mark keeps the mark on its line', () => {
+  const mark = 85_794.3, head = 30, h = 640, f = bookFrame({ mark, step: 10, rowH: ROW_PX, offset: 0, head, h });
+  for (const y of [head + 5, 200, f.yc, 600]) {
+    const price = priceAtY({ mark, step: 10, rowH: ROW_PX, offset: 0, yc: f.yc, y });
+    for (const [step, rowH] of [[10, 30], [5, 17.5], [2, 19], [1, 40], [25, 18]] as const) {
+      const offset = offsetHolding({ mark, step, rowH, price, y, yc: f.yc });
+      assert.ok(Math.abs(priceAtY({ mark, step, rowH, offset, yc: f.yc, y }) - price) < 1e-6, `price ${price} held at ${y} px grouped by ${step}`);
+    }
   }
-  // About a pointer high in the book the same zoom moves the mark off the middle: that is what the pointer anchor is for.
-  const price = priceAtRow({ mark: 85_794, step: 50, offsetRows: 0, rows, row: 5 });
-  assert.notEqual(offsetKeepingPrice({ mark: 85_794, step: 5, rows, row: 5, price }), 0);
+  // Holding the mark: offset 0 puts it in the middle row's bin at every step and height.
+  for (const step of GROUPS) for (const rowH of [17, 25, 42]) {
+    const g = bookFrame({ mark, step, rowH, offset: 0, head, h }), at = priceAtY({ mark, step, rowH, offset: 0, yc: g.yc, y: g.yc });
+    assert.equal(Math.floor(at / step), Math.floor(mark / step));
+  }
+});
+
+test('the row at a height is the row drawn there: rows start on whole pixels, so a point above a rounded edge belongs to the row above it', () => {
+  // Rows of 22.3 px from 3.7: every pixel's row agrees with the rows as drawn (`Math.round(y0 + r * rowH)` to the next row's start).
+  const y0 = 3.7, rowH = 22.3;
+  for (let y = 4; y < 400; y++) {
+    const r = rowAtY(y, y0, rowH);
+    assert.ok(Math.round(y0 + r * rowH) <= y && y < Math.round(y0 + (r + 1) * rowH), `y ${y} in row ${r}`);
+  }
+  // Sol's case: an edge at 81.319 drawn at 81, so the pixel 81 is the lower row, not the one the fraction gives.
+  assert.equal(rowAtY(81, 81.319 - 3 * 20, 20), 3);
+  // At rest (whole rows of ROW_PX) it is the plain division.
+  for (let y = 40; y < 300; y += 3) assert.equal(rowAtY(y, 40, ROW_PX), Math.floor((y - 40) / ROW_PX));
+});
+
+test("the wheel: a click is a small zoom spread over a few frames, never a step of the list", () => {
+  const w = new WheelZoom(), cur = Math.log(1);
+  const goal = w.add(100, cur);
+  assert.ok(Math.abs(goal - cur + Math.log(1.2)) < 1e-9, 'a click down zooms out by 1.2x');
+  let x = cur, frames = 0, prev = 0;
+  for (let next = w.advance(x, 16); next !== null; next = w.advance(x, 16)) {
+    const move = Math.abs(next - x); if (frames > 0 && next !== goal) assert.ok(move <= prev + 1e-12, 'each frame moves less than the one before (eased; the last snaps onto the goal)');
+    prev = move; x = next; frames++;
+  }
+  assert.ok(frames >= 3 && frames <= 40, `${frames} frames`); assert.equal(x, goal);
+});
+
+test('the wheel: a free spin is bounded by the rate, turning back is immediate, and nothing is banked after a pause', () => {
+  const w = new WheelZoom();
+  let x = 0;
+  // 60 clicks folded into fast events over one second (a free-spinning wheel)
+  for (let i = 0; i < 60; i++) { w.add(300, x); const n = w.advance(x, 16.7); if (n !== null) x = n; }
+  assert.ok(-x <= w.rate * 1.01 + 1e-9, `one second moved ${(-x).toFixed(3)} log units, the rate is ${w.rate.toFixed(3)}`);
+  assert.ok(w.goal - x >= -w.lead - 1e-9, 'the goal never runs further ahead than the lead');
+  // turn back: the goal starts from where the book is, not from the banked goal
+  const before = x; w.add(-100, x);
+  assert.ok(w.goal > before, 'turning back zooms in at once');
+  const n = w.advance(x, 16); assert.ok(n !== null && n > before, 'the very next frame goes the new way');
+  // a pause: the book reaches the goal and the wheel stops; the next click starts from there
+  let y = n!; for (let k = 0; k < 400; k++) { const m = w.advance(y, 16); if (m === null) break; y = m; }
+  assert.equal(w.active, false);
+  assert.ok(Math.abs(w.add(100, y) - (y - Math.log(1.2))) < 1e-9, 'one click after a pause is one click');
+});
+
+test('the wheel: a touchpad zooms in proportion and one event, however large, moves the goal by a bounded amount', () => {
+  const a = new WheelZoom(), b = new WheelZoom();
+  const small = a.add(4, 0), large = b.add(40, 0);
+  assert.ok(Math.abs(large / small - 10) < 1e-9, 'ten times the delta, ten times the zoom');
+  const c = new WheelZoom(); assert.ok(Math.abs(c.add(5000, 0) + c.maxEvent) < 1e-12, 'a huge event is capped');
+  const d = new WheelZoom(); assert.equal(d.add(100, 0, -0.05, 1), -0.05, 'the goal stays within the scale range');
+  assert.equal(new WheelZoom().add(0, 0.3), 0.3, 'no delta, no change');
+});
+
+test('a drag through the whole range moves the rows smoothly: the price under a fixed height changes by less than a row per pixel', () => {
+  // Simulate the pane's drag: scale doubles per 90 px; the step follows with hysteresis; the price at the anchor height stays put.
+  const mark = 85_794.3, head = 30, h = 640, range = scaleRange();
+  let step = 20, rowH = ROW_PX, offset = 0;
+  const f0 = bookFrame({ mark, step, rowH, offset, head, h }), y = 450;
+  const price = priceAtY({ mark, step, rowH, offset, yc: f0.yc, y }), s0 = rowH / step;
+  let lastPx = Number.NaN;
+  for (let px = -600; px <= 600; px += 1) {
+    const s = Math.max(range.min, Math.min(range.max, s0 * 2 ** (px / 90)));
+    step = stepForScale(s, step); rowH = step * s;
+    offset = offsetHolding({ mark, step, rowH, price, y, yc: f0.yc });
+    assert.ok(Math.abs(priceAtY({ mark, step, rowH, offset, yc: f0.yc, y }) - price) < 1e-6);
+    const pxPerUsd = s; if (!Number.isNaN(lastPx)) assert.ok(pxPerUsd / lastPx < 1.01 && lastPx / pxPerUsd < 1.01, 'one pixel of drag changes the scale by under 1 %');
+    lastPx = pxPerUsd;
+  }
 });
 
 test('a zoom holds the mark while the book is centred on it, the price under the pointer once it is not or with Alt held', () => {
@@ -123,20 +163,6 @@ test('a zoom holds the mark while the book is centred on it, the price under the
   assert.equal(holdsMark({ offsetRows: -1, alt: false, mark: 84_000 }), false);
   assert.equal(holdsMark({ offsetRows: 0, alt: true, mark: 84_000 }), false, 'Alt asks for the pointer');
   assert.equal(holdsMark({ offsetRows: 0, alt: false, mark: 0 }), false, 'no price yet');
-});
-
-test('a drag that holds the mark keeps the book centred as the mark moves between steps; a mark captured at the start does not', () => {
-  const rows = 64, row = Math.floor(rows / 2), startMark = 84_203.4;
-  // the mark drifts by BTC's usual few dollars while the hand drags the price column through the finest steps
-  for (const [mark, step] of [[84_203.4, 20], [84_206.1, 10], [84_209.8, 5], [84_214.2, 2], [84_221.7, 1], [84_233.3, 0.5]] as const) {
-    assert.equal(offsetKeepingPrice({ mark, step, rows, row, price: mark }), 0, `the live mark at step ${step}: centred`);
-  }
-  const stale = offsetKeepingPrice({ mark: 84_221.7, step: 1, rows, row, price: startMark });
-  assert.ok(Math.abs(stale) >= 10, `the price captured at the start leaves the book ${stale} rows off the middle`);
-  // and about a pointer 8 rows below the middle, the mark leaves the screen at the finest step: why the mark is what a centred zoom holds
-  const price = priceAtRow({ mark: startMark, step: 20, offsetRows: 0, rows, row: row + 8 });
-  const offset = offsetKeepingPrice({ mark: startMark, step: 1, rows, row: row + 8, price });
-  assert.ok(Math.abs(offset) > rows / 2, `offset ${offset} rows: the mark is gone from a book of ${rows} rows`);
 });
 
 test('the map zooms its price axis about the current price when asked to: the price stays on the same row however far it is zoomed', () => {

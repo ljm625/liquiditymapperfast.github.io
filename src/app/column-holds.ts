@@ -61,6 +61,20 @@ export function columnStepFor(view: Pick<Bounds, 't0' | 't1'>, widthPx: number, 
   return beforeDay && (!live || liveToo) ? archiveStepMs : step;
 }
 
+/** The overview's columns over the whole of the long history (`overviewStep`), at most. */
+export const OVERVIEW_COLUMNS = 128;
+/** The long history's coarsest level (the service builds none past it). */
+const ARCHIVE_MAX_STEP_MS = 4096 * MINUTE;
+/**
+ * The step of the long history's overview: the whole of it from `first` in a file or two (`OVERVIEW_COLUMNS` columns at most), drawn while a
+ * zoom out waits for the columns it asks for.
+ */
+export function overviewStep(first: number, now: number, archiveStepMs = ARCHIVE_MIN_STEP_MS): number {
+  let step = archiveStepMs;
+  while (step < ARCHIVE_MAX_STEP_MS && (now - first) / step > OVERVIEW_COLUMNS) step *= 2;
+  return step;
+}
+
 /** The window of whole steps a view may move into: half its span further each way. A window cut by the question would be kept as the part of it that was asked for. */
 export function columnReach(view: Bounds, stepMs: number): { from: number; to: number } {
   const span = view.t1 - view.t0;
@@ -91,6 +105,15 @@ export class ColumnHolds {
     return true;
   }
 
+  /** How much of [t0, t1) these instruments' columns at this step were asked for, 0 to 1 (over them all). */
+  share(ids: readonly string[], t0: number, t1: number, stepMs: number): number {
+    const held = this.#steps.get(stepMs);
+    if (!held || !ids.length || !(t1 > t0)) return 0;
+    let sum = 0;
+    for (const id of ids) { const hold = held.get(id); if (hold) sum += Math.max(0, Math.min(hold.to, t1) - Math.max(hold.from, t0)) / (t1 - t0); }
+    return sum / ids.length;
+  }
+
   /**
    * What to ask the source for the view at this step, the refreshes first. `now`: the source's clock, `clock` the page's; `stale`: the clock
    * says new minutes may have been recorded. An instrument held for the view is left alone unless stale, and then asked from where it settled
@@ -108,7 +131,11 @@ export class ColumnHolds {
       if (seen.has(id)) continue;
       seen.add(id);
       const hold = held?.get(id);
-      if (!hold || hold.from > view.t0 || hold.to < view.t1 || clock - hold.whole >= COLUMNS_FULL_EVERY_MS) { add(wholes, id, reach.from, Math.min(now + MINUTE, reach.to), false); continue; }
+      if (!hold || hold.from > view.t0 || hold.to < view.t1 || clock - hold.whole >= COLUMNS_FULL_EVERY_MS) {
+        const end = Math.min(now + MINUTE, reach.to);
+        if (reach.from < end) add(wholes, id, reach.from, end, false);
+        continue;
+      }
       if (!stale && clock - hold.asked < COLUMNS_BEHIND_MS) continue;
       const end = Math.min(now + MINUTE, hold.to);
       if (hold.settled < end) add(tails, id, hold.settled, end, true);
@@ -189,13 +216,14 @@ export class ColumnHolds {
 
   /**
    * Forget the steps beyond `COLUMN_STEPS_HELD`, least recently wanted first, never the one being loaded, the one drawn or the one the view
-   * wants now (a zoom since the load began). Returns what to tell the worker to forget.
+   * wants now (a zoom since the load began), and besides them the long history's overview (`overview`, its step). Returns what to tell the
+   * worker to forget.
    */
-  evict(loading: number, drawn: number, wanted: number): ColumnDrop[] {
+  evict(loading: number, drawn: number, wanted: number, overview = 0): ColumnDrop[] {
     const drops: ColumnDrop[] = [];
-    while (this.#steps.size > COLUMN_STEPS_HELD) {
+    while (this.#steps.size > COLUMN_STEPS_HELD + (this.#steps.has(overview) ? 1 : 0)) {
       let oldest = -1, at = Infinity;
-      for (const stepMs of this.#steps.keys()) { const used = this.#used.get(stepMs) ?? 0; if (stepMs !== loading && stepMs !== drawn && stepMs !== wanted && used < at) { oldest = stepMs; at = used; } }
+      for (const stepMs of this.#steps.keys()) { const used = this.#used.get(stepMs) ?? 0; if (stepMs !== loading && stepMs !== drawn && stepMs !== wanted && stepMs !== overview && used < at) { oldest = stepMs; at = used; } }
       if (oldest < 0) break;
       this.#steps.delete(oldest); this.#used.delete(oldest);
       drops.push({ stepMs: oldest, ids: null });

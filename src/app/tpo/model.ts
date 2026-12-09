@@ -1,5 +1,5 @@
 import { rowOf, type ValueLevels } from '../../shared/profile.ts';
-import type { CandleRow } from '../store.ts';
+import type { CandleRow } from '../types.ts';
 
 /**
  * The TPO's arithmetic, pure (tests/tpo.test.mts; the rules were measured in study TPO-1, Research_Results/tpo_agreement_20261110):

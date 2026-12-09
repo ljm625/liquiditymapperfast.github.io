@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { BookConnector, type TradeEvent } from '../src/shared/connector.ts';
-import { Engine, packColumns, type EngineTick, type OiReading, type OiStore, type VenueStatus } from '../src/shared/engine.ts';
+import { Engine, oiFetchRange, packColumns, type EngineTick, type OiReading, type OiStore, type VenueStatus } from '../src/shared/engine.ts';
 import type { BrowserVenue } from '../src/shared/venues.ts';
 import type { ValuedBook } from '../src/shared/levels.ts';
 import type { Print } from '../src/shared/prints.ts';
@@ -535,4 +535,33 @@ test('a venue read once a minute is read at the minute\'s close and filed in tha
   await run(2 * minute + 3_250, 2 * minute + 57_000);
   assert.deepEqual(hl(), [20_000, 57_000, 2 * minute + 3_000, 2 * minute + 57_000]);
   engine.stop();
+});
+
+test('oiFetchRange skips exchange HTTP pagination when in-memory recordings cover the window and clamps to the missing older slice otherwise', async () => {
+  const min = 60_000, now = 1_700_000_000_000 - (1_700_000_000_000 % min);
+  const live = Array.from({ length: 120 }, (_, i) => ({ observationTimestamp: now - (119 - i) * min, base: 100 + i }));
+  assert.equal(oiFetchRange(live, now - 100 * min, now + min, min, now), null, 'continuous live suffix covers [from, to]: 0 HTTP calls');
+  const clamped = oiFetchRange(live, now - 300 * min, now + min, min, now);
+  assert.deepEqual(clamped, { from: now - 300 * min, to: now - 119 * min + 5 * min }, 'only missing older slice fetched');
+  const withHole = [...live.slice(0, 40), ...live.slice(80)];
+  const holeRange = oiFetchRange(withHole, now - 100 * min, now + min, min, now);
+  assert.deepEqual(holeRange, { from: now - 100 * min, to: now - 39 * min + 5 * min }, 'stops before an internal gap so HTTP fills the hole');
+
+  // A ten-minute gap holds a five-minute reading of the exchange's.
+  const short = [...live.slice(0, 60), ...live.slice(70)];
+  for (const tf of [min, 5 * min]) assert.ok(oiFetchRange(short, now - 100 * min, now + min, tf, now)!.to > now - 50 * min, 'the gap is read');
+
+  const across = [{ observationTimestamp: now - 105 * min, base: 1 }, ...live.filter(r => r.observationTimestamp >= now - 96 * min)];
+  assert.ok(oiFetchRange(across, now - 100 * min, now + min, min, now), 'a gap across the start is read too');
+
+  // Engine.oi uses live recordings directly without hitting Binance HTTP when covered.
+  let httpCalls = 0;
+  const oi: OiStore = {
+    load: () => live.map(r => ({ venue: 'binance', t: r.observationTimestamp, at: r.observationTimestamp, base: r.base, sides: 1 as const })),
+    save() {}, close() {},
+  };
+  const { engine } = setup(['binance'], { now: () => now, oi, get: async () => { httpCalls++; return []; } });
+  const bars = await engine.oi('binance:BTCUSDT', min, now - 100 * min, now + min);
+  assert.equal(httpCalls, 0, 'no external openInterestHist call when live recordings already cover the window');
+  assert.ok(bars.length >= 100, `returned ${bars.length} 1m bars directly from memory`);
 });

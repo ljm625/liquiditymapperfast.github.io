@@ -153,11 +153,12 @@ export const ANCHOR_WAIT_MS = 10_000;
 /** Three resynchronisations within a minute mean the socket itself is bad. */
 const RESYNC_LIMIT = 3, RESYNC_WINDOW_MS = 60_000;
 /**
- * Coverage epochs come from one counter for every book in this thread, so a book made anew for the same instrument (a connector
- * replaced) never repeats a number an earlier one published: a reader comparing the instrument over time always sees the change.
+ * Coverage epochs come from one counter for every book in this thread (the socket-only Bybit book of shared/venues.ts too), so a book
+ * made anew for the same instrument (a connector replaced, a market moved between its two books) never repeats a number an earlier one
+ * published: a reader comparing the instrument over time always sees the change.
  */
 let coverageCount = 0;
-const nextCoverage = (): number => ++coverageCount;
+export const nextCoverage = (): number => ++coverageCount;
 
 export interface FullBookOptions {
   /** How a side is made (the connector's sides keep a sorted copy for valuation, shared/connector.ts). */

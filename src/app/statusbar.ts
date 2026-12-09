@@ -35,6 +35,39 @@ export function savingInfo(saving: SavingState): SavingInfo | null {
   }
 }
 
+/** The bar's words, by the class after `status-`, in the order the bar shows them: the bar is laid out from this list and measured from it. */
+export const STATUS_SLOTS = ['conn', 'venues', 'mark', 'rec', 'save', 'src'] as const;
+export type StatusSlot = typeof STATUS_SLOTS[number];
+/** One form a word of the bar can take, with the state it is drawn in (a state can make it bold). */
+export interface StatusForm { text: string; state: string }
+
+/** A moment to write dates with: the 28th, at 23:58, of each month of a year (their short names differ in length). */
+const sampleAt = (month: number): number => Date.UTC(2026, month, 28, 23, 58);
+/** The longest age a price shows while its feed runs: a quiet market goes a minute and more without a trade ("123,456.7 · 88 s"). */
+const QUIET_MS = 88_000;
+
+/**
+ * Every form each of the bar's words takes while the page runs, in the page's language, filled with the longest real values: a recording that
+ * has run past a day (its date said), a quiet price (its age said), the longest saving and source words. Not the words of a fault (a feed's
+ * host that does not answer, a price minutes old): those hold for as long as the fault does, and the bar's words give way to them then.
+ */
+export function statusForms(): Record<StatusSlot, StatusForm[]> {
+  const savings: Exclude<SavingState, 'starting'>[] = ['server', 'here', 'other', 'memory', 'failed'];
+  return {
+    conn: [t('live'), t('connecting'), t('reconnecting')].map(text => ({ text, state: 'live' })),
+    venues: [{ text: t('{live} of {total} venues live', { live: 88, total: 88 }), state: 'ok' }, { text: t('{live} of {total} venues live', { live: 0, total: 88 }), state: 'none' }],
+    mark: [123_456.7, 0.000_012_34].map(p => ({ text: `${fmtPrice(p)} · ${age(QUIET_MS)}`, state: 'stale' })),
+    rec: Array.from({ length: 12 }, (_, month) => ({ text: t('Recording since {time}', { time: clock(sampleAt(month), true) }), state: '' })),
+    save: savings.map(saving => { const info = savingInfo(saving)!; return { text: info.text, state: info.state }; }),
+    src: [t('Server'), t('This browser')].map(source => ({ text: t('Data: {source}', { source }), state: '' })),
+  };
+}
+
+/** The least room left between the bar's words and its buttons, beyond the bar's own gaps, for a button's word to show. */
+export const SPACER_MIN = 16;
+/** Whether a bar `have` px wide holds what needs `need` px (both measured; half a pixel for rounding). */
+export const fitsIn = (need: number, have: number): boolean => need > 0 && have > 0 && need <= have + 0.5;
+
 export interface StatusInfo {
   connection: { text: string; state: 'live' | 'down' };
   venues: { text: string; tip: string; state: 'ok' | 'some' | 'none' } | null;
@@ -69,17 +102,43 @@ export class StatusBar {
   readonly controls = el('span', { class: 'status-controls' });
   /** Where the notice that a newer version of the page is out goes on a desktop screen (update-notice.ts, placed by the toolbar). */
   readonly notices = el('span', { class: 'status-notices' });
-  #connection = el('span', { class: 'status-item status-conn' });
-  #venues = el('span', { class: 'status-item status-venues' });
-  #mark = el('span', { class: 'status-item status-mark' });
-  #recording = el('span', { class: 'status-item status-rec' });
-  #saving = el('span', { class: 'status-item status-save' });
-  #source = el('span', { class: 'status-item status-src' });
+  #items = Object.fromEntries(STATUS_SLOTS.map(slot => [slot, el('span', { class: `status-item status-${slot}` })])) as Record<StatusSlot, HTMLSpanElement>;
+  #connection = this.#items.conn;
+  #venues = this.#items.venues;
+  #mark = this.#items.mark;
+  #recording = this.#items.rec;
+  #saving = this.#items.save;
+  #source = this.#items.src;
   #entries: readonly VenueEntry[] = [];
   #written = new Map<Element, string>();
 
   constructor(private kind: 'server' | 'browser') {
-    this.root.append(this.#connection, this.#venues, this.#mark, this.#recording, this.#saving, this.#source, this.notices, el('span', { class: 'spacer' }), this.controls);
+    this.root.append(...STATUS_SLOTS.map(slot => this.#items[slot]), this.notices, el('span', { class: 'spacer' }), this.controls);
+  }
+
+  /**
+   * How wide the bar must be to show every word at its longest (`statusForms`) beside `controls`, a copy of its buttons as they would be, with
+   * `SPACER_MIN` between them. Measured on a hidden copy of the bar beside it, laid out by the same rules (the frame's fields, the theme's
+   * font, the meter at its left end), so the answer is in the bar's own pixels: each word is the widest of its forms laid over each other.
+   * 0 where the bar is not shown (a phone).
+   */
+  widest(controls: HTMLElement): number {
+    const forms = statusForms();
+    const copy = el('div', { class: 'statusbar status-measure' });
+    copy.setAttribute('aria-hidden', 'true');
+    if (this.root.querySelector(':scope > .fps-meter')) copy.append(el('span', { class: 'fps-meter' }));
+    for (const slot of STATUS_SLOTS) copy.append(el('span', { class: 'status-forms' }, ...forms[slot].map(form => {
+      const item = el('span', { class: `status-item status-${slot}`, textContent: form.text });
+      item.dataset.state = form.state;
+      return item;
+    })));
+    const room = el('span', { class: 'spacer' });
+    room.style.flex = 'none'; room.style.width = `${SPACER_MIN}px`;
+    copy.append(room, controls);
+    this.root.after(copy);
+    const width = copy.getBoundingClientRect().width;
+    copy.remove();
+    return width;
   }
 
   /**

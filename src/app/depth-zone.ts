@@ -6,10 +6,15 @@
  *   the same ring across the price at half, as the pane lights it (depth-look.ts `litWeights`);
  * - the order book: over the map's past, column by column on the price each pixel column's bands were centred on (`DepthBands.mid`), so the
  *   heat inside the ribbon is the money the band counts there, and the column read brighter;
- * - the liquidation levels: their history is not on the map, which holds the newest snapshot on the stripe right of the live edge, so the ring is
- *   shaded across the stripe from that snapshot's mark (its edges dashed while the table reads an older one, which most hovers do: the newest
- *   snapshot stands only in the last minutes), and the moment read as a slab at its own time and mark. The band is named, and its edge's price
- *   given on the axis, on the stripe's zone. Their edges are the history's bucket edges the figure was read from, not the bands asked.
+ * - the liquidation levels: their history is not on the map, whose stripe right of the live edge draws the live levels (read every 5 minutes
+ *   since 2026-11-24, a newer snapshot than the history's newest), so the ring is shaded across the stripe from the mark of the snapshot it
+ *   draws (`stripeRing`: until 2026-12-03 the history's newest, up to 2 % away in a fast hour), its edges dashed unless the table reads that
+ *   very snapshot. The moment read is a slab at the time its positions describe (`asOf`), on its mark: the pane draws a snapshot from when it
+ *   was fetched, 45 to 105 minutes after that, by when the price may have moved several percent (Karl, 2026-12-03: "there is a big gap between
+ *   the chart and the 1% range values from the depth chart, they are not centered"; at 10:05 that day the slab stood 4 % above the candle),
+ *   while at `asOf` the mark is the chart's price (that day's 49 snapshots: median 0.08 %, at most 0.7 % apart). The ring's edges run on from
+ *   it, dashed, to the column read (`momentPlace`), so the gap there says how far the price has gone since. The band is named, and its edge's
+ *   price given on the axis, on the stripe's zone. Their edges are the history's bucket edges the figure was read from, not the bands asked.
  *
  * `?depthZone=off` draws none, for comparing.
  */
@@ -27,12 +32,41 @@ export interface DepthZone {
   inner: number; outer: number;
   /** The ring's ink (the palette's bid or ask colour, as the pane draws that side) and the side across the price's. */
   ink: 'bid' | 'ask'; across: 'bid' | 'ask';
-  /** The moment read: its pixel column's start and end, and the price its bands were measured from. */
-  moment: { t0: number; t1: number; centre: number };
+  /**
+   * The moment read: its pixel column's start and end, the price its bands were measured from, and when that was the price: the levels' snapshot
+   * time (their positions as of it, often well before the column, where the slab is drawn: `momentPlace`), null for the order book (the column).
+   */
+  moment: { t0: number; t1: number; centre: number; asOf: number | null };
   /** The order book: each pixel column's centre over [t0, t1] (0 or NaN: none), the first `cut` columns only (a replay's moment). */
   ribbon: { t0: number; t1: number; w: number; mid: ArrayLike<number>; cut: number } | null;
-  /** The liquidation levels: the newest snapshot's mark, the ring shaded across the stripe from it; `strong` while the moment read is that snapshot. */
+  /** The liquidation levels: the mark of the snapshot the stripe draws, the ring shaded across the stripe from it; `strong` while the moment read is that snapshot. */
   now: { centre: number; strong: boolean } | null;
+}
+
+/** A snapshot of the levels: the time its positions describe, and its mark, the price they were measured from. */
+export interface LevelsSnapshot { asOf: number; mark: number }
+
+/**
+ * The ring across the stripe: centred on the mark of the snapshot the stripe draws (`live`, the live levels), else, where it draws none (off,
+ * not read yet), on the history's newest (`newest`); `strong` while the table reads that very snapshot (`read`, the same time). Null without either.
+ */
+export function stripeRing(live: LevelsSnapshot | null, newest: LevelsSnapshot | null, read: LevelsSnapshot | null): { centre: number; strong: boolean } | null {
+  const shown = live && live.mark > 0 ? live : newest && newest.mark > 0 ? newest : null;
+  return shown ? { centre: shown.mark, strong: !!read && read.asOf === shown.asOf } : null;
+}
+
+/**
+ * Where the moment read is drawn on the map (`xOf` maps a time to x; the plot spans `xMin`..`xMax`): the slab of its column, at least `minW`
+ * wide (`momentSlab`), for the order book and for levels read at or after the column's start. Levels older than the column that draws them
+ * (`asOf` before `t0`) have the slab, as wide, centred on `asOf`, where their mark was the chart's price, and the ring's edges carried from it
+ * (from the plot's left edge where `asOf` is left of it) to the column's end. Either is null where none of it is in view.
+ */
+export function momentPlace(m: DepthZone['moment'], xOf: (t: number) => number, minW: number, xMin: number, xMax: number): { slab: { x0: number; x1: number } | null; carry: { x0: number; x1: number } | null } {
+  const c0 = xOf(m.t0), c1 = xOf(m.t1);
+  if (m.asOf === null || !(m.asOf < m.t0)) return { slab: momentSlab(c0, c1, minW, xMin, xMax), carry: null };
+  const at = xOf(m.asOf), half = (c1 - c0) / 2, slab = momentSlab(at - half, at + half, minW, xMin, xMax);
+  const x0 = Math.max(xMin, slab ? slab.x1 : at), x1 = Math.min(xMax, c1);
+  return { slab, carry: x1 > x0 ? { x0, x1 } : null };
 }
 
 /**
@@ -42,9 +76,19 @@ export interface DepthZone {
 export function sameZone(a: DepthZone, b: DepthZone): boolean {
   const ra = a.ribbon, rb = b.ribbon, na = a.now, nb = b.now;
   return a.pane === b.pane && a.source === b.source && a.side === b.side && a.inner === b.inner && a.outer === b.outer && a.ink === b.ink && a.across === b.across
-    && a.moment.t0 === b.moment.t0 && a.moment.t1 === b.moment.t1 && a.moment.centre === b.moment.centre
+    && a.moment.t0 === b.moment.t0 && a.moment.t1 === b.moment.t1 && a.moment.centre === b.moment.centre && a.moment.asOf === b.moment.asOf
     && (ra === rb || (!!ra && !!rb && ra.mid === rb.mid && ra.t0 === rb.t0 && ra.t1 === rb.t1 && ra.w === rb.w && ra.cut === rb.cut))
     && (na === nb || (!!na && !!nb && na.centre === nb.centre && na.strong === nb.strong));
+}
+
+/**
+ * The page's zone after a Depth pane drew (`zone`: the band it lit, or null), or undefined where it stays as it is: a pane lets go only of the zone
+ * it shared (each pane draws at its own times), and the page is told only when the zone changed (`sameZone`). With one band lit on the page
+ * (depth-look.ts `paneLit`), the pane that lights none never takes the map from the one that does, whichever draws first.
+ */
+export function zoneAfter(cur: DepthZone | null, pane: string, zone: DepthZone | null): DepthZone | null | undefined {
+  if (zone === null) return cur !== null && cur.pane === pane ? null : undefined;
+  return cur !== null && sameZone(cur, zone) ? undefined : zone;
 }
 
 /** Whether the page draws the zone at all (`?depthZone=off` does not). */

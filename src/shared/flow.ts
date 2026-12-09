@@ -1,4 +1,5 @@
 import type { TradeLike } from './footprint.ts';
+import { Loading } from './loading.ts';
 
 /**
  * Taker flow at one-second resolution: how many USD were bought and sold at market, per instrument, per second, and the volume-weighted
@@ -95,19 +96,29 @@ export class FlowRecorder {
   /** Trades dropped for being older than memory keeps, or for an instrument past the limit. */
   dropped = 0;
 
-  constructor(store: FlowStore | null = null, protected now: () => number = Date.now, memoryMs: number = FLOW_MEMORY_MS, storeMs: number = FLOW_STORE_MS) {
+  /**
+   * What is left of the store's minutes to read at the start: null without a store; done once the constructor has read them, unless it was
+   * told to `defer` (the server reads them in turns, `server/v2/start.mts`). Nothing is taken until they are read.
+   */
+  readonly loading: Loading<FlowMinuteRow> | null;
+
+  constructor(store: FlowStore | null = null, protected now: () => number = Date.now, memoryMs: number = FLOW_MEMORY_MS, storeMs: number = FLOW_STORE_MS, defer = false) {
     this.#store = store; this.#memoryMs = memoryMs; this.#storeMs = storeMs;
     const memoryFrom = now() - memoryMs;
-    if (store) for (const row of store.load(now() - storeMs)) {
-      if (row.buy.length !== 60 || row.sell.length !== 60) continue;
-      if (row.t < memoryFrom) { this.#keepOld(row.inst, row.t, summarise(row.buy, row.sell, i => row.px?.[i] ?? 0)); continue; }
-      const priced = row.px?.length === 60, bins = new Float64Array(priced ? BINS : BINS_WITH_UNPRICED); bins.set(row.buy, 0); bins.set(row.sell, 60);
-      // The quantity is what the price is worked back from, so a trade that arrives late for a minute read from the store still averages in.
-      if (priced) for (let i = 0; i < 60; i++) { const p = row.px![i]!; if (p > 0) bins[120 + i] = (bins[i]! + bins[60 + i]!) / p; }
-      // A minute recorded before prices were kept has none to work back from: all of its USD is unpriced, so a late trade's price is its own, not a blend with that.
-      else for (let i = 0; i < 60; i++) bins[BINS + i] = bins[i]! + bins[60 + i]!;
-      this.#of(row.inst).set(row.t, bins);
-    }
+    this.loading = store ? new Loading(store.load(now() - storeMs), row => this.#takeRow(row, memoryFrom)) : null;
+    if (!defer) this.loading?.finish();
+  }
+
+  /** One stored minute, as the start reads it: in memory from `memoryFrom`, its totals before. */
+  #takeRow(row: FlowMinuteRow, memoryFrom: number): void {
+    if (row.buy.length !== 60 || row.sell.length !== 60) return;
+    if (row.t < memoryFrom) { this.#keepOld(row.inst, row.t, summarise(row.buy, row.sell, i => row.px?.[i] ?? 0)); return; }
+    const priced = row.px?.length === 60, bins = new Float64Array(priced ? BINS : BINS_WITH_UNPRICED); bins.set(row.buy, 0); bins.set(row.sell, 60);
+    // The quantity is what the price is worked back from, so a trade that arrives late for a minute read from the store still averages in.
+    if (priced) for (let i = 0; i < 60; i++) { const p = row.px![i]!; if (p > 0) bins[120 + i] = (bins[i]! + bins[60 + i]!) / p; }
+    // A minute recorded before prices were kept has none to work back from: all of its USD is unpriced, so a late trade's price is its own, not a blend with that.
+    else for (let i = 0; i < 60; i++) bins[BINS + i] = bins[i]! + bins[60 + i]!;
+    this.#of(row.inst).set(row.t, bins);
   }
 
   #keepOld(inst: string, t: number, totals: readonly number[]): void {

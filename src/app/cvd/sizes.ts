@@ -113,23 +113,24 @@ function pricer(input: SizeInput): PriceOf | null {
  * say, as the top row starts where the flow does (review 2026-11-25: every line was drawn flat from the left edge there). With `priceOf`, in
  * coins: a bar's delta over its price, a bar without one not known.
  */
-function bandPoints(held: SizeBars, band: number, input: SizeInput, from: number, to: number, firstBar: number, priceOf: PriceOf | null): { t: number[]; v: number[] } {
+function bandPoints(held: SizeBars, band: number, input: SizeInput, from: number, to: number, firstBar: number, priceOf: PriceOf | null): { t: number[]; v: number[]; unpriced: number } {
   const { tfMs } = input, [lo, hi] = BANDS[band]!, t: number[] = [], v: number[] = [], answered = held.answered;
-  if (!answered || !Number.isFinite(firstBar)) return { t, v };
+  let unpriced = 0;
+  if (!answered || !Number.isFinite(firstBar)) return { t, v, unpriced };
   const first = Math.max(Math.floor(from / tfMs) * tfMs, Math.ceil(answered.from / tfMs) * tfMs, firstBar), last = Math.min(to, answered.to);
   let run = 0, open = false;
   for (let s = first; s < last; s += tfMs) {
     const end = s + tfMs;
     if (input.replay && end > input.now) break;
     const bar = held.bars.get(s), stats = bar?.stats, price = stats && priceOf ? priceOf(s, tfMs) : 1;
-    if (bar && (!stats || !(price > 0))) { if (open) { t.push(s); v.push(NaN); open = false; } continue; }
+    if (bar && (!stats || !(price > 0))) { if (stats) unpriced++; if (open) { t.push(s); v.push(NaN); open = false; } continue; }
     if (!open) { t.push(Math.max(s, input.t0)); v.push(run); open = true; }
     if (stats) run += (sumBox(stats.buy, lo, hi) - sumBox(stats.sell, lo, hi)) / price;
     // The bar under way ends now: its line reaches the newest moment, not the bar's end ahead of it.
     t.push(Math.min(end, input.now)); v.push(run);
     if (end > input.now) break;
   }
-  return { t, v };
+  return { t, v, unpriced };
 }
 
 /**
@@ -238,7 +239,7 @@ export function buildSizeModel(input: SizeInput): SizeModel {
       // A bar without sizes, counted once (on the first band); a bar whose price is not known breaks the line in coins too, but has its sizes.
       if (band === 0) { const end = points.t[points.t.length - 1]; if (end !== undefined) through.push(end); for (const [s, bar] of held.bars) if (!bar.stats && s + tfMs > t0 && s < t1) unknown++; }
       gross += buy + sell;
-      const lane: LaneLine = { id: `size${band}`, kind, series: null, ...line, before: 0, delta: buy - sell, gross: buy + sell, buy, sell, quiet: false };
+      const lane: LaneLine = { id: `size${band}`, kind, series: null, ...line, before: 0, delta: buy - sell, gross: buy + sell, buy, sell, quiet: false, ...(points.unpriced ? { unpriced: points.unpriced } : {}) };
       if (coins) { lane.coins = { delta: coins.buy - coins.sell, gross: coins.buy + coins.sell, buy: coins.buy, sell: coins.sell }; coinGross += coins.buy + coins.sell; }
       return [lane];
     });

@@ -1,5 +1,4 @@
-import type { Bounds } from '../view.ts';
-import { HeatGL, type HeatRenderer, type HeatStyle } from './gl.ts';
+import { HeatGL, type Bounds, type HeatRenderer, type HeatStyle } from './gl.ts';
 
 /**
  * The heatmap's renderer: WebGL2 where the browser gives the page a WebGL2 context, else the same picture on a 2D canvas (2026-11-14: on a

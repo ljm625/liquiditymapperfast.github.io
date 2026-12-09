@@ -2,7 +2,8 @@
  * The map's top strip as one system (Karl, 2026-11-21: "each layer came at a different time, so now it looks not coherent"; of three
  * proposals, same layout with one style, one grid, one grid with History in the levels panel, he chose the grid with History kept on the map,
  * where people see it). Every column beside the map has the same heading: its name on the corner tools'
- * row (the liquidation column's levels button, "Profile" for the book's column, the measure's name for a Volume profile column), then its
+ * row (the liquidation column's levels button, "Profile" for the book's column, the measure's name for a Volume profile column; under a drawn
+ * split each column's title over its own column, the levels button a settings button at the column's right end: 2026-12-03), then its
  * figures from one line under that row, 12 px a line, so the same figure stands at the same height in every column; notes come after the
  * figures. What stands there has three roles, each with one look:
  * - a control (pressed) is a map button (`styles.css`): the corner tools, the levels button, History; 26 px tall, 23 in the Bevel frame;
@@ -67,27 +68,6 @@ export const headBand = (frame: string | undefined, lines: number): number => fi
 export function liqHeading(frame: string | undefined, lines: number, history: boolean): { first: number; historyTop: number; band: number } {
   const text = headBand(frame, lines);
   return { first: firstLine(frame), historyTop: text, band: history ? text + toolsH(frame) + TOOLS_SHADOW + HEAD_GAP : text };
-}
-
-/**
- * The split's two names on the levels button, which under a drawn split is as wide as the column (`room` px, its left edge at the column's
- * inset): each name stands as far into its own sub-column as the first does into the left one (the button's inset, its border `border` and
- * its left padding `pad`), the divider on the sub-columns' own (`subX` px from the column's left edge), neither name past the divider or
- * the arrow in the button's right padding (`arrow`). Positions are from the left of the button's padding box, where its absolutely placed
- * children are measured from.
- */
-export function splitNames(o: { subX: number; room: number; border: number; pad: number; arrow: number }): { firstMax: number; divider: number; secondLeft: number; secondMax: number } {
-  const divider = o.subX - HEAD_INSET - o.border, into = HEAD_INSET + o.border + o.pad, secondLeft = divider + into;
-  return { firstMax: Math.max(0, divider - o.pad - 4), divider, secondLeft, secondMax: Math.max(0, o.room - 2 * o.border - o.arrow - secondLeft) };
-}
-/**
- * The same for any number of sub-columns (`subXs` each divider's place from the column's left edge, left to right): the first name's widest,
- * then each divider, and each later name's left and widest (the last one's up to the arrow).
- */
-export function splitNamesOf(o: { subXs: readonly number[]; room: number; border: number; pad: number; arrow: number }): { firstMax: number; dividers: number[]; lefts: number[]; maxes: number[] } {
-  const into = HEAD_INSET + o.border + o.pad, dividers = o.subXs.map(x => x - HEAD_INSET - o.border), lefts = dividers.map(d => d + into);
-  const end = o.room - 2 * o.border - o.arrow;
-  return { firstMax: Math.max(0, (dividers[0] ?? end) - o.pad - 4), dividers, lefts, maxes: lefts.map((l, i) => Math.max(0, (i < lefts.length - 1 ? dividers[i + 1]! - o.pad - 4 : end) - l)) };
 }
 
 /** What a line of a heading is: a name (whose levels), a note (what the curve leaves out), or a warning. */

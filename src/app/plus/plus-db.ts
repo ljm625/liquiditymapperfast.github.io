@@ -13,6 +13,8 @@
  * the browser closing it (site data cleared), closes this tab's connection; the next use opens it again.
  */
 
+import { plusApi, plusStorageName } from './config.ts';
+
 /** The database, its version and its one store. */
 export const PLUS_DB = 'lmf-plus', PLUS_DB_VERSION = 1, KV_STORE = 'kv';
 /** How long an open is waited for before it is reported as not answered (it goes on). */
@@ -99,7 +101,7 @@ export class PlusDb {
   #epoch = 0;
   #state: DbState = 'closed';
   #listeners = new Set<(state: DbState) => void>();
-  constructor(private readonly factory: DbFactory | null = browserFactory(), private readonly timers: Timers = realTimers, private readonly openWaitMs: number = OPEN_TIMEOUT_MS) {}
+  constructor(private readonly factory: DbFactory | null = browserFactory(), private readonly timers: Timers = realTimers, private readonly openWaitMs: number = OPEN_TIMEOUT_MS, private readonly name: string = PLUS_DB) {}
 
   get state(): DbState { return this.#state; }
   /** Told whenever `state` changes: an open that answers late, a connection closed by an upgrade elsewhere or by the browser. */
@@ -120,7 +122,7 @@ export class PlusDb {
       let request: DbOpenRequest;
       try {
         if (!this.factory) { resolve(null); return; }
-        request = this.factory.open(PLUS_DB, PLUS_DB_VERSION);
+        request = this.factory.open(this.name, PLUS_DB_VERSION);
       } catch { resolve(null); return; }
       request.onupgradeneeded = () => {
         // A throw here aborts the upgrade, and the open answers with an error.
@@ -248,11 +250,16 @@ export function readSeed(db: PlusDb, waitMs?: number): Promise<string> {
   return db.tx('readwrite', kv => seedIn(kv), waitMs);
 }
 
-let page: PlusDb | null = null;
-/** The page's one Plus database (opened on first use). */
-export function plusDb(): PlusDb { return page ??= new PlusDb(); }
+const pages = new Map<string, PlusDb>();
+/** The page's one Plus database for the active issuer scope (opened on first use; loopback `?plus=` origins are isolated). */
+export function plusDb(apiUrl: string = plusApi()): PlusDb {
+  const name = plusStorageName(PLUS_DB, apiUrl);
+  let db = pages.get(name);
+  if (!db) { db = new PlusDb(undefined, undefined, undefined, name); pages.set(name, db); }
+  return db;
+}
 /** The page's one Plus database where the browser has IndexedDB, else null (Node; a browser that hides it): then the membership is plain. */
-export function plusDbIfAny(): PlusDb | null { return browserFactory() ? plusDb() : null; }
+export function plusDbIfAny(apiUrl: string = plusApi()): PlusDb | null { return browserFactory() ? plusDb(apiUrl) : null; }
 
 // ---- Payment records and the gate (spec sections 3 and 4) ----
 

@@ -10,6 +10,8 @@ import path from 'node:path';
  */
 export default defineConfig({
   root: path.resolve('src/app'),
+  // Load `VITE_*` overrides from the repository root `.env*` files rather than `src/app/.env*`.
+  envDir: path.resolve('.'),
   base: './',
   // The public files are the app build's to copy (the Plus page's picture and the legal pages among them).
   publicDir: false,

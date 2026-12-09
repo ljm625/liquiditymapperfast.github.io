@@ -143,40 +143,42 @@ test('Shift on the chart zooms time alone, held as the wheel held it before; the
   assert.ok(scaleShift.time);
 });
 
-test('one axis at its limit stops both: the shape never changes, and the other axis is not left to go on', () => {
+test('each axis stops cleanly at its own limit without freezing the other axis (Karl, 2026-12-06: scroll zoom-out continues in time past the price ceiling)', () => {
   const day = 86_400_000;
-  // Time at its shortest span, price free: zooming in does nothing at all.
+  // Time at its shortest span, price free: time holds at 1 while price can still zoom in.
   const atMin = wheelZoom(turn({ view: { t0: 0, t1: TIME_SPAN_MS.min, p0: 76_000, p1: 78_000 } }));
-  assert.equal(atMin.time!.factor, 1); assert.equal(atMin.price!.factor, 1);
-  // Price at its narrowest, time free.
+  assert.equal(atMin.time!.factor, 1); assert.ok(atMin.price!.factor < 1);
+  // Price at its narrowest, time free: price holds at ~1 while time can still zoom in.
   const ref = priceRef(77_000, 0, 0), pMin = ref * PRICE_SPAN_SHARE.min;
   const priceMin = wheelZoom(turn({ view: { t0: 0, t1: day, p0: 77_000, p1: 77_000 + pMin } }));
-  assert.ok(Math.abs(priceMin.time!.factor - 1) < 1e-9 && priceMin.price!.factor === priceMin.time!.factor, 'a span built by adding is a hair off its limit: nothing to zoom, to a hair');
-  // Both free but time nearly at its shortest: the factor is the one time allows, applied to both.
+  assert.ok(Math.abs(priceMin.price!.factor - 1) < 1e-9 && priceMin.time!.factor < 1);
+  // Time nearly at its shortest: time clamps to its limit while price takes the full turn.
   const near = wheelZoom(turn({ deltaY: -240, view: { t0: 0, t1: TIME_SPAN_MS.min * 1.1, p0: 76_000, p1: 78_000 } }));
-  assert.ok(Math.abs(near.time!.factor - 1 / 1.1) < 1e-12 && near.price!.factor === near.time!.factor);
-  // Zooming out stops at the widest too.
+  assert.ok(Math.abs(near.time!.factor - 1 / 1.1) < 1e-12 && near.price!.factor < near.time!.factor);
+  // Zooming out: at TIME_SPAN_MS.max time stops; at PRICE_SPAN_SHARE.max price stops while time keeps zooming out.
   const widest = wheelZoom(turn({ deltaY: 100, view: { t0: 0, t1: TIME_SPAN_MS.max, p0: 76_000, p1: 78_000 } }));
-  assert.equal(widest.time!.factor, 1); assert.equal(widest.price!.factor, 1);
+  assert.equal(widest.time!.factor, 1); assert.ok(widest.price!.factor > 1);
   const wide = wheelZoom(turn({ deltaY: 100, view: { t0: 0, t1: day, p0: 0.1, p1: 0.1 + 77_000 * PRICE_SPAN_SHARE.max }, mark: 77_000 }));
-  assert.ok(Math.abs(wide.time!.factor - 1) < 1e-9 && wide.price!.factor === wide.time!.factor, 'the price span is at its widest');
+  assert.ok(Math.abs(wide.price!.factor - 1) < 1e-9, 'the price span holds at its widest');
+  assert.ok(Math.abs(wide.time!.factor - Math.exp(0.16)) < 1e-12, 'time continues zooming out smoothly past the price ceiling');
   // On the price scale alone the time limit is nothing to it.
   assert.ok(wheelZoom(turn({ region: 'scale', view: { t0: 0, t1: TIME_SPAN_MS.min, p0: 76_000, p1: 78_000 } })).price!.factor < 1);
 });
 
-test('a chart framed wider than the price limit: a turn out is held, a turn in zooms both axes as asked (review 2026-10-31)', () => {
+test('a chart framed wider than the price limit: a turn out holds price while letting time zoom out, and a turn in zooms both axes as asked', () => {
   const day = 86_400_000, wide = { t0: 0, t1: 110 * day, p0: 0.1, p1: 0.1 + 0.1 * 5.44 }, mark = 0.1;
   const out = wheelZoom(turn({ deltaY: 100, view: wide, mark, markY: 300 }));
-  assert.equal(out.time!.factor, 1); assert.equal(out.price!.factor, 1);
+  assert.equal(out.price!.factor, 1, 'price never widens past its limit');
+  assert.ok(Math.abs(out.time!.factor - Math.exp(0.16)) < 1e-12, 'time still zooms out');
   const inn = wheelZoom(turn({ deltaY: -100, view: wide, mark, markY: 300 }));
   assert.ok(inn.time!.factor < 1 && inn.time!.factor === inn.price!.factor, 'in is in');
   assert.ok(Math.abs(inn.time!.factor - Math.exp(-0.16)) < 1e-12, 'as much as the turn asks');
-  // A flat pair framed narrower than the price limit: out goes on as asked, in is held.
+  // A flat pair framed narrower than the price limit: out zooms both as asked, in holds price while letting time zoom in.
   const flat = { t0: 0, t1: day, p0: 1, p1: 1 + 0.5e-4 };
   const flatOut = wheelZoom(turn({ deltaY: 100, view: flat, mark: 1, markY: 300 }));
   assert.ok(Math.abs(flatOut.time!.factor - Math.exp(0.16)) < 1e-12 && flatOut.price!.factor === flatOut.time!.factor);
   const flatIn = wheelZoom(turn({ deltaY: -100, view: flat, mark: 1, markY: 300 }));
-  assert.equal(flatIn.time!.factor, 1); assert.equal(flatIn.price!.factor, 1);
+  assert.equal(flatIn.price!.factor, 1); assert.ok(flatIn.time!.factor < 1);
   // The price scale alone: the same rules for its own axis.
   assert.equal(wheelZoom(turn({ region: 'scale', deltaY: 100, view: wide, mark, markY: 300 })).price!.factor, 1);
 });

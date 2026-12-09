@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { HistoryStore } from '../src/server/history.mts';
+import { HistoryStore, OI_HISTORY_BOUNDED_TIME_SQL } from '../src/server/history.mts';
 import { HISTORY_DEPTH_LEVELS_PER_SIDE } from '../src/core/representation-limits.mts';
 import { logicalRetainedBytes } from '../src/core/retained-bytes.mts';
 
@@ -24,6 +24,56 @@ test('SQLite WAL history preserves OI observations and crossing provenance', () 
     }]);
     history.recordCrossing({ levelId: 'liq-1', observedAt: 3000, layer: 'liquidation', markPrice: 77000, direction: 'down', provisional: true });
     history.recordCrossing({ levelId: 'liq-1', observedAt: 3000, layer: 'liquidation', markPrice: 77000, direction: 'down', provisional: true });
+  } finally { history.close(); }
+});
+
+test('an OI window gives exactly the bars that overlap it, and SQLite reads only the window', () => {
+  const history = new HistoryStore({ filePath: ':memory:' });
+  try {
+    const MIN = 60_000, start = 1_700_000_040_000;
+    let seed = 20261204;
+    const random = (): number => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
+    };
+    const ids = ['binance:BTCUSDT', 'bybit:BTCUSDT', 'okx:BTC-USDT-SWAP'];
+    for (const id of ids) for (let minute = 0; minute < 400; minute += 1) {
+      if (random() < 0.15) continue; // minutes nobody read
+      const at = start + minute * MIN + 1 + Math.floor(random() * (MIN - 2));
+      history.recordOi({ instrumentId: id, sourceTimestamp: at, receivedAt: at + 10, base: 1_000 + minute, quality: 'native' });
+    }
+    // Each market's newest bar is still pending (recordOi writes all but the newest), the rest are in SQLite.
+    const whole = ids.map(id => history.listOi(id, { limit: 300_000 }));
+    ids.forEach((id, index) => {
+      const stored = Number(fields(history.db.prepare('SELECT COUNT(*) AS count FROM oi_bars WHERE instrument_id = ?').get(id)).count);
+      assert.equal(stored, whole[index].length - 1, `${id}: all but the newest bar stored`);
+    });
+    const overlap = (rows: readonly Record<string, unknown>[], from: number, to: number) => rows.filter(row => Number(row.end) > from && Number(row.start) < to);
+    const key = (row: Record<string, unknown>): string => `${String(row.start)}|${String(row.instrumentId)}`;
+    const windows: [number, number][] = [[start + 10 * MIN, start + 11 * MIN], [start + 399 * MIN + 5, start + 400 * MIN], [start - 5 * MIN, start + 1]];
+    for (let index = 0; index < 300; index += 1) {
+      const inside = random() < 0.7 ? 1 + Math.floor(random() * (MIN - 1)) : 0; // from inside a bar (that bar overlaps) or on its edge
+      const from = start + Math.floor(random() * 410 - 5) * MIN + inside;
+      windows.push([from, from + 1 + Math.floor(random() * 90 * MIN)]);
+    }
+    let seen = 0;
+    for (const [from, to] of windows) {
+      ids.forEach((id, index) => {
+        const expected = overlap(whole[index], from, to);
+        seen += expected.length;
+        assert.deepEqual(history.listOi(id, { from, to, limit: 300_000 }), expected, `${id} [${from}, ${to})`);
+      });
+      assert.deepEqual(history.listOi(null, { from, to, limit: 300_000 }).map(key).sort(), overlap(whole.flat(), from, to).map(key).sort(), `every market [${from}, ${to})`);
+    }
+    assert.ok(seen > 10_000, `the windows held bars (${seen})`);
+    // Both bounds on bucket_start: SQLite reads the window, not each market's history from its first bar up to `to`.
+    const plan = (sql: string): string => history.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map(row => String(fields(row).detail)).join(' | ');
+    const perMarket = plan(`SELECT * FROM oi_bars WHERE instrument_id = ? AND interval_ms = ? AND ${OI_HISTORY_BOUNDED_TIME_SQL} ORDER BY bucket_start ASC LIMIT ?`);
+    const everyMarket = plan(`SELECT * FROM oi_bars WHERE interval_ms = ? AND ${OI_HISTORY_BOUNDED_TIME_SQL} ORDER BY bucket_start ASC, instrument_id ASC LIMIT ?`);
+    assert.match(perMarket, /bucket_start>\? AND bucket_start<\?/, perMarket);
+    assert.match(everyMarket, /bucket_start>\? AND bucket_start<\?/, everyMarket);
   } finally { history.close(); }
 });
 

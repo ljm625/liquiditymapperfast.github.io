@@ -1,0 +1,168 @@
+// The launch of the tiers (wave 2, 2026-12-02): what the page says once Plus is $10 a month through Patreon. Free: the live liquidation levels,
+// the last 7 UTC days of Depth history, each trader group on its own, stops and take profits, liquidations beside stops, everything else. Plus:
+// Depth history older than that, trader groups side by side, and the +PnL positions on the chart (named as the Chart deck's button).
+// Every surface that says so is the visitor's own to open: nothing here opens by itself.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { PATREON, setPlusTiersForTests } from '../src/app/plus/config.ts';
+import { availability, joinLink, patreonOffer } from '../src/app/plus/present.ts';
+import { closeSheet, openSheet } from '../src/app/plus/sheet.ts';
+import { HELP } from '../src/app/help.ts';
+import { SECTIONS } from '../src/app/guide/content.ts';
+import { FakeElement, FakePage } from './fake-dom.mts';
+
+const read = (file: string): string => fs.readFileSync(file, 'utf8');
+/** What Plus adds besides, named as the Chart deck's button names it (positions/toggle.ts): one clause on every launch surface. */
+const POSITIONS = 'the +PnL positions on the chart';
+
+/** A membership with no Plus (no key), as the presentation reads it. */
+const nobody = { state: 'none' as const, until: null, why: '', unverified: false, pass: () => null, subscribe: () => () => {} };
+
+function sheet(tiers: boolean): { page: FakePage; done: () => void } {
+  setPlusTiersForTests(tiers);
+  const page = new FakePage(), done = page.install(), saved = globalThis.fetch;
+  globalThis.fetch = (async () => new Response('null', { status: 404 })) as typeof fetch;
+  const opener = new FakeElement('BUTTON'); page.body.append(opener);
+  openSheet(opener as unknown as HTMLElement, nobody as never);
+  return { page, done: () => { closeSheet(); globalThis.fetch = saved; done(); setPlusTiersForTests(null); } };
+}
+
+test('under the tiers the price is Plus\'s through Patreon, with the higher tier that includes it, and the way to join is Patreon\'s own page', () => {
+  setPlusTiersForTests(true);
+  try {
+    assert.equal(availability(), '$10 a month through Patreon');
+    assert.equal(patreonOffer(), 'Plus is $10 a month through Patreon. The Inner Circle tier, $100 a month, includes it.');
+    assert.equal(PATREON.join, 'https://www.patreon.com/c/KarlNiebuhr/membership');
+    const done = new FakePage().install();
+    try {
+      const a = joinLink('px-subscribe') as unknown as FakeElement;
+      assert.equal(a.getAttribute('href'), PATREON.join);
+      assert.equal(a.textContent, 'Join on Patreon');
+      assert.equal(a.getAttribute('target'), '_blank'); assert.equal(a.getAttribute('rel'), 'noopener');
+    } finally { done(); }
+  } finally { setPlusTiersForTests(null); }
+});
+
+test('the presentation under the tiers: what Plus adds by name, the offer and the join link beside a member\'s login, and what stays free', () => {
+  const { page, done } = sheet(true);
+  try {
+    const body = page.body;
+    assert.equal(body.querySelector('.px-sub')!.textContent, `The whole BTC liquidation-level history, trader groups side by side, and ${POSITIONS}.`);
+    // What Plus adds: the history (without Plus, the last 7 days), groups side by side, the positions, the trade history; stops and take profits are free now.
+    const ids = body.querySelectorAll('.px-feat h2').map(h => h.id);
+    assert.deepEqual(ids, ['px-f-history', 'px-f-groups', 'px-f-positions', 'px-f-trades']);
+    assert.match(body.querySelector('#px-f-history')!.parentElement!.textContent, /Without Plus, today and the previous 7 UTC days\./);
+    assert.match(body.querySelector('#px-f-history')!.parentElement!.textContent, /Views wider than 120 days, read as four-hour rows, are part of Plus too\./);
+    assert.match(body.querySelector('#px-f-positions')!.parentElement!.textContent, /On a computer, the chart shows the \+PnL traders' BTC positions at entry price and opening time: each dot is a position still open when its day ended\. Under the chart, the \+PnL traders' new positions, per 6 hours\. All as of the recorded snapshots\./);
+    assert.equal(body.querySelector('#px-f-groups')!.textContent, 'Trader groups side by side');
+    assert.equal(body.querySelector('#px-f-positions')!.textContent, '+PnL positions', 'the section is named as the button');
+    assert.ok(!body.textContent.includes('Stops and take profits'), 'no section sells what is free');
+    // The access card: the offer and Patreon's page, and beside them a member's login.
+    const access = body.querySelector('.px-access')!;
+    assert.equal(access.querySelector('.px-amount')!.textContent, '$10 a month'); assert.ok(access.classList.contains('px-foot'), 'always in sight');
+    assert.equal(body.querySelector('.px-terms .px-price')!.textContent, 'Plus is $10 a month through Patreon. The Inner Circle tier, $100 a month, includes it.');
+    const join = access.querySelector('.px-subscribe')!;
+    assert.equal(join.textContent, 'Join on Patreon'); assert.equal(join.getAttribute('href'), PATREON.join); assert.equal(join.getAttribute('target'), '_blank');
+    assert.equal(access.querySelector('.px-patreon h3')!.textContent, 'Already a member?');
+    assert.ok(access.querySelector('.pt-login'), 'the login');
+    assert.equal(access.querySelector('.key-in'), null, 'no key field');
+    // What stays free: by name, the map needs no account, cancelled on Patreon.
+    const trust = body.querySelector('.px-trust')!;
+    assert.equal(trust.querySelector('.px-trust-lead')!.textContent, 'Everything else stays free: the map and its tools, the live levels with stops and take profits, each trader group on its own, and today and the previous 7 UTC days of BTC liquidation-level history.');
+    assert.deepEqual(trust.querySelectorAll('.px-trust-list li').map(li => li.textContent), ['Open source', 'The map needs no account', 'Cancel anytime on Patreon']);
+    assert.ok(!/Paddle|free for now/i.test(body.textContent), 'no seller but Patreon, nothing free for now');
+  } finally { done(); }
+});
+
+test('off the tiers the presentation is as before: its three sections, no Patreon, no offer', () => {
+  const { page, done } = sheet(false);
+  try {
+    const body = page.body;
+    assert.deepEqual(body.querySelectorAll('.px-feat h2').map(h => h.id), ['px-f-history', 'px-f-layers', 'px-f-groups']);
+    assert.equal(body.querySelector('.px-sub')!.textContent, 'Full liquidation history, stops, take profits and trader groups.');
+    assert.ok(!body.textContent.includes('Patreon'));
+    assert.deepEqual(body.querySelector('.px-trust')!.querySelectorAll('.px-trust-list li').map(li => li.textContent), ['Open source', 'No account', 'Cancel anytime']);
+  } finally { done(); }
+});
+
+test('the Plus page under the tiers: the offer, the join link and "Already a member?" over the login; the strip of what stays free and Patreon\'s line in the foot', () => {
+  const source = read('src/app/plus/page.ts');
+  const section = source.slice(source.indexOf('function tiersSection()'), source.indexOf('function memberSection('));
+  assert.match(section, /\.\.\.\(on \? \[\] : \[el\('p', \{ textContent: patreonOffer\(\) \}\), el\('p', \{ class: 'actions' \}, joinLink\('go'\)\), el\('h3', \{ textContent: t\('Already a member\?'\) \}\)\]\)/);
+  assert.match(section, /patreonBox\(patreonNow\(member\), \{ id: 'plus-patreon-login' \}\)/);
+  assert.match(source, /foot\.append\(\.\.\.\(plusFree\(\) && !plusTiers\(\) \? \[\] : \[trust\(\)\]\),/);
+  assert.match(source, /plusTiers\(\) \? t\('Questions about the page: \{email\}\. Patreon takes the payments; a refund is asked for in Patreon\\'s Billing History, and the creator reviews it\.', \{ email: PLUS_CONTACT \}\)/);
+  // The sheet scrolls its body alone, never the dialog round it (the empty strip of 2026-12-07).
+  assert.doesNotMatch(read('src/app/plus/sheet.ts'), /\.scrollIntoView\(/); assert.match(read('src/app/plus/sheet.css'), /\.px-body \{ position: relative;/);
+});
+
+test('the About panel: the map needs no account, and Plus is a Patreon membership; no checkout', () => {
+  const author = read('src/app/author.ts');
+  assert.match(author, /t\('LiquidityMapperFast is free to use, and the code is open source: the map needs no account and nothing to sign up for\.'\)/);
+  assert.match(author, /nothing you do here is sent anywhere, apart from logging in to Plus and reading its files with your pass\. Plus, an optional paid part, is a Patreon membership: it pays for the servers behind the page and opens more of what they store\./);
+  assert.ok(!/checkout/.test(author));
+});
+
+test('every launch surface names the +PnL positions as the Chart deck\'s button does, and none counts what is open now', () => {
+  // The layer draws positions still open when their day ended and counts new ones per 6 hours: nothing on it is "still open" now.
+  for (const file of ['src/app/plus/present.ts', 'src/app/toolbar.ts', 'src/app/plus/index.html', 'src/app/public/terms/index.html', 'README.md', 'src/app/guide/content.ts']) {
+    const text = read(file).replace(/\s+/g, ' ');
+    assert.ok(text.includes(POSITIONS), `${file} names ${POSITIONS}`);
+    assert.ok(!/how many are still open|traders opened their BTC positions, and/.test(text), `${file} keeps the old words`);
+  }
+});
+
+test('under the tiers the +PnL positions section keeps a host for its picture beside its words, as the others do; without them there is no such section', () => {
+  for (const tiers of [true, false]) {
+    const { page, done } = sheet(tiers);
+    try {
+      const title = page.body.querySelector('#px-f-positions');
+      if (!tiers) { assert.equal(title, null); continue; }
+      const section = title!.parentElement!.parentElement!;
+      assert.ok(section.querySelector('.px-vis'), 'the picture\'s host');
+    } finally { done(); }
+  }
+  const page = read('src/app/plus/page.ts'), entry = read('src/app/plus/sheet-entry.ts');
+  for (const file of [page, entry]) assert.match(file, /mountDemo\(stage, \{ control: demoControl, tiers: plusTiers\(\) \}\)/, 'the demo\'s scenes are the tiers\' while they are on');
+  assert.match(page, /mountVisuals\(feats\.hosts, \{ tiers: plusTiers\(\) \}\)/, 'the page\'s pictures are the tiers\' while they are on');
+  assert.match(entry, /mountVisuals\(visuals, \{ tiers: plusTiers\(\) \}\)/, 'the sheet\'s pictures too');
+  assert.match(entry, /mountSide\(visuals\.groups\)/, 'a phone\'s sheet splits the Liq tab\'s ladder');
+});
+
+test('the +PnL positions\' help and guide say what a dot is and why it can stand away from the price; the guide, as of which snapshots and on which screens', () => {
+  const p = HELP.positions, help = [p.tip, ...p.body, ...(p.rows ?? []).flat(), ...(p.sections ?? []).flatMap(s => [s.title, ...s.text])].join('\n');
+  const guide = SECTIONS.find(s => s.id === 'positions')!.blocks.map(b => b.t === 'keys' ? b.rows.flat().join(' ') : (b as { text?: string }).text ?? '').join('\n');
+  for (const [name, words] of [['help', help], ['guide', guide]] as const) {
+    assert.ok(!/still hold/.test(words), `${name}: no trader is said to still hold a position`);
+    // A dot stands at the average entry price, which adding to the position moves: the question people asked of the first day's pictures.
+    assert.match(words, /average entry price/, `${name}: the average`);
+    assert.match(words, /some dots (are )?away from the price/, `${name}: the question it answers`);
+    assert.match(words, /When a trader adds to a position, its average entry price moves\. The dot moves up or down with it, but stays at the time the position was opened\./, `${name}: the answer`);
+    assert.match(words, /not where price will go/, `${name}: no forecast`);
+  }
+  // Sol r4: the day's dots are those still open at the snapshot that closes it, a few minutes after midnight UTC, and a dot stands at its
+  // recorded opening minute.
+  assert.match(guide, /still open at the snapshot that closes the day, some minutes after midnight UTC/, 'the closing snapshot');
+  assert.match(guide, /recorded opening minute/);
+  assert.match(guide, /as of the recorded snapshots/);
+  assert.match(guide, /a phone/, 'a computer\'s layer, not a phone\'s');
+  assert.match(help, /still open at the end of each UTC day \(today: at the latest snapshot\)/);
+  assert.match(help, /first seen open/);
+});
+
+test('the toolbar\'s Plus tip and the help say the split: trader groups side by side, older Depth history and the positions are Plus, the rest free', () => {
+  assert.match(read('src/app/toolbar.ts'), new RegExp(`BTC liquidation-level history from before today and the previous \\{n\\} UTC days, and ${POSITIONS.replace(/[+]/g, '\\+')}\\. Everything else stays free\\.`));
+  const words = [...HELP.liqLevels.body, ...HELP.depthPane.body].join('\n');
+  assert.ok(!/With Plus(?!, Traders is a grid)|\(Plus\)/.test(words), 'no "With Plus" over what is free');
+  assert.match(words, /Liquidations and stops, side by side, draws the liquidations beside the stops on one scale\. With Plus, Traders is a grid: tick each group, everyone, the \+PnL or the −PnL traders, for a lane of levels on the map, a profile in the column, or both/);
+  assert.match(words, /Today and the previous 7 UTC days are free; older history is part of Plus, and so are views wider than 120 days, read as four-hour rows\./);
+  assert.match(words, /A view wider than 120 days reads a row per four hours, with fewer bands: all of Log's, all of Standard's but ±15 %; a band missing there is left out\. That older history is part of Plus\./);
+});
+
+test('the Guide\'s Good to know says recordings stay in the browser and what Plus sends, never that nothing leaves the machine', () => {
+  const limits = SECTIONS.find(s => s.id === 'limits')!.blocks.flatMap(b => (b as { items?: string[] }).items ?? []).join('\n');
+  assert.ok(!/Nothing you do leaves your machine/.test(limits), 'no blanket promise');
+  assert.match(limits, /\*\*Recordings stay in your browser\*\*, and clearing the site's data erases them\./);
+  assert.match(limits, /With Plus, your browser also sends this site's Plus server a one-time claim when you log in, its key to renew its pass, and its pass to read Plus files\./);
+});

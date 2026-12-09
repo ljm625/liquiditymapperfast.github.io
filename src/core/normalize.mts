@@ -1,4 +1,8 @@
-import { isBestFirst, markBestFirst } from './sorted-levels.mts';
+import { isBestFirst, markBestFirst, mergeBestFirst } from './sorted-levels.mts';
+
+const pricePart = (pair: [number, number]): number => pair[0];
+const pairOf = (price: number, amount: number): [number, number] => [price, amount];
+
 export interface MarketNormalizationInput {
   venue?: unknown;
   exchange?: unknown;
@@ -213,25 +217,48 @@ function plainRow(row: unknown): [number, unknown] | null {
  * sortedBook(bookFromSnapshot(snapshot), { includeMetadata: true }) without the Maps and the re-sort, for the common case of a
  * snapshot whose rows are plain prices and amounts already in best-first order (every depth session emits one). Returns null
  * whenever anything needs the general path: level metadata, extra row fields, invalid, duplicate or unsorted rows.
+ *
+ * `previous` (the pairs the caller holds for the same book) lends its pairs: a row whose price and amount equal a held pair's takes that
+ * pair instead of a new one, so a message makes pairs only for the levels it changed. Pairs are never written after they are made
+ * (`applySortedDelta` shares them between versions too). A pair per level per message was one of the largest sources of what filled the
+ * old generation (the server's allocation profile, Research_Findings.md 2026-12-05). The answer is the same with or without `previous`.
  */
-export function sortedBookFromSortedSnapshot(snapshot: unknown): SortedBook | null {
+export function sortedBookFromSortedSnapshot(snapshot: unknown, previous?: { bids?: unknown; asks?: unknown } | null): SortedBook | null {
   const fields = snapshot as BookSnapshotInput;
   if (hasEntries(fields.levelMetadata?.bids) || hasEntries(fields.levelMetadata?.asks)) return null;
-  const side = (rows: unknown, descending: boolean): Array<[number, number]> | null => {
+  const side = (rows: unknown, descending: boolean, held: unknown): Array<[number, number]> | null => {
     if (rows == null) return [];
     if (!Array.isArray(rows)) return null;
     const out: Array<[number, number]> = new Array(rows.length);
-    let previous = descending ? Infinity : -Infinity;
+    const lend = Array.isArray(held) ? held as unknown[] : null, lendLength = lend ? lend.length : 0;
+    let last = descending ? Infinity : -Infinity, j = 0;
     for (let i = 0; i < rows.length; i++) {
-      const plain = plainRow(rows[i]);
-      if (!plain) return null;
-      const price = plain[0], amount = Number(plain[1]);
-      if (!Number.isFinite(price) || !Number.isFinite(amount) || (descending ? price >= previous : price <= previous)) return null;
-      previous = price; out[i] = [price, amount];
+      const row: unknown = rows[i];
+      // plainRow without its pair: a price and an amount (tuple or plain object, no other field).
+      let price: number, raw: unknown;
+      if (Array.isArray(row)) { if (row.length !== 2) return null; price = Number(row[0]); raw = row[1]; }
+      else {
+        if (row === null || typeof row !== 'object') return null;
+        for (const key in row) if (key !== 'price' && key !== 'amount') return null;
+        price = Number((row as { price?: unknown }).price); raw = (row as { amount?: unknown }).amount;
+      }
+      const amount = Number(raw);
+      if (!Number.isFinite(price) || !Number.isFinite(amount) || (descending ? price >= last : price <= last)) return null;
+      last = price;
+      // The held pairs are best-first too (when they are not, nothing is lent): step past those before this price, take an equal one.
+      let pair: [number, number] | null = null;
+      while (j < lendLength) {
+        const candidate = lend![j] as [number, number] | null;
+        const at = Array.isArray(candidate) && candidate.length === 2 ? candidate[0] : NaN;
+        if (descending ? at > price : at < price) { j++; continue; }
+        if (at === price && candidate![1] === amount) { pair = candidate; j++; }
+        break;
+      }
+      out[i] = pair ?? [price, amount];
     }
     return out;
   };
-  const bids = side(fields.bids, true), asks = side(fields.asks, false);
+  const bids = side(fields.bids, true, previous?.bids), asks = side(fields.asks, false, previous?.asks);
   return bids && asks ? { bids: markBestFirst(bids, true), asks: markBestFirst(asks, false), levelMetadata: { bids: {}, asks: {} } } : null;
 }
 
@@ -266,16 +293,9 @@ export function applySortedDelta(previous: { bids: Array<[number, number]>; asks
   };
   const merge = (base: Array<[number, number]>, updates: Map<number, number>, descending: boolean): Array<[number, number]> | null => {
     if (!isBestFirst(base, descending)) for (let i = 1; i < base.length; i++) if (!(descending ? base[i]![0] < base[i - 1]![0] : base[i]![0] > base[i - 1]![0])) return null;
-    // Edit a copy of the sorted array by binary search and splice: the cost follows the updates, not the 1,500-level book. (A walk
-    // over every level was the top server cost under load: each level is a separate heap object, so it is cache-cold per message.)
-    const out = base.slice();
-    for (const [price, amount] of updates) {
-      let lo = 0, hi = out.length; // first index at or after `price` in best-first order
-      while (lo < hi) { const mid = (lo + hi) >>> 1; if (descending ? out[mid]![0] > price : out[mid]![0] < price) lo = mid + 1; else hi = mid; }
-      const hit = lo < out.length && out[lo]![0] === price;
-      if (amount > 0) { if (hit) out[lo] = [price, amount]; else out.splice(lo, 0, [price, amount]); } else if (hit) out.splice(lo, 1);
-    }
-    if (out.length > limit) out.length = limit;
+    // Binary search and copy: the cost follows the updates, not the 1,500-level book. (A walk over every level was the top server cost under
+    // load: each level is a separate heap object, so it is cache-cold per message.)
+    const out = mergeBestFirst(base, updates, descending, pricePart, pairOf, limit);
     return markBestFirst(out, descending);
   };
   const bidChanges = changes(update.bids), askChanges = changes(update.asks);

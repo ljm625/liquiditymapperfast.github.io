@@ -8,7 +8,8 @@
  * over a membership that changed while it was asked for. A payment whose Plus is not set up waits in this browser (`paid.ts`) until it is,
  * or until a key or a receipt's membership taken here settles it. Nothing is asked by itself: loading the page never sends a request for a
  * payment's key; its "Set up Plus" does. Only a tab whose Plus database is open issues (the checkout, a payment's key, the receipt), and
- * the checkout opens only after this tab read the browser's seed (the checkout recovery, 2026-11-20).
+ * the checkout opens only after this tab read the browser's seed (the checkout recovery, 2026-11-20). Under the tiers (`PLUS_TIERS`) the section
+ * under the hero is Patreon's login instead (`tiersSection`, patreon.ts), and the way back from Patreon is read as the page loads.
  */
 import './page.css';
 import './present.css';
@@ -19,7 +20,7 @@ import { language, t } from '../i18n.ts';
 import { historyUrls, readIndex } from '../liq-history.ts';
 import { LIQ_LEVELS_URL } from '../liq-url.ts';
 import { DEFAULT_THEME, PHONE_DARK_THEME, applyTheme } from '../theme.ts';
-import { LEGAL, PADDLE, PLUS_CONTACT, offersReceipt, plusApi, plusOnSale, type PlusPrice } from './config.ts';
+import { LEGAL, PADDLE, PLUS_CONTACT, offersReceipt, plusApi, plusFree, plusOnSale, plusTiers, type PlusPrice } from './config.ts';
 import { PLUS_NAME } from './name.ts';
 import { plus, plusChannel, webPost } from './pass.ts';
 import { plusDbIfAny, readSeed } from './plus-db.ts';
@@ -31,7 +32,8 @@ import { keyEntry, type KeyEntry } from './key.ts';
 import { PaidStore, type Paid } from './paid.ts';
 import { besideMembership, cannotBuy, cannotHere, keepAgainSettling, keySettling, keyShownFor, lateText, restoreBy, setUpPayment, type Answer, type Fresh } from './page-flow.ts';
 import { drawBuyRows, drawPageParts, money, waitingButton, waitingNote } from './page-top.ts';
-import { features, hero, trust } from './present.ts';
+import { features, hero, joinLink, patreonOffer, trust } from './present.ts';
+import { onPatreon, patreonBox, patreonNow, patreonStanding, takePatreonReturn } from './patreon.ts';
 
 /** The part of Paddle's script this page uses (Paddle.js v2). */
 interface PaddleEvent { name?: string; data?: { transaction_id?: string } }
@@ -91,8 +93,8 @@ heroBox.querySelector('.px-avail')?.after(topFine);
 root.replaceChildren(el('main', { class: 'plus-page' },
   el('header', { class: 'plus-head' }, el('b', { textContent: PLUS_NAME }), el('a', { class: 'home', href: '../', textContent: 'LiquidityMapperFast' })),
   heroBox, stage, ...feats.root, rest, foot));
-mountDemo(stage, { control: demoControl });
-mountVisuals(feats.hosts);
+mountDemo(stage, { control: demoControl, tiers: plusTiers() });
+mountVisuals(feats.hosts, { tiers: plusTiers() });
 // "Activate a key" (shown while Plus is not on sale) goes to the key box; the keyboard follows once the page has scrolled there.
 cta.addEventListener('click', () => {
   const target = keyBox.input.isConnected ? keyBox.input : null;
@@ -289,12 +291,51 @@ function notOnSaleSection(): HTMLElement {
   return box;
 }
 
+/**
+ * While Plus is free (`PLUS_FREE`, owner's decision, 2026-11-24): what the page holds under the hero instead of the membership, the price and
+ * the key box. What Plus opens is in the map for everyone, so there is nothing to buy, activate or bring back here.
+ */
+function freeSection(): HTMLElement {
+  // Under the tiers what Plus opens is Patreon's again: its login stands here in place of these words (`tiersSection`).
+  if (plusTiers()) return tiersSection();
+  return el('section', { class: 'buy free' },
+    el('h2', { textContent: t('Free for now') }),
+    el('p', { textContent: t('Everything Plus opens is in the map for everyone, with no key and no payment.') }),
+    el('p', { class: 'actions' }, el('a', { class: 'go', href: '../', textContent: t('Open the map') })));
+}
+
 /** The buy rows while the page is drawn (`page-top.ts` `drawBuyRows`: the hero's and the end's), from this page's state. */
 function drawTop(buying: boolean): void {
+  // Plus is free: the hero's pill says so (`availability`), and nothing else is offered there, no price, no "Activate a key", no "Plus is on".
+  if (plusFree()) {
+    if (pricePill) pricePill.hidden = false;
+    for (const part of [onPill, cta, top, topFine, endBox]) part.hidden = true;
+    return;
+  }
   const sale = plusOnSale();
   drawBuyRows({ pricePill, onPill, cta, top, topFine }, { top: endTop, topFine: endFine, box: endBox },
     { onSale: sale, stands: member.state, buying, mode: member.mode, paidReady: paid.ready, pending: paid.list()[0], busy: state.busy !== '', tried: id => state.tried.has(id), said: buying && sale ? said('buy') : [] },
     { buy: price => { void buy(price); }, press: id => { void completed(id, 'press'); } });
+}
+
+/**
+ * Under the tiers (`PLUS_TIERS`): the section under the hero is Plus through Patreon (patreon.ts): the offer and the link to join on Patreon's
+ * own page (a new tab, on the visitor's click), then for a member where this browser stands (a key whose pass is below Plus's level reads as
+ * no Plus), what its last login came to, and "Log in with Patreon"; no key box, no receipt. Once Plus is on, the way back to the map instead
+ * of the offer.
+ */
+function tiersSection(): HTMLElement {
+  const on = patreonStanding(member) === 'on';
+  // A login this tab could not store lives in this page alone: the map is another page, so it says how to have Plus there, and offers Try
+  // again where the storage may take it yet (Sol r3, P2-2).
+  const tabOnly = on && member.unstored;
+  return el('section', { class: 'buy tiers' }, el('h2', { textContent: on ? t('Your Plus') : t('Get Plus') }),
+    ...(on ? [] : [el('p', { textContent: patreonOffer() }), el('p', { class: 'actions' }, joinLink('go')), el('h3', { textContent: t('Already a member?') })]),
+    patreonBox(patreonNow(member), { id: 'plus-patreon-login' }),
+    ...(tabOnly ? [el('p', { textContent: t('To have Plus on the map, log in with Patreon from the map itself.') })] : []),
+    ...(member.unstored && member.saveFailed ? [el('p', { class: 'said-bad', textContent: t('Plus could not be saved in this browser just now.') }),
+      el('p', { class: 'actions' }, el('button', { type: 'button', id: 'plus-keep-again', textContent: t('Try again'), onclick: () => { void keepAgainSettling(member, paid).then(() => { render(); }); } }))] : []),
+    ...(on ? [el('p', { class: 'actions' }, el('a', { class: 'go', href: '../', textContent: t('Open the map') }))] : []));
 }
 
 /** What this browser holds: whether Plus is on, until when, and the key; and a payment still waiting here when no prices are drawn (`buying`). */
@@ -407,6 +448,8 @@ function removedHereSection(): HTMLElement {
 
 /** The page under the hero: the membership, an unstored Remove, the not-on-sale section, the key and the receipt. */
 function drawRest(buying: boolean): void {
+  // Plus is free: one section says so, in place of the membership, the not-on-sale section and the key box (a key changes nothing now).
+  if (plusFree()) { rest.replaceChildren(freeSection()); return; }
   const stands = member.state;
   rest.replaceChildren(
     ...(stands !== 'none' ? [memberSection(buying)] : []),
@@ -437,10 +480,14 @@ function drawPage(): void {
   drawPageParts(member, { top: drawTop, rest: drawRest });
   // The key box left the page (Plus is on): the next time it comes back, it comes back as a fresh form.
   if (!keyBox.root.isConnected) keyBoxOut = true;
-  // What stays free and the page's foot never change: drawn once, under the rest.
-  if (!foot.childElementCount) foot.append(trust(), el('footer', {},
+  // What stays free and the page's foot never change: drawn once, under the rest. While Plus is free without the tiers everything is, nothing
+  // is paid, and nobody sells it: no strip of what stays free (with its "Cancel anytime"), and no seller to write to about a payment. Under the
+  // tiers the strip says what Plus does not add, and payments and refunds are Patreon's.
+  if (!foot.childElementCount) foot.append(...(plusFree() && !plusTiers() ? [] : [trust()]), el('footer', {},
       el('p', {}, link('../', t('Open the map')), ' · ', link(`../${LEGAL.terms}`, t('Terms')), ' · ', link(`../${LEGAL.privacy}`, t('Privacy')), ' · ', link(`../${LEGAL.refunds}`, t('Refunds'))),
-      el('p', { class: 'fine' }, t('Questions about the page: {email}. Questions about a payment go to Paddle, which sold it: paddle.net.', { email: PLUS_CONTACT }))));
+      el('p', { class: 'fine' }, plusTiers() ? t('Questions about the page: {email}. Patreon takes the payments; a refund is asked for in Patreon\'s Billing History, and the creator reviews it.', { email: PLUS_CONTACT })
+        : plusFree() ? t('Questions about the page: {email}.', { email: PLUS_CONTACT })
+          : t('Questions about the page: {email}. Questions about a payment go to Paddle, which sold it: paddle.net.', { email: PLUS_CONTACT }))));
   // A control kept through the drawing (the key box's) is the same element, with or without an id; one drawn anew is found by its id.
   const again = active && drawn(active) ? active : focus ? document.getElementById(focus.id) : null;
   if (again && drawn(again) && document.activeElement !== again) {
@@ -465,6 +512,10 @@ member.subscribe(() => { if (member.mode !== lastMode) { lastMode = member.mode;
 member.subscribe(render);
 paid.subscribe(render);
 render();
+// Under the tiers, the way back from Patreon (patreon.ts): its fragment read once and taken out of the address, its claim traded for a key, and
+// what came of it said in the section (nothing opens by itself, and the arrival's countdown is not started).
+onPatreon(render);
+void takePatreonReturn({ settled: ids => { paid.settled(ids); } });
 // Nothing is asked by itself (spec 0): a payment made here and not set up yet is read and shown with its "Set up Plus". The list is read
 // again when the page is shown again or focused (a window beside another one: Sol, code review C2-2), and when another tab says it changed.
 void settlePaid();

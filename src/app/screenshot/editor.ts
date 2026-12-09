@@ -1,5 +1,6 @@
 import { el } from '../dom.ts';
 import { isCoarse } from '../device.ts';
+import { makeDraggable } from '../drag.ts';
 import { AUTHOR } from '../author.ts';
 import { setTip } from '../tip.ts';
 import { timeZone } from '../format.ts';
@@ -266,8 +267,14 @@ function openEditor(snap: Snapshot): { close(): void } {
   const gifReady = group(resultText, ...(shareGifButton ? [shareGifButton] : []), ...(copyGifButton ? [copyGifButton] : []), saveGifButton, againButton, ...(noCopy ? [noCopy] : []));
 
   modeGroup.classList.add('shot-modes'); for (const g of [gifSetup, gifRecording, gifReady]) g.classList.add('shot-gif');
-  bar.append(modeGroup, tools, colors, widths, blockGroup, strengthGroup, historyGroup, pictureActions, gifSetup, gifRecording, gifReady, group(markButton, closeButton));
+  // The bar can be moved anywhere on the screen: by its grip, or by any part of it that is not a control (Karl, 2026-12-08).
+  const grip = el('span', { class: 'shot-grip', tip: t('Drag to move this toolbar') });
+  bar.append(grip, modeGroup, tools, colors, widths, blockGroup, strengthGroup, historyGroup, pictureActions, gifSetup, gifRecording, gifReady, group(markButton, closeButton));
 
+  const barDrag = makeDraggable(bar, {
+    grabs: target => !target.closest('button, input'), enabled: () => true,
+    size: () => { const held = bar.style.maxHeight; bar.style.maxHeight = ''; const need = bar.offsetHeight; bar.style.maxHeight = held; return { width: bar.offsetWidth, need }; },
+  });
   const syncBar = (): void => {
     for (const [t, b] of toolButtons) b.classList.toggle('on', t === tool);
     colorDots.forEach((b, i) => b.classList.toggle('on', COLORS[i] === color)); widthDots.forEach((b, i) => b.classList.toggle('on', WIDTHS[i] === width));
@@ -303,6 +310,8 @@ function openEditor(snap: Snapshot): { close(): void } {
   const place = (): void => {
     if (!sel) { bar.hidden = true; return; }
     bar.hidden = false;
+    // Moved by hand, it stays where it was put (kept whole on the screen when another tool makes it larger), whatever is selected.
+    if (barDrag.moved()) { barDrag.clamp(true); return; }
     const at = toolbarPlacement(sel, { w: bar.offsetWidth || 560, h: bar.offsetHeight || 52 }, { w: W, h: H });
     bar.style.left = `${Math.round(at.x)}px`; bar.style.top = `${Math.round(at.y)}px`;
   };

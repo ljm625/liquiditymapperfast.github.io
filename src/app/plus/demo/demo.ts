@@ -2,8 +2,11 @@
  * The Plus demo: the chart, the history scrubber, the legend, six scenes that play once by themselves, and a levels control, on made-up
  * numbers labelled as such. It keeps its own store (`store.ts`), never the app's settings, and asks nothing of the network.
  *
- * `mountDemo(host, { control })` builds it into `host`. `control(host, store)` is the levels control to put beside the chart (the app's
- * own); without it the demo uses its built-in one (`control.ts`). Either reads and writes the demo's store only.
+ * `mountDemo(host, { control, tiers })` builds it into `host`. `control(host, store)` is the levels control to put beside the chart (the app's
+ * own); without it the demo uses its built-in one (`control.ts`). Either reads and writes the demo's store only. `tiers` (the page passes
+ * `plusTiers()`): the four scenes of what Plus adds instead of the six (scenes.ts `TIERS_SCENES`), the chart's views for them (the +PnL beside
+ * the −PnL traders, the +PnL positions; `DemoView`), and a row of four scene buttons. Without it nothing of that is built: the demo is the one
+ * it always was. A view a scene set holds until another scene sets one; the person using the control goes back to the plain chart.
  *
  * Playing: the tour starts once, the first time the demo is at least 45 % in view, unless the browser asks for reduced motion; reduced
  * motion turned on while it plays by itself stops it (a tour the person started goes on, its motions instant). It pauses while the demo is
@@ -20,13 +23,13 @@ import { PLUS_NAME } from '../name.ts';
 import { FREE_HH, HH, whenData, type DemoData } from './data.ts';
 import { chartHeight, createChart } from './chart.ts';
 import { builtInControl } from './control.ts';
-import { DEMO_WIN, sameWeights, weightsOf, windowEnd, type Weights } from './model.ts';
-import { Player, idleCaption, type SceneStep } from './scenes.ts';
+import { DEMO_WIN, sameWeights, weightsOf, windowEnd, type DemoView, type Weights } from './model.ts';
+import { Player, SCENES, TIERS_SCENES, idleCaption, type SceneStep } from './scenes.ts';
 import { createDemoStore, type DemoStore } from './store.ts';
 import { add, dayLabel, sample, sv } from './svg.ts';
 
 export type DemoControl = (host: HTMLElement, store: DemoStore) => { destroy(): void };
-export interface DemoOptions { control?: DemoControl }
+export interface DemoOptions { control?: DemoControl; tiers?: boolean }
 export interface DemoHandle { destroy(): void; pause(): void }
 
 /** How long a change of choice takes on the chart. */
@@ -54,7 +57,7 @@ function icon(name: keyof typeof ICONS): SVGSVGElement {
 }
 
 export function mountDemo(host: HTMLElement, opts: DemoOptions = {}): DemoHandle {
-  const store = createDemoStore(), chart = createChart();
+  const tiers = opts.tiers === true, store = createDemoStore(), chart = createChart(tiers);
   /** The made-up numbers: here at once when an earlier mount built them, else a moment after the demo's frame has painted (`whenData`). */
   let data: DemoData | null = null;
   // One query, watched: reduced motion turned on while the demo plays stops what plays by itself (`onMotion`).
@@ -82,7 +85,7 @@ export function mountDemo(host: HTMLElement, opts: DemoOptions = {}): DemoHandle
   // Not the app's "Replay": that word names its market replay, which several languages translate as a mode (German "Wiedergabe").
   const replayBtn = node('button', 'pd-btn', icon('replay'), node('span', 'pd-lab', t('Play again')));
   replayBtn.setAttribute('aria-label', t('Play again'));
-  const scenesBox = node('div', 'pd-scenes');
+  const scenesBox = node('div', tiers ? 'pd-scenes pd-scenes-4' : 'pd-scenes');
   scenesBox.setAttribute('role', 'group'); scenesBox.setAttribute('aria-label', t('Scenes'));
   const ctlHost = node('div', 'pd-ctl');
   // The root is the container its width is measured on (a container query never styles the container itself), the grid inside it.
@@ -100,6 +103,9 @@ export function mountDemo(host: HTMLElement, opts: DemoOptions = {}): DemoHandle
   let raf = 0, dirty = true, destroyed = false;
   const live = (m: Motion | null): boolean => m !== null && m.frozen === null;
   const schedule = (): void => { if (!raf && !destroyed) raf = requestAnimationFrame(frame); };
+  /** What the chart shows beside the levels: always `one` without the tiers. */
+  let view: DemoView = 'one';
+  const showView = (to: DemoView): void => { if (to !== view) { view = to; dirty = true; schedule(); } };
   const aim = (to: Weights, byTour: boolean): void => {
     if (sameWeights(target, to)) return;
     target = to;
@@ -167,9 +173,10 @@ export function mountDemo(host: HTMLElement, opts: DemoOptions = {}): DemoHandle
       if (step.scrub !== undefined) scrubTo(step.scrub, 0, animate);
       if (step.scrubTo !== undefined) scrubTo(step.scrubTo, animate ? step.over ?? GLIDE_MS : GLIDE_MS, animate);
       if (step.caption) setCaption(step.caption());
+      if (step.view !== undefined) showView(step.view);
     },
     idle() { setCaption(idleCaption()); },
-  });
+  }, tiers ? TIERS_SCENES : SCENES);
   let autoplayed = false, inView = false;
   /** Who set the tour going: the demo by itself (the autoplay) or the person (Play, Play again). */
   let startedBy: '' | 'auto' | 'person' = '';
@@ -213,7 +220,7 @@ export function mountDemo(host: HTMLElement, opts: DemoOptions = {}): DemoHandle
     queued = false;
     player.interrupt();
     dropTourMotion();
-    if (fromControls) setCaption(idleCaption());
+    if (fromControls) { setCaption(idleCaption()); showView('one'); }
     syncPlay(); schedule();
   };
   playBtn.addEventListener('click', () => {
@@ -232,7 +239,7 @@ export function mountDemo(host: HTMLElement, opts: DemoOptions = {}): DemoHandle
     const was = player.running;
     player.tick(at);
     if (moved || glided) dirty = true;
-    if (dirty && data && chart.layout) { chart.draw(data, weights, windowEnd(scrub)); dirty = false; }
+    if (dirty && data && chart.layout) { chart.draw(data, weights, windowEnd(scrub), view); dirty = false; }
     if (was || player.running) syncPlay();
     if (live(tween) || live(glide) || player.running) schedule();
   }

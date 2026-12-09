@@ -14,6 +14,7 @@
 import type { LsPoint } from '../shared/long-short.ts';
 import { usd } from './format.ts';
 import { t } from './i18n.ts';
+import { nickname } from './trader-names.ts';
 import { liqLevelsUrl } from './liq-url.ts';
 import { isRefusal, linkedWebFetch, type LiqFetch } from './liq-history.ts';
 import { HOLD_PERIODS } from './panes/ls-window.ts';
@@ -239,8 +240,22 @@ export function hlAt(line: Pick<HlLine, 'points' | 'cells' | 'periodMs'>, time: 
 
 const bandOf = (key: string): HlBand | undefined =>
   key.startsWith('pnl') ? PNL_BANDS.find(b => `pnl${b.id}` === key) : key.startsWith('size') ? SIZE_BANDS.find(b => `size${b.id}` === key) : undefined;
-/** Dollars as a band's edge: `$10K`, `−$1M`. */
-const money = (v: number): string => `${v < 0 ? '−' : ''}$${usd(Math.abs(v))}`;
+
+/**
+ * A group as a newcomer would name it: by what its traders made or lost, or by the size of their accounts; by its nickname where the visitor asked
+ * for those (trader-names.ts). Every Plus surface that names a group in words takes it from here.
+ */
+export function traderName(key: string): string {
+  const nick = nickname(key);
+  if (nick) return nick;
+  const money = (v: number | null): string => `$${usd(Math.abs(v ?? 0))}`;
+  const size = SIZE_BANDS.find(b => `size${b.id}` === key);
+  if (size) return size.hi === null ? t('{v}+ account', { v: money(size.lo) }) : size.lo === 0 ? t('Under {v} account', { v: money(size.hi) }) : t('{lo}–{hi} account', { lo: money(size.lo), hi: money(size.hi) });
+  const band = PNL_BANDS.find(b => `pnl${b.id}` === key);
+  if (!band) return key;
+  if (band.lo !== null && band.lo >= 0) return band.hi === null ? t('Made {v}+', { v: money(band.lo) }) : band.lo === 0 ? t('Made up to {v}', { v: money(band.hi) }) : t('Made {lo}–{hi}', { lo: money(band.lo), hi: money(band.hi) });
+  return band.lo === null ? t('Lost {v}+', { v: money(band.hi) }) : band.hi === 0 ? t('Lost up to {v}', { v: money(band.lo) }) : t('Lost {lo}–{hi}', { lo: money(band.hi), hi: money(band.lo) });
+}
 
 /** A line's name in the popup and the table. */
 export function hlName(key: string): string {
@@ -249,14 +264,14 @@ export function hlName(key: string): string {
   if (key === 'neg') return t('−PnL');
   if (key === 'posFixed') return t('+PnL, fixed');
   if (key === 'negFixed') return t('−PnL, fixed');
-  const band = bandOf(key);
-  if (!band) return key;
-  if (band.hi === null) return t('{v} and more', { v: money(band.lo ?? 0) });
-  if (band.lo === null) return t('{v} and less', { v: money(band.hi) });
-  return t('{lo} to {hi}', { lo: money(band.lo), hi: money(band.hi) });
+  return traderName(key);
 }
 
-/** A line's short tag where it ends on the chart: the group, or the band's edge nearest zero (`+$100K`, `−$10K`, `$250`). */
+/**
+ * A line's short tag where it ends on the chart: the group, or the band's range in short, its sizes as magnitudes after the sign of the PnL
+ * (`+$100K–1M`, `−$0–10K`, `+$1M+`; sizes `$250–10K`, `$5M+`). The edge nearest zero alone tagged the two bands around it `+$0` and `−$0`
+ * and the smallest size `$0`, which said nothing (Astra, 2026-12-01).
+ */
 export function hlTag(key: string): string {
   if (key === 'all') return t('All');
   if (key === 'pos' || key === 'neg') return hlName(key);
@@ -264,8 +279,10 @@ export function hlTag(key: string): string {
   if (key === 'negFixed') return t('−PnL');
   const band = bandOf(key);
   if (!band) return key;
-  if (key.startsWith('size')) return money(band.lo ?? 0);
-  return (band.lo ?? -1) >= 0 ? `+${money(band.lo ?? 0)}` : `−$${usd(Math.abs(band.hi ?? 0))}`;
+  const size = (v: number): string => usd(Math.abs(v));
+  if (key.startsWith('size')) return band.hi === null ? `$${size(band.lo ?? 0)}+` : `$${size(band.lo ?? 0)}–${size(band.hi)}`;
+  const sign = (band.lo ?? -1) >= 0 ? '+' : '−', near = Math.min(Math.abs(band.lo ?? Infinity), Math.abs(band.hi ?? Infinity));
+  return band.lo === null || band.hi === null ? `${sign}$${size(near)}+` : `${sign}$${size(near)}–${size(Math.max(Math.abs(band.lo), Math.abs(band.hi)))}`;
 }
 
 /**
@@ -280,8 +297,8 @@ export const HL_RAMP: { light: readonly string[]; dark: readonly string[] } = {
 };
 export const hlColor = (line: Pick<HlLine, 'rank'>, dark: boolean): string => (dark ? HL_RAMP.dark : HL_RAMP.light)[Math.max(0, Math.min(7, line.rank))]!;
 
-/** What the reader holds of one file: its rows, when it was asked, and whether that answer was read. */
-interface Held { rows: HlRow[]; at: number; ok: boolean }
+/** What the reader holds of one file: its rows, when it was asked, whether that answer was read, and whether the service said it has none (404). */
+interface Held { rows: HlRow[]; at: number; ok: boolean; none?: boolean }
 
 const dayText = (day: number): string => new Date(day).toISOString().slice(0, 10);
 
@@ -299,10 +316,26 @@ export class HlSides {
   #fixedFiles = new Map<string, { file: HlFixed | null; at: number; ok: boolean }>();
   #asking = new Set<string>();
   #refused = false;
+  #version = 0;
   constructor(private fetch: LiqFetch = linkedWebFetch, private pass: (now: number) => string | null = () => '', private levelsUrl: () => string = liqLevelsUrl) {}
+
+  /** Bumped whenever what is held changes (a file landed, read or not, or a day let go): lines made from the same version are the same. */
+  get version(): number { return this.#version; }
 
   /** Whether a read is under way. */
   get reading(): boolean { return this.#asking.size > 0; }
+  /** Whether the service refused the page's pass: nothing more is asked. */
+  get refused(): boolean { return this.#refused; }
+  /**
+   * Whether a file a view of [t0, t1] reads could not be read at its last asking (it is asked again a minute later) and nothing of it is held:
+   * not a day the service says it has none of (404: before its history, or a day not written).
+   */
+  failed(t0: number, t1: number): boolean {
+    const bad = (held: Held | null | undefined): boolean => !!held && !held.ok && !held.none && !held.rows.length;
+    if (t1 - t0 > HL_MAX_DAYS * DAY) return bad(this.#rollup);
+    for (let day = Math.floor(t0 / DAY) * DAY; day <= t1; day += DAY) if (bad(this.#days.get(day))) return true;
+    return false;
+  }
 
   /** Ask for what a view of [t0, t1] needs and is not held fresh as of `now`; `changed` is called when an answer lands. */
   ensure(t0: number, t1: number, now: number, changed: () => void): void {
@@ -319,6 +352,7 @@ export class HlSides {
     if (this.#days.size > DAYS_KEPT) {
       const mid = (t0 + t1) / 2, far = [...this.#days.keys()].sort((a, b) => Math.abs(b - mid) - Math.abs(a - mid));
       for (const day of far.slice(0, this.#days.size - DAYS_KEPT)) this.#days.delete(day);
+      this.#version++;
     }
   }
 
@@ -329,8 +363,8 @@ export class HlSides {
     void this.fetch(url, pass).then(answer => {
       if (isRefusal(answer)) { this.#refused = true; return; }
       const rows = answer.status >= 200 && answer.status < 300 ? readSidesRows(answer.body) : null;
-      keep({ rows: rows ?? kept, at: now, ok: rows !== null });
-    }, () => keep({ rows: kept, at: now, ok: false })).finally(() => { this.#asking.delete(key); changed(); });
+      keep({ rows: rows ?? kept, at: now, ok: rows !== null, ...(answer.status === 404 ? { none: true } : {}) });
+    }, () => keep({ rows: kept, at: now, ok: false })).finally(() => { this.#asking.delete(key); this.#version++; changed(); });
   }
 
   /**
@@ -371,7 +405,7 @@ export class HlSides {
     void this.fetch(url, pass).then(answer => {
       if (isRefusal(answer)) { this.#refused = true; return; }
       keep(answer.status >= 200 && answer.status < 300 ? answer.body : undefined);
-    }, () => keep(undefined)).finally(() => { this.#asking.delete(key); changed(); });
+    }, () => keep(undefined)).finally(() => { this.#asking.delete(key); this.#version++; changed(); });
   }
 
   /** The rows a view of [t0, t1] draws (with those in force at its start), oldest first, once each, and the period they hold for. */
@@ -386,6 +420,21 @@ export class HlSides {
         if (r.fetchedAt < from || r.fetchedAt > t1 || seen.has(r.createdAt)) continue;
         seen.add(r.createdAt); rows.push(r);
       }
+    }
+    rows.sort((a, b) => a.fetchedAt - b.fetchedAt);
+    return { rows, periodMs: HL_PERIOD_MS };
+  }
+
+  /**
+   * The rows a view of [t0, t1] reads, over whole UTC days (the day before its first too) or the whole rollup, oldest first: a view that moves
+   * within them gets the same rows, so lines made from them (with `version`) stay the same while it does. The drawing leaves out what is not
+   * in view.
+   */
+  rowsAround(t0: number, t1: number): { rows: HlRow[]; periodMs: number } {
+    if (t1 - t0 > HL_MAX_DAYS * DAY) return { rows: this.#rollup?.rows ?? [], periodMs: HL_ROLLUP_MS };
+    const seen = new Set<number>(), rows: HlRow[] = [];
+    for (let day = Math.floor(t0 / DAY) * DAY - DAY; day <= t1; day += DAY) {
+      for (const r of this.#days.get(day)?.rows ?? []) if (!seen.has(r.createdAt)) { seen.add(r.createdAt); rows.push(r); }
     }
     rows.sort((a, b) => a.fetchedAt - b.fetchedAt);
     return { rows, periodMs: HL_PERIOD_MS };

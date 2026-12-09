@@ -8,6 +8,9 @@
   <meta name="theme-color" content="#ffffff">
   <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
   <link rel="manifest" href="/manifest.webmanifest">
+  <!-- Chrome says once, early, that the page can be installed (measured 2026-12-07: 0.6 s after the load, the page built at 1.4 s), so it is caught
+       here, before the page's own code arrives; src/app/install.ts takes it. Without this the Install button never showed on a fast phone. -->
+  <script>addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); window.__lmfInstall = e; }); addEventListener('appinstalled', function () { window.__lmfInstall = null; });</script>
   <!-- For AI assistants and agents: the script language and what the page is (generated: npm run reference). -->
   <link rel="alternate" type="text/markdown" href="/script-reference.md" title="Script language reference">
   <link rel="alternate" type="text/plain" href="/llms.txt" title="llms.txt">

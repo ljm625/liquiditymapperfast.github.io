@@ -51,7 +51,7 @@ test('a heading that names the units is written whole while it fits, else as the
   setUnits('usd');
 });
 
-test('a saved setting reads as dollars unless it says coins', () => {
-  assert.equal(readUnits('coin'), 'coin');
-  for (const raw of ['usd', 'COIN', undefined, null, 1, {}]) assert.equal(readUnits(raw), 'usd');
+test('a saved setting reads as coins unless it says dollars (the default since 2026-12-05)', () => {
+  assert.equal(readUnits('usd'), 'usd');
+  for (const raw of ['coin', 'USD', 'COIN', undefined, null, 1, {}]) assert.equal(readUnits(raw), 'coin');
 });

@@ -14,7 +14,9 @@ export function sv<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Attrs = 
 }
 /** An SVG element appended to `parent`. */
 export function add<K extends keyof SVGElementTagNameMap>(parent: Element, tag: K, attrs?: Attrs): SVGElementTagNameMap[K] {
-  return parent.appendChild(sv(tag, attrs));
+  const node = sv(tag, attrs);
+  parent.append(node);
+  return node;
 }
 /** A text element appended to `parent`, with its words. */
 export function text(parent: Element, words: string, attrs?: Attrs): SVGTextElement {
@@ -37,6 +39,8 @@ function format(key: string, options: Intl.DateTimeFormatOptions): Intl.DateTime
 }
 /** The made-up history's half hour `hh` as a day ("Oct 28" in English, as each language writes it in the others). */
 export const dayLabel = (hh: number): string => format('day', { month: 'short', day: 'numeric' }).format(START_MS + Math.round(hh) * HALF_HOUR_MS);
+/** A real day, written so. */
+export const dateLabel = (ms: number): string => format('day', { month: 'short', day: 'numeric' }).format(ms);
 /** ... and as a day and a time ("Nov 7, 13:00"). */
 export const timeLabel = (hh: number): string => format('time', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(START_MS + Math.round(hh) * HALF_HOUR_MS);
 /** A distance from the price ("±1.25%"). */

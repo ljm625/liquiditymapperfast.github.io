@@ -141,3 +141,52 @@ test('a feed that has delivered its first data is judged by silence, not by the 
 // Bybit's full-depth book (sequence, gaps, a new numbering) is tested in tests/bybit-full-book.test.mts and tests/bybit-full-connector.test.mts.
 
 void BookConnector;
+
+test('the watchdog passes over a look that comes late (the loop was held up), judges the next, and still catches a dead socket', () => {
+  // A live feed whose last frame came at t0; its silence is 20 s and the watchdog looks every 5 s.
+  const t0 = 1_000_000;
+  const held = synced(); held.onMessage(ev(101, 101)); held.lastUpdate = t0;
+  held.watchdogTick(t0);
+  // The loop was held for 31 s: the look runs before the frames waiting in the socket are read. It judges nothing.
+  held.watchdogTick(t0 + 31_000);
+  assert.equal(held.state, 'live', 'a late look does not drop a feed whose frames wait behind it');
+  // The waiting frames are read, and the next look is on time: the feed is live.
+  held.lastUpdate = t0 + 31_001; held.watchdogTick(t0 + 36_000);
+  assert.equal(held.state, 'live'); assert.equal(held.failures, 0);
+  held.stop();
+
+  // The same stall over a socket that really died: nothing was waiting, so the next look drops it.
+  const dead = synced(); dead.onMessage(ev(101, 101)); dead.lastUpdate = t0;
+  dead.watchdogTick(t0); dead.watchdogTick(t0 + 31_000);
+  assert.equal(dead.state, 'live');
+  dead.watchdogTick(t0 + 36_000);
+  assert.equal(dead.failures, 1); assert.match(dead.lastError ?? '', /no data for 20 s/);
+  dead.stop();
+
+  // Two late looks in a row: the frames had their turn between them, so the second judges.
+  const starved = synced(); starved.onMessage(ev(101, 101)); starved.lastUpdate = t0;
+  starved.watchdogTick(t0); starved.watchdogTick(t0 + 31_000); starved.watchdogTick(t0 + 62_000);
+  assert.equal(starved.failures, 1, 'a loop that is late at every look still has its dead sockets caught');
+  starved.stop();
+
+  // On time, the rule is check's own: a feed silent past its limit is dropped at once.
+  const quiet = synced(); quiet.onMessage(ev(101, 101)); quiet.lastUpdate = t0;
+  for (let t = t0; t <= t0 + 20_000; t += 5_000) quiet.watchdogTick(t);
+  assert.equal(quiet.state, 'live');
+  quiet.watchdogTick(t0 + 25_000);
+  assert.equal(quiet.failures, 1);
+  quiet.stop();
+});
+
+test("the watchdog's first look after a start is passed over too when it comes late, and the next judges", async () => {
+  await withFakes(async ({ sockets }) => {
+    // Connecting, no data yet (the startup deadline is 30 s), and the loop held 31 s before the first look: the open event waits behind it.
+    const c = new BybitConnector(), t0 = Date.now();
+    c.start(); sockets[0]!.onopen?.();
+    c.watchdogTick(t0 + 31_000);
+    assert.equal(c.state, 'connecting', 'a late first look judges nothing');
+    c.watchdogTick(t0 + 36_000);
+    assert.equal(c.state, 'error'); assert.match(c.lastFailure ?? '', /no data 30 s after connecting/);
+    c.stop();
+  });
+});

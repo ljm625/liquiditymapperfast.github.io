@@ -1,0 +1,23 @@
+/* The pop-up of a stretch of prices selected on the level stripes or the columns beside the map (select.ts). */
+.lb { display: flex; flex-direction: column; gap: 8px; }
+.lb-words { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.lb-if { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.lb-met { font-size: 13px; line-height: 1.35; }
+.lb-what { font-size: 15px; font-weight: 700; color: color-mix(in srgb, var(--ink) 82%, var(--text)); }
+.lb-n { font-size: 21px; font-weight: 700; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; color: color-mix(in srgb, var(--ink) 82%, var(--text)); }
+.lb-head { display: flex; align-items: flex-start; gap: 8px; }
+.lb-pic { display: block; width: 100%; height: 216px; cursor: ns-resize; touch-action: none; }
+.lb-pic:focus-visible { outline: 1px solid var(--ui); outline-offset: 1px; }
+.lb-again { flex: none; width: 26px; height: 26px; min-width: 0; padding: 0; display: flex; align-items: center; justify-content: center; }
+.lb-again::before { content: ''; border-left: 8px solid currentColor; border-top: 5px solid transparent; border-bottom: 5px solid transparent; margin-left: 2px; }
+.lb-cols { display: flex; flex-direction: column; gap: 2px; }
+.lb-cols[hidden] { display: none; }
+.lb-col { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 28px; padding: 3px 8px; text-align: left; background: transparent; border-color: transparent; color: var(--muted); }
+.lb-col.on { color: var(--text); background: color-mix(in srgb, var(--text) 6%, transparent); border-color: var(--line); }
+.lb-key { flex: none; width: 24px; height: 10px; border: 1px dashed transparent; }
+.lb-col:not(.on) .lb-key { border-color: var(--line); }
+.lb-name { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.lb-fig { flex: none; font-weight: 650; font-variant-numeric: tabular-nums; color: color-mix(in srgb, var(--ink) 82%, var(--text)); }
+.lb-share { flex: none; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.lb-foot { margin: 0; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.lb-foot:empty { display: none; }

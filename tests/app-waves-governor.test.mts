@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
-  BUSY_DAMP, CELL, ENERGY_KNEE, ENERGY_MAX, MAX_FRAME_MS, MAX_WAITING, MAX_WAIT_MS, SLOW_KNEE, SLOW_MAX, SPAWN_BURST, SPAWN_RATE, STRENGTH_MID_GAIN,
-  WAVE_STRENGTH_DEFAULT, WHALE_GAIN, WHALE_R, WaveField, admitted, pulseFor, readWaveStrength, strengthGain, type WaveRegion,
+  BUSY_DAMP, CALM_DAMP, CELL, ENERGY_KNEE, ENERGY_MAX, MAX_FRAME_MS, MAX_WAITING, MAX_WAIT_MS, SLOW_KNEE, SLOW_MAX, SPAWN_BURST, SPAWN_RATE, STRENGTH_MID_GAIN,
+  WAVE_STRENGTH_DEFAULT, WHALE_GAIN, WHALE_R, WaveField, admitted, busyness, pulseFor, readWaveStrength, roomGain, roomOf, strengthGain, type WaveRegion,
 } from '../src/app/glass/waves.ts';
 import { initialState } from '../src/app/store.ts';
 
@@ -394,4 +395,74 @@ test('a page opens with the default Strength, or the one it saved', () => {
   assert.equal(saved({ material: 'glass' }), WAVE_STRENGTH_DEFAULT, 'a save from before there was a Strength');
   assert.equal(saved({ waveStrength: 80 }), 80, 'a choice');
   assert.equal(saved({ waveStrength: 'loud' }), WAVE_STRENGTH_DEFAULT, 'nonsense');
+});
+
+/** A phone's Map tab: the top bar and the tab bar of glass; large orders land at the live edge (CSS px). */
+const PW = 390, PH = 844, PHONE: WaveRegion[] = [{ x: 0, y: 0, w: PW, h: 91, kind: 'glass' }, { x: 0, y: 791, w: PW, h: 53, kind: 'glass' }];
+/** Ten seconds of a $100k buy every `everyMs` at one place on the phone: the fronts' highest energy in the first two seconds and the last two. */
+function phone(everyMs: number, room: number): { first: number; last: number } {
+  const cpu = cpuField(), field = WaveField.create(cpu.gl)!;
+  field.setRoom(room); field.resize(PW, PH); field.setMedium(PHONE);
+  let next = 1_000, first = 0, last = 0;
+  for (let t = 1_000; t < 11_000; t += 1000 / 60) {
+    if (t >= next) { field.order(PW / 2, 429, 100_000, 25_000, 0, t); next += everyMs; }
+    field.step(t);
+    if (t < 3_000) first = Math.max(first, cpu.fronts()); else if (t >= 9_000) last = Math.max(last, cpu.fronts());
+  }
+  return { first, last };
+}
+
+test('a phone\'s waves do not build up as they bounce: orders that keep coming stay as they began (Karl, 2026-12-07)', t => {
+  const room = roomOf(PW, PH);
+  for (const every of [250, 375]) {
+    const was = phone(every, 1), now = phone(every, room);
+    t.diagnostic(`every ${every} ms, the fronts' highest energy in 0-2 s and 8-10 s: ${was.first.toFixed(2)}, ${was.last.toFixed(2)} with a desktop's room; ${now.first.toFixed(2)}, ${now.last.toFixed(2)} with a phone's`);
+    assert.ok(now.last < now.first * 1.1, `no higher after ten seconds than after two (${now.last.toFixed(2)} against ${now.first.toFixed(2)})`);
+    assert.ok(now.last < was.last * 0.9, `and lower than with the desktop's room (${now.last.toFixed(2)} against ${was.last.toFixed(2)})`);
+  }
+});
+
+test('a phone\'s cascade is held to its smaller screen\'s ceilings, and a single large order there still goes in whole', () => {
+  const room = roomOf(PW, PH), { gl, pulses, busy } = fakeGl(), field = WaveField.create(gl)!;
+  field.setRoom(room); field.resize(PW, PH);
+  field.order(195, 429, 250_000, 25_000, 0, 1_000); field.step(1_000);
+  assert.ok(Math.abs(pulses.flat()[0]!.amp - pulseFor(250_000, 25_000).amp) < 1e-6, 'a $250k order on a still phone: its full height');
+  assert.ok(Math.abs(busy.at(-1)! - CALM_DAMP * (1 - room)) < 1e-9, 'under the room\'s own damping');
+  let k = 0;
+  for (let t = 1_017; t < 21_000; t += 1000 / 60) {
+    if (Math.floor(t / 250) !== Math.floor((t - 1000 / 60) / 250)) for (let i = 0; i < 15; i++, k++) field.order((k * 97) % PW, 100 + (k * 113) % 680, 40_000, 25_000, (k % 2) as 0 | 1, t);
+    field.step(t);
+  }
+  assert.ok(field.slowEnergy < SLOW_MAX * room, `the average under the phone's ceiling (${field.slowEnergy.toFixed(2)} of ${(SLOW_MAX * room).toFixed(2)})`);
+});
+
+test('a desktop\'s waves are what they were: a room of 1 changes no ceiling, no damping and no strength, and a field has it unless told otherwise', () => {
+  assert.equal(roomGain(1), 1);
+  for (let e = 0; e <= 20; e += 0.5) for (let slow = 0; slow <= 10; slow += 0.5) {
+    const before = Math.max(Math.min(1, Math.max(0, (e - ENERGY_KNEE) / (ENERGY_MAX - ENERGY_KNEE))), Math.min(1, Math.max(0, (slow - SLOW_KNEE) / (SLOW_MAX - SLOW_KNEE))));
+    assert.equal(busyness(e, slow, 1), before); assert.equal(busyness(e, slow), before);
+  }
+  // The same orders to a field never told its room and to one told 1: every pulse and every damping the card is given, the same.
+  const runs = [false, true].map(told => {
+    const fake = fakeGl(), field = WaveField.create(fake.gl)!;
+    if (told) field.setRoom(1);
+    field.resize(W, H);
+    let k = 0;
+    for (let t = 1_000; t < 9_000; t += 1000 / 60) {
+      if (Math.floor(t / 250) !== Math.floor((t - 1000 / 60) / 250)) for (let i = 0; i < 12; i++, k++) field.order((k * 197) % W, (k * 113) % H, 30_000 * (1 + k % 9), 25_000, (k % 2) as 0 | 1, t);
+      field.step(t);
+    }
+    return { pulses: fake.pulses, busy: fake.busy, energy: field.energy };
+  });
+  assert.deepEqual(runs[0], runs[1]);
+  assert.ok(Math.max(...runs[0]!.busy) <= BUSY_DAMP, 'and no damping but a busy field\'s');
+});
+
+test('only a touch screen in a phone\'s arrangement has less room, less the smaller it is', () => {
+  assert.ok(Math.abs(roomOf(390, 844) - 0.398) < 0.001 && roomOf(844, 390) === roomOf(390, 844), 'a phone, held either way');
+  assert.ok(roomOf(820, 1180) > 0.65 && roomOf(820, 1180) < 0.7, 'a tablet upright: about half as far from the desktop');
+  assert.equal(roomOf(2560, 1440), 1, 'never more than the desktop\'s');
+  // The glass alone says who has it, and asks the arrangement and the finger, never the size (a desktop's small window is a desktop's).
+  const glass = readFileSync('src/app/glass/ui-glass.ts', 'utf8');
+  assert.ok(glass.includes('this.#room = isPhone() && isCoarse() ? roomOf(window.innerWidth, window.innerHeight) : 1;'));
 });

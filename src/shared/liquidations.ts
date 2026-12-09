@@ -32,6 +32,13 @@ export const LIQUIDATIONS_PER_ANSWER = 5_000;
 export const LIQUIDATION_RETENTION_MS = 7 * 24 * 3_600_000;
 const MEMORY_MAX = 20_000;
 const SEEN_MAX = 20_000;
+
+/** The first index of `rows`, in time order, at or after `t`. */
+function firstAt(rows: readonly { t: number }[], t: number): number {
+  let lo = 0, hi = rows.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (rows[mid]!.t < t) lo = mid + 1; else hi = mid; }
+  return lo;
+}
 /** A last traded price further than this from a liquidation's own time is not taken for where the market was then. */
 const PRICE_FRESH_MS = 60_000;
 
@@ -125,7 +132,8 @@ export class LiquidationStream {
       for (const l of this.#recent) { if (l.t > memoryStart) break; kept.add(liquidationKey(l)); }
       for (const l of this.#store.query(from, Math.min(to, memoryStart + 1), minUsd, limit)) if (!kept.has(liquidationKey(l))) out.push(l);
     }
-    for (const l of this.#recent) if (l.t >= from && l.t < to && l.usd >= minUsd) out.push(l);
+    // In time order as the prints' memory is, and found the same way (prints.ts `query`).
+    for (let i = firstAt(this.#recent, from); i < this.#recent.length && this.#recent[i]!.t < to; i++) if (this.#recent[i]!.usd >= minUsd) out.push(this.#recent[i]!);
     return largestLiquidations(out, limit);
   }
 

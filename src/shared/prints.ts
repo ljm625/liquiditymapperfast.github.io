@@ -1,5 +1,6 @@
 import type { TradeLike } from './footprint.ts';
-import { PrintSums, type PrintSumsAnswer } from './print-sums.ts';
+import { Loading } from './loading.ts';
+import { PrintSums, type PrintSumsAnswer, type SummedPrint } from './print-sums.ts';
 
 /**
  * One large market order (its fills added together, see `orders.ts`): the time of its first fill, the instrument, the taker's side, the
@@ -20,6 +21,22 @@ const RETENTION_MS = 7 * 24 * 3_600_000;
 /** Newest prints held in memory (older ones stay in SQLite). */
 const MEMORY_MAX = 20_000;
 const SEEN_MAX = 30_000;
+const HOUR = 3_600_000;
+/** How long `queryPaced` reads the store before it lets other work run (ms). */
+const PACED_TURN_MS = 20;
+/** The longest window `queryPaced` reads an hour at a time (the routes ask at most eight days); a longer one is read as `query` reads it. */
+const PACED_MAX_MS = 9 * 24 * HOUR;
+const immediate = (globalThis as { setImmediate?: (run: () => void) => unknown }).setImmediate;
+const nextTurn = (): Promise<void> => new Promise<void>(resolve => { if (immediate) immediate(resolve); else setTimeout(resolve, 0); });
+/** The order the largest prints are kept in (`largestPrints`): the larger first, and between equal sizes the newer. */
+const largerFirst = (a: Print, b: Print): number => b.usd - a.usd || b.t - a.t;
+
+/** The first index of `rows`, in time order, at or after `t`. */
+function firstAt(rows: readonly { t: number }[], t: number): number {
+  let lo = 0, hi = rows.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (rows[mid]!.t < t) lo = mid + 1; else hi = mid; }
+  return lo;
+}
 
 /** Where large trades outlive the process (SQLite on the server, IndexedDB in the browser); loading is synchronous, saving may be queued. */
 export interface PrintStore {
@@ -28,8 +45,11 @@ export interface PrintStore {
   save(rows: Print[], expireBefore: number): void;
   /** Prints older than what memory holds, when the store can answer: the `limit` largest in [from, to) from `minUsd`, oldest first. */
   query?(from: number, to: number, minUsd: number, limit: number): Print[];
-  /** Every print since `since` from `minUsd`, once, in no set order: what the whale sums are built from when the stream starts. */
-  each?(since: number, minUsd: number, take: (print: Print) => void): void;
+  /**
+   * Every print since `since` from `minUsd`, once, in the store's own order (the sums add up in it): what the whale sums are built from when
+   * the stream starts, a row at a time (`PrintStream.loading`).
+   */
+  summed?(since: number, minUsd: number): Iterable<SummedPrint>;
   /** Every print in [from, to), once, in no set order: what the footprint's lists of large orders are filled from (see `FootprintRecorder.fillLists`). */
   eachIn?(from: number, to: number, take: (print: Print) => void): void;
   close(): void;
@@ -42,7 +62,7 @@ export interface PrintStore {
  */
 export function largestPrints(prints: readonly Print[], limit: number): Print[] {
   if (prints.length <= limit) return [...prints];
-  const kept = new Set([...prints].sort((a, b) => b.usd - a.usd || b.t - a.t).slice(0, limit));
+  const kept = new Set([...prints].sort(largerFirst).slice(0, limit));
   return prints.filter(p => kept.has(p));
 }
 
@@ -73,14 +93,20 @@ export class PrintStream {
   readonly floorUsd: number;
   /** Whale VWAP sums of the prints held (see print-sums.ts), fed as they arrive and expired with them. */
   readonly sums: PrintSums;
+  /**
+   * What is left of the store's prints to add to the sums at the start: null when they come from memory; done once the constructor has added
+   * them, unless it was told to `defer` (the server adds them in turns, `server/v2/start.mts`). Nothing else is taken until they are added.
+   */
+  readonly loading: Loading<SummedPrint> | null;
 
-  constructor(store: PrintStore | null = null, protected now: () => number = Date.now, retentionMs: number = RETENTION_MS, floorUsd: number = PRINT_FLOOR_USD) {
+  constructor(store: PrintStore | null = null, protected now: () => number = Date.now, retentionMs: number = RETENTION_MS, floorUsd: number = PRINT_FLOOR_USD, defer = false) {
     this.#store = store; this.#retentionMs = retentionMs; this.floorUsd = floorUsd;
     this.sums = new PrintSums(floorUsd / PRINT_FLOOR_USD);
     if (store) for (const row of store.load(now() - retentionMs, MEMORY_MAX)) { this.#recent.push(row); this.#stored.add(`${row.id}|${row.t}|${row.price}|${row.usd}`); }
     // The sums are built once from everything the store keeps (memory holds only the newest), or from memory when the store cannot walk its rows.
-    if (store?.each) store.each(now() - retentionMs, this.sums.bands[0]!, print => this.sums.add(print));
-    else for (const print of this.#recent) this.sums.add(print);
+    this.loading = store?.summed ? new Loading(store.summed(now() - retentionMs, this.sums.bands[0]!), print => this.sums.add(print)) : null;
+    if (!this.loading) for (const print of this.#recent) this.sums.add(print);
+    else if (!defer) this.loading.finish();
   }
 
   /**
@@ -128,8 +154,43 @@ export class PrintStream {
       for (const p of this.#recent) { if (p.t > memoryStart) break; kept.add(`${p.id}|${p.t}|${p.price}|${p.usd}`); }
       for (const p of this.#store.query(from, Math.min(to, memoryStart + 1), minUsd, limit)) if (!kept.has(`${p.id}|${p.t}|${p.price}|${p.usd}`)) out.push(p);
     }
-    for (const p of this.#recent) if (p.t >= from && p.t < to && p.usd >= minUsd) out.push(p);
+    // Memory is in time order (`ingest` keeps it so, `flush` cuts from the front), so the window is found by a binary search: walked whole
+    // at every question, a week asked a quarter of an hour at a time (the AI door's reads, 672 questions) walked 20,000 prints for each,
+    // 0.24 s on a recorder a few hours old instead of 9 ms (2026-12-04).
+    for (let i = firstAt(this.#recent, from); i < this.#recent.length && this.#recent[i]!.t < to; i++) if (this.#recent[i]!.usd >= minUsd) out.push(this.#recent[i]!);
     return largestPrints(out, limit);
+  }
+
+  /**
+   * `query`'s answer, with the store read an hour at a time and other work let run between turns (`pause`): eight days of a busy store read in
+   * one go held a server's loop 2 s, and every answer it owed waited (2026-12-05). Memory's part is taken first, as `query` takes it, so prints
+   * memory lets go of while the store reads are neither lost nor counted twice. The hours are read newest first, each from the smallest print
+   * of the `limit` largest found so far once there are that many (no smaller one can be kept), so most hours hand over few rows. Between
+   * prints of the same size and time, the one kept at the limit may be another.
+   */
+  async queryPaced(from: number, to: number, minUsd = this.floorUsd, limit = PRINTS_PER_ANSWER, pause: () => Promise<void> = nextTurn): Promise<Print[]> {
+    const entered = performance.now(), store = this.#store, memoryStart = this.#recent[0]?.t ?? Infinity, end = Math.min(to, memoryStart + 1);
+    if (!store?.query || from > memoryStart || !(end - from <= PACED_MAX_MS) || !(limit >= 1)) return this.query(from, to, minUsd, limit);
+    const kept = new Set<string>(), recent: Print[] = [];
+    for (const p of this.#recent) { if (p.t > memoryStart) break; kept.add(`${p.id}|${p.t}|${p.price}|${p.usd}`); }
+    for (const p of this.#recent) if (p.t >= from && p.t < to && p.usd >= minUsd) recent.push(p);
+    // Each stored print's place in the store's answers (an hour's in time order, then the hour before): prints of one time keep it.
+    const order = new Map<Print, number>();
+    // No stored print smaller than the `limit` largest memory holds of the window can be kept: the floor starts there when memory has that many.
+    let stored: Print[] = [], floor = recent.length >= limit ? Math.max(minUsd, recent.map(p => p.usd).sort((a, b) => b - a)[limit - 1]!) : minUsd, turn = entered;
+    for (let hourEnd = end; hourEnd > from;) {
+      const hourFrom = Math.max(from, (Math.ceil(hourEnd / HOUR) - 1) * HOUR);
+      for (const p of store.query(hourFrom, hourEnd, floor, limit)) if (!kept.has(`${p.id}|${p.t}|${p.price}|${p.usd}`)) { order.set(p, order.size); stored.push(p); }
+      // Cut once twice as many are held, so the hours do not each sort what is held; the prints let go leave `order` too.
+      if (stored.length >= 2 * limit) {
+        stored.sort(largerFirst);
+        for (let i = limit; i < stored.length; i++) order.delete(stored[i]!);
+        stored.length = limit; floor = Math.max(minUsd, stored[limit - 1]!.usd);
+      }
+      hourEnd = hourFrom;
+      if (hourEnd > from && performance.now() - turn > PACED_TURN_MS) { await pause(); turn = performance.now(); }
+    }
+    return largestPrints([...stored.sort((a, b) => a.t - b.t || order.get(a)! - order.get(b)!), ...recent], limit);
   }
 
   /**

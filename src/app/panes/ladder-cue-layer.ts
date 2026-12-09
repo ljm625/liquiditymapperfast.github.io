@@ -28,6 +28,11 @@ export const CONTACT_MIN_USD = 25_000, CONTACT_SCALE_USD = 500_000;
 const CONTACT_MAX_AGE_MS = 4_000;
 /** How often the marks are redrawn while nothing is lit (they fade slowly), and, in reduced motion, how often the board is looked at to take them away. */
 const MARK_REFRESH_MS = 100, STILL_REFRESH_MS = 600;
+/**
+ * The least of a cut row a gutter mark is drawn in, in whole pixels: its sign reaches 6.2 px above its centre (4.8 px and a hollow triangle's miter of
+ * a 1.3 px stroke, `paintMark`) and 4.5 below, so it stays inside the box its pixels are restored from.
+ */
+const MARK_MIN_H = 14;
 
 /** What the pane gives the layer: the material canvas it paints on, and what it knows of the page. */
 export interface CueHost {
@@ -42,7 +47,8 @@ export interface CueHost {
 }
 
 /** The layout of the last draw that the layer needs: the absolute row index of the first row, the rows, where they start (CSS px) and how tall they are, the step, and whether each book has its own gutter. */
-export interface CueLayout { top: number; rows: number; head: number; rowH: number; step: number; perVenue: boolean }
+/** Where the rows are: row `r` shows bin `top - r` from `head + r * rowH`; the rows show only between `clip.y0` and `clip.y1` (a zoom cuts the first and the last). */
+export interface CueLayout { top: number; rows: number; head: number; rowH: number; step: number; perVenue: boolean; clip?: { y0: number; y1: number } }
 
 export class CueLayer {
   readonly tracker = new BookCueTracker();
@@ -234,7 +240,13 @@ export class CueLayer {
     for (const mark of this.board.marks.values()) {
       const r = L.top - mark.row; if (r < 0 || r >= L.rows) continue;
       const g = L.perVenue ? this.#gutters.find(x => x.id === mark.id) : this.#gutters[0]; if (!g || !inView(g.x, g.w)) continue;
-      const box = markBox(g.x, L.head + r * L.rowH, g.w, L.rowH);
+      let box = markBox(g.x, L.head + r * L.rowH, g.w, L.rowH);
+      // A row cut by the header or the foot shows its mark in the part that shows, while that part holds the sign (never over the header).
+      if (L.clip) {
+        const y0 = Math.round(Math.max(box.y, L.clip.y0)), y1 = Math.round(Math.min(box.y + box.h, L.clip.y1));
+        if (y1 - y0 < MARK_MIN_H) continue;
+        if (y0 !== box.y || y1 !== box.y + box.h) box = { ...box, y: y0, h: y1 - y0 };
+      }
       this.#dirty.push(box); paintMark(m, mark, box, now - mark.t0, p, still);
     }
   }

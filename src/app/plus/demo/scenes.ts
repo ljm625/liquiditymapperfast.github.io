@@ -1,8 +1,10 @@
 /**
- * The demo's six scenes and the player that runs them (no page and no timer of its own: the demo hands it the frame clock, so it is tested
- * with a made-up one). A scene is a few steps at set times: a choice for the store, where the history window goes, a caption.
+ * The demo's six scenes (four under the tiers) and the player that runs them (no page and no timer of its own: the demo hands it the frame
+ * clock, so it is tested with a made-up one). A scene is a few steps at set times: a choice for the store, where the history window goes, a
+ * caption, and under the tiers what the chart shows beside the levels.
  */
 import { t } from '../../i18n.ts';
+import type { DemoView } from './model.ts';
 import type { DemoLevels } from './store.ts';
 
 export interface SceneStep {
@@ -15,6 +17,8 @@ export interface SceneStep {
   scrubTo?: number;
   over?: number;
   caption?: () => string;
+  /** What the chart shows beside the levels (the tiers' scenes alone set it; `one` without them). */
+  view?: DemoView;
 }
 export interface Scene { label: () => string; dur: number; steps: readonly SceneStep[] }
 
@@ -31,6 +35,24 @@ export const SCENES: readonly Scene[] = [
   { label: () => t('History'), dur: 7000, steps: [
     { t: 0, set: { liq: true, stops: true, takes: true, traders: 'everyone' }, scrub: 1, caption: () => t('Scroll back through the whole history.') },
     { t: 900, scrubTo: 0.2, over: 4600 }] },
+];
+
+/**
+ * The scenes under the tiers: what Plus adds, not what is free. The liquidation levels once, to say what the chart is; the history scrolled
+ * back into its Plus part; the +PnL traders beside the −PnL traders on one dollar scale, as the real split draws those two (everyone beside
+ * the +PnL traders takes a scale each there); and the +PnL positions over the trace, their 6-hour blocks
+ * in the strip under it. Stops and take profits are free then, so no scene teaches them (the control keeps their switches).
+ */
+const ONE_KIND = { liq: true, stops: false, takes: false, traders: 'everyone' } as const;
+export const TIERS_SCENES: readonly Scene[] = [
+  { label: () => t('Liquidations'), dur: 3500, steps: [{ t: 0, set: ONE_KIND, scrub: 1, view: 'one', caption: () => t('Liquidation levels at each price.') }] },
+  { label: () => t('History'), dur: 7000, steps: [
+    { t: 0, set: ONE_KIND, scrub: 1, view: 'one', caption: () => t('Scroll back through the whole history.') },
+    { t: 900, scrubTo: 0.2, over: 4600 }] },
+  { label: () => t('Side by side'), dur: 6000, steps: [{ t: 0, set: ONE_KIND, scrub: 1, view: 'pair', caption: () => t('The +PnL traders beside the −PnL traders, on one dollar scale.') }] },
+  { label: () => t('+PnL positions'), dur: 8000, steps: [
+    { t: 0, set: ONE_KIND, scrub: 1, view: 'positions', caption: () => t('Each dot is a position still open when its day ended.') },
+    { t: 4000, caption: () => t('Under the chart: the +PnL traders\' new positions, per 6 hours.') }] },
 ];
 
 /** The caption while the tour is not running. */
@@ -129,6 +151,7 @@ export class Player {
       applied = j;
       if (st.set) step.set = { ...step.set, ...st.set };
       if (st.caption) step.caption = st.caption;
+      if (st.view !== undefined) step.view = st.view;
       if (st.scrub !== undefined) { step.scrub = st.scrub; delete step.scrubTo; }
       if (st.scrubTo !== undefined) { step.scrubTo = st.scrubTo; delete step.scrub; }
     }

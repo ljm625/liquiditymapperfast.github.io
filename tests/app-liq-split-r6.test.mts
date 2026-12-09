@@ -13,6 +13,10 @@ import { phoneDrawnViews } from '../src/app/liq-chips.ts';
 import { mapOnlyFor, snapshotGap, splitNotes } from '../src/app/liq-words.ts';
 import { clock } from '../src/app/format.ts';
 import { BTC } from '../src/shared/coins.ts';
+import { setPlusTiersForTests } from '../src/app/plus/config.ts';
+
+// The page as before the tiers (Plus free, no comparison lock): the lock under the tiers, on since the launch, is plus-tiers.test.mts.
+setPlusTiersForTests(false);
 
 const MIN = 60_000, AS_OF = Date.UTC(2026, 10, 15, 11, 25), LEVELS_URL = 'http://127.0.0.1:8791/v1/btc/liquidations.json', U = plusUrls(LEVELS_URL)!;
 const choice = (s: Partial<LiqLevelSettings>): LiqLevelSettings => readLiqLevels({ liq: true, stops: true, takes: false, ...s });
@@ -111,8 +115,8 @@ test('the split column\'s heading: the snapshot words as a warning first, and ea
 test('the map, the stripe and the Liq tab use these; the Liq tab draws a ready left half first and names whose total it weighs; the control is drawn again on a resize', () => {
   const heat = fs.readFileSync('src/app/panes/heat-pane.ts', 'utf8'), tab = fs.readFileSync('src/app/panes/liq-pane.ts', 'utf8'), stripe = fs.readFileSync('src/app/liq-stripe.ts', 'utf8');
   assert.match(heat, /const absent = \[\.\.\.new Set\(held\.filter\(set => set\.ordersAbsent\(\)\)\.map\(set => set\.view\.group\)\)\];/);
-  assert.match(heat, /const gap = traderSplit\(pair\.split\) \? snapshotGap\(held\) : '';\n\s+const notes: HeadLine\[\] = splitNotes\(pair, takesShown, absent, stale, gap\)/);
-  assert.match(stripe, /return \[head, \.\.\.\(left !== src \? groupNoteParts\(left, times\) : \[\]\), \.\.\.groupNoteParts\(right, times\)\]\.join\(' · '\);/);
+  // The take profits' line went to the settings button's tip (`splitTip`, 2026-12-03): the heading's notes are told none are shown.
+  assert.match(heat, /const gap = traderSplit\(pair\.split\) \? snapshotGap\(held\) : '';\n\s+\/\/ How the take profits are drawn is said in the control's tip \(`splitTip`\)[^\n]*\n(?:\s+\/\/[^\n]*\n)*\s+const chosen = liveSplit\(state\.liqLevels\), narrow: HeadLine\[\] = [^\n]*\n\s+const notes: HeadLine\[\] = \[\.\.\.narrow, \.\.\.splitNotes\(pair, false, absent, stale, gap\)\]/);
   // The phone's columns (2026-11-29): each from its own set (the source's for its view, the right column's, or a set of its own), and the tab
   // empty only when no column stands and the summary's set does not either: a ready column draws though another is not there yet.
   assert.match(tab, /if \(viewKey\(v\) === viewKey\(src\.view\)\) return src;\n\s+if \(right && viewKey\(v\) === viewKey\(right\) && src\.right\) return src\.right;\n\s+return src\.setOf\(v\);/);

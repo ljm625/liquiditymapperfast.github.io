@@ -194,8 +194,8 @@ test('a date a file holds that no clock can show becomes none; a date that can b
 });
 
 test('Undo puts back what an action changed and what still stands as it left it, and nothing the person did since', () => {
-  const before = settingsOf(state({ timeframe: '15m', ladderMode: 'compact', heat: { style: 'size', auto: true, contrast: 90, smooth: 'auto' }, show: { ...defaults.show, oi: false, footprint: false, cvd: true } }));
-  const after = settingsOf(state({ timeframe: '4h', ladderMode: 'single', heat: { style: 'size', auto: true, contrast: 50, smooth: 'auto' }, show: { ...defaults.show, oi: true, footprint: false, cvd: false } }));
+  const before = settingsOf(state({ timeframe: '15m', ladderMode: 'compact', heat: { style: 'size', auto: true, contrast: 90, smooth: 'auto' }, show: { ...defaults.show, oi: false, footprint: false, cvd: true, book: true } }));
+  const after = settingsOf(state({ timeframe: '4h', ladderMode: 'single', heat: { style: 'size', auto: true, contrast: 50, smooth: 'auto' }, show: { ...defaults.show, oi: true, footprint: false, cvd: false, book: true } }));
   // Straight away: everything the action changed goes back, including the settings a saved layout carries.
   const all = undoPatch(before, after, after);
   assert.equal(all.timeframe, '15m'); assert.equal(all.ladderMode, 'compact'); assert.equal(all.heat!.contrast, 90);

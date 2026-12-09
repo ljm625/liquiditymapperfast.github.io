@@ -16,7 +16,7 @@
  *
  * Every save, layout, layouts file and backup reads them through `readDepthCopies` (store.ts `readSettings`).
  */
-import { DEPTH_DEFAULT, LIQ_DEFAULT, readDepthSettings, type DepthSettings, type DepthSource } from './depth-settings.ts';
+import { readDepthSettings, type DepthSettings, type DepthSource } from './depth-settings.ts';
 import { readLiqLevels } from './liq-url.ts';
 import { t } from './i18n.ts';
 import { pairColumns, viewKey, type LiqPair, type LiqView } from './liq-view.ts';
@@ -61,7 +61,7 @@ export function readDepthCopies(saved: unknown): DepthCopy[] {
     const l = r.levels && typeof r.levels === 'object' ? readLiqLevels({ ...(r.levels as Record<string, unknown>), split: 'none' }) : null;
     out.push({
       n, source: r.source === 'liq' ? 'liq' : 'book',
-      depthBands: readDepthSettings(r.depthBands, DEPTH_DEFAULT), liqBands: readDepthSettings(r.liqBands, LIQ_DEFAULT),
+      depthBands: readDepthSettings(r.depthBands, 'book'), liqBands: readDepthSettings(r.liqBands, 'liq'),
       levels: l ? { liq: l.liq, stops: l.stops, takes: l.takes, group: l.group } : { ...FREE_LEVELS },
     });
   }
@@ -104,12 +104,14 @@ export const canAddDepth = (first: boolean, copies: readonly Pick<DepthCopy, 'n'
  * non-profitable group and the profitable group", and neither "Add a Depth panel" in a Depth pane's menu nor the plus beside it was found).
  * The first pane draws the choice as with no split (liq-view.ts `depthView`), so under a split of traders each column's traders get the kinds
  * the first pane draws (the take profits too, which Everyone | +PnL's right column leaves to the left one), and under Liquidations | Stops
- * each kind of the chosen traders has a pane (the take profits with the liquidations, as in the column).
+ * each kind of the chosen traders has a pane (the take profits with the liquidations, as in the column). Under side by side of several
+ * groups (2026-12-03, the column builder) a pane for each group, its liquidations and stops added up as the first pane draws them: the
+ * groups as their columns stand with no side by side (`whole`), never one pane per kind of each group.
  */
 export function columnDepthViews(pair: LiqPair): LiqView[] {
   if (pair.split === 'kinds') return [{ ...pair.left }, { ...pair.right }];
-  const { liq, stops, takes } = pair.left;
-  return pairColumns(pair).map(col => ({ liq, stops, takes, group: col.group }));
+  const groups = pair.whole ?? pair, { liq, stops, takes } = groups.left;
+  return pairColumns(groups).map(col => ({ liq, stops, takes, group: col.group }));
 }
 
 /** The page's Depth keys a split's Depth panes are worked out from (store.ts `AppState`). */

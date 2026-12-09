@@ -9,8 +9,10 @@
  * revalidation (`webFetch` asks with `no-cache`). Every other read, and every way the link can fail, goes the old way with the pass: no link
  * to be had, a link refused twice, a file on another origin than the link's (a local stand-in), a link that cannot be reached.
  */
+import { isLoopbackHost } from '../env-url.ts';
 import type { LiqAnswer, LiqFetch } from '../liq-history.ts';
-import { freeFrom, plusApi } from './config.ts';
+import { DEFAULT_LIQ_LEVELS_URL } from '../liq-url.ts';
+import { PLUS_API, boundPassIssuer, freeFrom, issuerOriginOf, plusApi } from './config.ts';
 import { withTimeout } from './request-timeout.ts';
 
 /**
@@ -47,7 +49,7 @@ export function readLink(raw: unknown): LinkGrant | null {
   if (o.base.length > 512 || /[?#]/.test(o.base)) return null;
   let url: URL;
   try { url = new URL(o.base); } catch { return null; }
-  const local = url.hostname === 'localhost' || url.hostname === '127.0.0.1';
+  const local = isLoopbackHost(url.hostname);
   if (!(url.protocol === 'https:' || (url.protocol === 'http:' && local)) || url.username !== '' || url.password !== '' || url.search !== '' || url.hash !== '') return null;
   return LINK_PATH.test(url.pathname) ? { base: url.href, until: o.until, now: o.now } : null;
 }
@@ -68,10 +70,19 @@ export const webLinkRequest: LinkRequest = (url, pass) => withTimeout(async sign
   return { status: answer.status, body, ...(/^\d{1,9}$/.test(wait) ? { retryAfter: Number(wait) } : {}) };
 }, undefined, LINK_TIMEOUT_MS);
 
+/** A link lease bound to the exact issuer slot that granted it, so late refusals never cool down another issuer. */
+export interface LinkLease {
+  readonly base: string;
+  readonly issuer?: string;
+  drop(quiet?: boolean): void;
+}
+
 /** Where links come from: the tab's `DataLink`, or a test's stand-in. */
 export interface LinkSource {
   /** The link to read through, or null when there is none to be had now (the old way, then). Never rejects. */
   get(pass: string): Promise<string | null>;
+  /** Acquire a link together with a slot-bound `drop` callback (used by `withLink` when available). */
+  acquire?(pass: string): Promise<LinkLease | null>;
   /**
    * The levels service refused `base`: it is forgotten if it is the link held. `quiet`: refused again, so no link is asked for a while, and
    * `base` is not taken back meanwhile from a request already on its way.
@@ -92,63 +103,103 @@ const failedWait = (seconds: number | undefined): number =>
  * so a page clock that is off by hours or days keeps it just as long. A request that failed, or a link that ran out on its way, makes every
  * caller go the old way for a while without asking again; so does a refused pass, for that pass.
  */
+interface IssuerSlot {
+  held: (Span & { base: string }) | null;
+  asking: Promise<string | null> | null;
+  quiet: Span | null;
+  dropped: (Span & { base: string }) | null;
+  refused: (Span & { pass: string }) | null;
+}
+
 export class DataLink implements LinkSource {
-  /** The link held, and the stretch of this tab's clock it is used in. */
-  #held: (Span & { base: string }) | null = null;
-  /** The request on its way. */
-  #asking: Promise<string | null> | null = null;
-  /** No link is asked for in this stretch (a request that failed, a link that ran out on its way, or a link refused again). */
-  #quiet: Span | null = null;
-  /** The link refused again, and the stretch in which it is not taken from an answer (one asked for before it was dropped can bring it back). */
-  #dropped: (Span & { base: string }) | null = null;
-  /** The pass the server last refused a link to, and the stretch in which no link is asked for with it. */
-  #refused: (Span & { pass: string }) | null = null;
+  /** Cached links, in-flight requests, dropped links, quiet windows, and refused passes—isolated per issuer origin. */
+  #slots = new Map<string, IssuerSlot>();
 
   constructor(private api: () => string = () => plusApi(), private request: LinkRequest = webLinkRequest, private now: () => number = Date.now) {}
 
-  get(pass: string): Promise<string | null> {
-    const now = this.now(), held = this.#held;
-    if (held && inside(held, now)) return Promise.resolve(held.base);
-    this.#held = null;
-    if (this.#asking) return this.#asking;
-    if (inside(this.#quiet, now) || (this.#refused?.pass === pass && inside(this.#refused, now))) return Promise.resolve(null);
+  #slot(origin: string): IssuerSlot {
+    let slot = this.#slots.get(origin);
+    if (!slot) {
+      slot = { held: null, asking: null, quiet: null, dropped: null, refused: null };
+      this.#slots.set(origin, slot);
+    }
+    return slot;
+  }
+
+  #dropSlot(slot: IssuerSlot, base: string, quiet: boolean): void {
+    // A newer link is held in this issuer's slot: the refusal was of one already replaced.
+    if (slot.held && slot.held.base !== base) return;
+    slot.held = null;
+    if (quiet) slot.dropped = { base, ...this.#quietFor(slot, LINK_FAILED_MS) };
+  }
+
+  #requestInSlot(pass: string): { origin: string; slot: IssuerSlot; pending: Promise<string | null> } | null {
+    const now = this.now();
+    let apiUrl: string;
+    try { apiUrl = this.api(); } catch { this.#quietFor(this.#slot(''), LINK_FAILED_MS); return null; }
+    const apiOrigin = issuerOriginOf(apiUrl);
+    if (!apiOrigin) { this.#quietFor(this.#slot(''), LINK_FAILED_MS); return null; }
+    const bound = boundPassIssuer(pass);
+    if (bound !== null && bound !== apiOrigin) return null;
+    const slot = this.#slot(apiOrigin), held = slot.held;
+    if (held && inside(held, now)) return { origin: apiOrigin, slot, pending: Promise.resolve(held.base) };
+    slot.held = null;
+    if (slot.asking) return { origin: apiOrigin, slot, pending: slot.asking };
+    if (inside(slot.quiet, now) || (slot.refused?.pass === pass && inside(slot.refused, now))) return null;
     // Cleared before its answer reaches the callers, so a caller that asks again at once (after a refusal) starts a new request.
-    const asking: Promise<string | null> = this.#ask(pass, now).finally(() => { if (this.#asking === asking) this.#asking = null; });
-    this.#asking = asking;
-    return asking;
+    const asking: Promise<string | null> = this.#ask(slot, apiUrl, pass, now).finally(() => { if (slot.asking === asking) slot.asking = null; });
+    slot.asking = asking;
+    return { origin: apiOrigin, slot, pending: asking };
+  }
+
+  get(pass: string): Promise<string | null> {
+    return this.#requestInSlot(pass)?.pending ?? Promise.resolve(null);
+  }
+
+  acquire(pass: string): Promise<LinkLease | null> {
+    const req = this.#requestInSlot(pass);
+    if (!req) return Promise.resolve(null);
+    return req.pending.then(base => base === null ? null : {
+      base,
+      issuer: req.origin,
+      drop: (quiet = false) => this.#dropSlot(req.slot, base, quiet),
+    });
   }
 
   drop(base: string, quiet = false): void {
-    // A newer link is held: the refusal was of one already replaced.
-    if (this.#held && this.#held.base !== base) return;
-    this.#held = null;
-    if (quiet) this.#dropped = { base, ...this.#quietFor(LINK_FAILED_MS) };
+    let apiOrigin = '';
+    try { apiOrigin = issuerOriginOf(this.api()); } catch { return; }
+    const current = apiOrigin ? this.#slots.get(apiOrigin) : undefined;
+    if (current && current.held?.base === base) { this.#dropSlot(current, base, quiet); return; }
+    const holders = [...this.#slots.values()].filter(s => s.held?.base === base);
+    if (holders.length === 1) { this.#dropSlot(holders[0]!, base, quiet); return; }
+    if (current && !current.held && holders.length === 0) this.#dropSlot(current, base, quiet);
   }
 
   /**
-   * No link is asked for during the next `ms` at least: the stretch. One under way is only ever lengthened, so an answer to a request asked
-   * for before it began (a failure, a link that ran out on its way) does not cut short a link refused again.
+   * No link is asked for during the next `ms` at least for `slot`: the stretch. One under way is only ever lengthened, so an answer to a
+   * request asked for before it began (a failure, a link that ran out on its way) does not cut short a link refused again.
    */
-  #quietFor(ms: number): Span {
-    const at = this.now(), quiet = this.#quiet;
-    return this.#quiet = quiet && inside(quiet, at) ? { from: quiet.from, until: Math.max(quiet.until, at + ms) } : { from: at, until: at + ms };
+  #quietFor(slot: IssuerSlot, ms: number): Span {
+    const at = this.now(), quiet = slot.quiet;
+    return slot.quiet = quiet && inside(quiet, at) ? { from: quiet.from, until: Math.max(quiet.until, at + ms) } : { from: at, until: at + ms };
   }
 
-  async #ask(pass: string, asked: number): Promise<string | null> {
+  async #ask(slot: IssuerSlot, apiUrl: string, pass: string, asked: number): Promise<string | null> {
     let answer: Awaited<ReturnType<LinkRequest>>;
-    try { answer = await this.request(`${this.api()}/link`, pass); } catch { this.#quietFor(LINK_FAILED_MS); return null; }
+    try { answer = await this.request(`${apiUrl}/link`, pass); } catch { this.#quietFor(slot, LINK_FAILED_MS); return null; }
     const at = this.now();
-    if (answer.status === 403) { this.#refused = { pass, from: at, until: at + LINK_REFUSED_MS }; return null; }
+    if (answer.status === 403) { slot.refused = { pass, from: at, until: at + LINK_REFUSED_MS }; return null; }
     const grant = answer.status === 200 ? readLink(answer.body) : null;
-    if (!grant) { this.#quietFor(failedWait(answer.retryAfter)); return null; }
+    if (!grant) { this.#quietFor(slot, failedWait(answer.retryAfter)); return null; }
     // The link refused again, brought back by a request asked for before it was dropped: not taken while its quiet stretch lasts.
-    if (this.#dropped?.base === grant.base && inside(this.#dropped, at)) return null;
+    if (slot.dropped?.base === grant.base && inside(slot.dropped, at)) return null;
     // Counted from when it was asked: the server's clock read `now` after that, so the link never outlives what the server said.
     const life = grant.until - grant.now, until = asked + Math.min(LINK_LONGEST_MS, life > LINK_EARLY_MS ? life - LINK_EARLY_MS : life);
     // One that ran out on its way (a slow answer, or a server whose times are off) is not held: this read goes the old way, and none is asked
     // for a moment, so the reads that follow do not each ask again.
-    if (until <= at) { this.#quietFor(LINK_WAIT_MIN_MS); return null; }
-    this.#held = { base: grant.base, from: asked, until };
+    if (until <= at) { this.#quietFor(slot, LINK_WAIT_MIN_MS); return null; }
+    slot.held = { base: grant.base, from: asked, until };
     return grant.base;
   }
 }
@@ -184,20 +235,59 @@ export function linkable(url: string, now: number): { origin: string; rest: stri
 }
 
 const originOf = (base: string): string => { try { return new URL(base).origin; } catch { return ''; } };
+const DEFAULT_LEVELS_ORIGIN = new URL(DEFAULT_LIQ_LEVELS_URL).origin;
+const DEFAULT_PLUS_ORIGIN = new URL(PLUS_API).origin;
 
-/** How `withLink` tells the gate's refusal (`isRefusal` of `liq-history.ts`), and the page's clock for which days are free. */
-export interface LinkOptions { refusal(answer: LiqAnswer): boolean; now?: () => number }
+const unauthenticatedReads = new WeakSet<object>();
+/** Tag a refusal answer or error produced after the transport stripped a pass so callers never clear a valid membership for it. */
+export function markUnauthenticated<T extends object>(value: T): T { unauthenticatedReads.add(value); return value; }
+/** Whether `value` came from a read whose bearer pass was withheld by the transport. */
+export const wasUnauthenticated = (value: unknown): boolean => typeof value === 'object' && value !== null && unauthenticatedReads.has(value);
+
+/**
+ * Whether `url` may receive a Plus bearer pass issued by `issuer` (and, when `pass` is bound to an origin by `Plus`,
+ * matching that stored issuing origin):
+ * - the first-party pair (`DEFAULT_LIQ_LEVELS_URL`'s origin with `PLUS_API`'s origin), both over `https:`, or
+ * - a loopback levels stand-in paired with a loopback Plus stand-in (`?levels=` alongside `?plus=`) whose pass was issued by that loopback origin.
+ * Reads to unpaired origins (such as a custom `VITE_LIQ_LEVELS_URL` built against the default `PLUS_API`, or a first-party pass reused under `?plus=`)
+ * are sent unauthenticated so a pass is never leaked across issuers or hosts.
+ */
+export function isTrustedPlusTarget(url: string, issuer: string = plusApi(), pass?: string | null): boolean {
+  let target: URL, auth: URL;
+  try { target = new URL(url); auth = new URL(issuer); } catch { return false; }
+  if (target.username !== '' || target.password !== '' || auth.username !== '' || auth.password !== '') return false;
+  const http = (u: URL): boolean => u.protocol === 'https:' || u.protocol === 'http:';
+  if (!http(target) || !http(auth)) return false;
+  if (pass) {
+    const bound = boundPassIssuer(pass);
+    if (bound !== null && bound !== auth.origin) return false;
+  }
+  if (target.protocol === 'https:' && auth.protocol === 'https:' && target.origin === DEFAULT_LEVELS_ORIGIN && auth.origin === DEFAULT_PLUS_ORIGIN) return true;
+  return isLoopbackHost(target.hostname) && isLoopbackHost(auth.hostname);
+}
+
+/** How `withLink` tells the gate's refusal (`isRefusal` of `liq-history.ts`), the page's clock, and which targets/passes may authenticate. */
+export interface LinkOptions { refusal(answer: LiqAnswer): boolean; now?: () => number; allowPass?: (url: string, pass: string) => boolean }
 
 /**
  * `read` with a member's Plus files read through the link (`linkable`): fetched from the link with no pass, and the answer given as it is
  * (a file, a 404, a 503, …) unless it is the gate's refusal, or a 403 with no JSON. A refused link (it ran out, or the key behind it changed)
  * is dropped and a new one asked for once; a different one is tried once, and the same one again, or a second refusal, quiets the link for a
- * while. That, no link, a link on another origin than the file's, or one that cannot be reached, reads the file the old way with the pass,
- * whose refusal then says the pass is no good. A read without a pass is `read` itself, untouched.
+ * while. That, no link, a link on another origin than the file's, or one that cannot be reached, reads the file the old way with the pass
+ * only when `allowPass(url, pass)` accepts the target origin for the pass's issuer (`isTrustedPlusTarget`); unpaired origins are read immediately
+ * with `pass: null` (with refusal answers tagged via `markUnauthenticated` so callers never clear a valid pass) and ask for no link.
+ * A read without a pass is `read` itself, untouched.
  */
 export function withLink(read: LiqFetch, link: LinkSource, opts: LinkOptions): LiqFetch {
   const now = opts.now ?? Date.now;
-  const get = async (pass: string): Promise<string | null> => { try { return await link.get(pass); } catch { return null; } };
+  const allowPass = opts.allowPass ?? ((url: string, pass: string) => isTrustedPlusTarget(url, plusApi(), pass));
+  const get = async (pass: string): Promise<LinkLease | null> => {
+    try {
+      if (link.acquire) return await link.acquire(pass);
+      const base = await link.get(pass);
+      return base === null ? null : { base, drop: (quiet = false) => link.drop(base, quiet) };
+    } catch { return null; }
+  };
   /**
    * A read of `rest` through `base`: its answer, `refused` (the gate's refusal, or a 403 whose body is not JSON: a refusal cut short, or a
    * firewall's page, is no file either, and the link may be a stale one; Sol, review round 3), or `lost` (no answer).
@@ -208,22 +298,29 @@ export function withLink(read: LiqFetch, link: LinkSource, opts: LinkOptions): L
       return opts.refusal(answer) || (answer.status === 403 && answer.body === null) ? 'refused' : answer;
     } catch { return 'lost'; }
   };
+  const unauthRead = (url: string): Promise<LiqAnswer> =>
+    read(url, null).then(answer => opts.refusal(answer) ? markUnauthenticated({ ...answer }) : answer);
+  const fallback = (url: string, pass: string): Promise<LiqAnswer> =>
+    allowPass(url, pass) ? read(url, pass) : unauthRead(url);
   const viaLink = async (url: string, pass: string, at: { origin: string; rest: string }): Promise<LiqAnswer> => {
-    const base = await get(pass);
-    if (base === null || originOf(base) !== at.origin) return read(url, pass);
-    const first = await through(base, at.rest);
-    if (first === 'lost') return read(url, pass);
+    const firstLease = await get(pass);
+    if (firstLease === null || originOf(firstLease.base) !== at.origin) return fallback(url, pass);
+    const first = await through(firstLease.base, at.rest);
+    if (first === 'lost') return fallback(url, pass);
     if (first !== 'refused') return first;
-    link.drop(base);
-    const fresh = await get(pass);
-    if (fresh === base) link.drop(base, true);
-    if (fresh === null || fresh === base || originOf(fresh) !== at.origin) return read(url, pass);
-    const second = await through(fresh, at.rest);
-    if (second === 'refused') link.drop(fresh, true);
-    return second === 'refused' || second === 'lost' ? read(url, pass) : second;
+    firstLease.drop();
+    if (!allowPass(url, pass)) return unauthRead(url);
+    const secondLease = await get(pass);
+    const repeated = secondLease !== null && secondLease.base === firstLease.base && secondLease.issuer === firstLease.issuer;
+    if (repeated) secondLease.drop(true);
+    if (secondLease === null || repeated || originOf(secondLease.base) !== at.origin) return fallback(url, pass);
+    const second = await through(secondLease.base, at.rest);
+    if (second === 'refused') secondLease.drop(true);
+    return second === 'refused' || second === 'lost' ? fallback(url, pass) : second;
   };
   return (url, pass) => {
     if (!pass) return read(url, pass);
+    if (!allowPass(url, pass)) return unauthRead(url);
     const at = linkable(url, now());
     return at ? viaLink(url, pass, at) : read(url, pass);
   };

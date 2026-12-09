@@ -1,6 +1,6 @@
 import { CANDLE_VENUES, readCandles, type Fetcher } from '../../shared/history.ts';
 import { instrumentIdFor, type Coin, type Listing, type MarketVenue } from '../../shared/coins.ts';
-import type { CandleRow } from '../store.ts';
+import type { CandleRow } from '../types.ts';
 import { MAX_BACK_MS } from './levels.ts';
 
 /**

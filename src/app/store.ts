@@ -1,4 +1,5 @@
 import type { LevelsFrame } from './wire.ts';
+import type { CandleRow, LayerLevel, Market, OiBar } from './types.ts';
 import type { OiPart } from './oi-change.ts';
 import type { TimeZone } from './format.ts';
 import { HEAT_STYLES, type HeatStyleId } from './heatmap/lut.ts';
@@ -18,6 +19,7 @@ import { readTpo, type TpoSettings } from './tpo/settings.ts';
 import { readDrawSettings, type DrawSettings } from './draw/settings.ts';
 import { readChartType, type ChartType } from './chart-type.ts';
 import { readCandleColors, type CandleColors } from './candle-colours.ts';
+import { readHiddenLines, type HiddenLines } from './panes/line-isolate.ts';
 import { readFootprint, type FootprintSettings } from './footprint/settings.ts';
 import { readDelta, type DeltaSettings } from './delta/settings.ts';
 import { isCoarse, isPhone } from './device.ts';
@@ -29,7 +31,7 @@ import { readCustomMarkets, readPicks, type CustomMarkets } from './market-choic
 import { readBookMarkets, type BookMarkets } from './book-markets.ts';
 import { readPullWindow, type PullWindow } from './panes/pull-stack.ts';
 import { readLadderCues, type LadderCues } from './panes/ladder-cue-settings.ts';
-import { LIQ_DEFAULT, readDepthSettings, type DepthSettings, type DepthSource } from './depth-settings.ts';
+import { readDepthSettings, type DepthSettings, type DepthSource } from './depth-settings.ts';
 import { readDepthCopies, type DepthCopy } from './depth-copies.ts';
 import type { EngineState } from './sound/engine.ts';
 import type { RangeSelection } from './range/selection.ts';
@@ -57,15 +59,7 @@ export type LadderMode = 'aggregated' | 'single' | 'compact';
 export type LadderShow = 'levels' | 'cumulative' | 'both';
 /** Which kind of market the liquidity views draw: spot books, perpetual books, or every enabled venue. */
 export type Scope = 'all' | 'spot' | 'perp';
-export interface Market { id?: string; instrumentId?: string; venue?: string; base?: string; quote?: string; marketType?: string; tickSize?: number; symbol?: string }
-/**
- * [start, open, high, low, close, volume, sourceRows, takerBuys, trades, quoteVolume, quoteBought]: the taker buys only on the candles read with
- * them, where the venue reports them, and the trades and quote volumes (Binance's) only beside them (shared/series.ts `Candle`).
- */
-export type CandleRow = [number, number, number, number, number, number, number?, number?, number?, number?, number?];
-/** [start, open, high, low, close] */
-export type OiBar = [number, number, number, number, number];
-export interface LayerLevel { id: string; side: string; price: number; notionalUsd: number; active?: boolean; amount?: number }
+export type { CandleRow, LayerLevel, Market, OiBar };
 
 /**
  * Which panes are on the first time. No pane under the map is (Karl, 2026-10-17: depth and open interest were, and no extra pane should be):
@@ -73,12 +67,23 @@ export interface LayerLevel { id: string; side: string; price: number; notionalU
  */
 export const DEFAULT_SHOW: AppState['show'] = { profile: true, traded: false, depth: false, oi: false, delta: false, ls: false, funding: false, candles: true, footprint: false, stats: false, lt: false, mirror: true, volume: true, bubbles: true, cvd: true, book: true, script: true, sizes: false };
 /**
- * The panes a first visit starts with. The flow column and the book each take a few hundred pixels beside the map, so on a window that is wide enough
- * for the map to stay readable with both (a phone has its tabs instead) they start on; a medium window (a tablet held sideways, a small laptop)
- * starts with the book only, and Flow is one click in the top bar.
+ * The panes a first visit starts with. The flow column takes a few hundred pixels beside the map, so on a window that is wide enough for the
+ * map to stay readable with it (a phone has its tabs instead) it starts on; a medium window (a tablet held sideways, a small laptop) starts
+ * with the map alone, and Flow is one click in the top bar. The book starts collapsed on every desktop and tablet since 2026-12-02 (below).
  */
 export function defaultShow(width: number = typeof window === 'undefined' ? 1920 : window.innerWidth): AppState['show'] {
-  return { ...DEFAULT_SHOW, cvd: width <= 640 || width >= 1500 };
+  // Karl, 2026-12-02: a desktop opens with the order book collapsed, so the map has the room (one click in the top bar opens it). A phone
+  // keeps it: its tab bar hides a tab whose pane is off.
+  return { ...DEFAULT_SHOW, cvd: width <= 640 || width >= 1500, book: width <= 640 };
+}
+
+/**
+ * The liquidation levels a first visit starts with: liquidations of everyone and, on a desktop, the take profits' dashed curve in the column
+ * (Karl, 2026-12-02: "adding the take profit, the take profits overlay" to the default desktop view). A phone keeps liquidations alone. A save or
+ * a layout that holds no levels setting reads this too (new features start on); one that holds a setting keeps it (`readLiqLevels`).
+ */
+export function defaultLiqLevels(width: number = typeof window === 'undefined' ? 1920 : window.innerWidth): LiqLevelSettings {
+  return { ...readLiqLevels(undefined), takes: width > 640 };
 }
 
 /** Statistics shown by default in the bar-stats strip (ids from panes/bar-stats.ts). */
@@ -181,14 +186,20 @@ export interface AppState {
   draw: DrawSettings;
   /** How the map draws its price (chart-type.ts). */
   chartType: ChartType;
+  /** Whether the highest and the lowest price on screen carry a tag of their price (chart-extremes.ts, 2026-12-01; on by default). */
+  extremeTags: boolean;
   /** The candles' own colours, rising and falling, body, border and wick; the theme's where none is chosen (candle-colours.ts). */
   candleColors: CandleColors;
+  /** The lines each pane with several hides, by a coin-free key (panes/line-isolate.ts; 2026-12-04): none by default, a venue added later shown. */
+  hiddenLines: HiddenLines;
   /** The footprint's own settings (whether it shows is `show.footprint`; its imbalance options are `barStatOptions`). */
   footprint: FootprintSettings;
   /** The Delta pane's settings: bars or CVD candles, where the CVD restarts, divergences. */
   delta: DeltaSettings;
   /** The Binance series the Long/Short pane shows: every account, its top traders' accounts or their positions (the other venues publish one each). */
   lsMetric: LsMetric;
+  /** Whether the Long/Short pane draws the exchanges' lines (2026-12-01: off, Hyperliquid's lines alone, on a scale of their own; nothing is read from the exchanges). */
+  lsExchanges: boolean;
   /** How the Long/Short pane splits Hyperliquid's line (hl-sides.ts, 2026-11-27): everyone with the profitable and the losing traders, the PnL bands or the size bands. */
   lsHl: HlSplit;
   /** Whether Hyperliquid's lines count the wallets on each side or the dollars they hold. */
@@ -280,7 +291,7 @@ export interface AppState {
    * Shared cursor: `t` is authoritative; each pane converts it to its own x. `price` is only set by the heatmap. `touch` marks a hover
    * that a finger pinned (it stays until the next tap or drag, and its readouts sit above the finger).
    */
-  hover: { t: number; price: number | null; y: number; source: 'heat' | 'depth' | `depth:${number}` | 'oi' | 'lt' | 'bars' | 'cvd' | 'trades' | 'delta' | 'ls' | 'funding' | 'script' | 'sizes'; touch?: boolean } | null;
+  hover: { t: number; price: number | null; y: number; source: 'heat' | 'depth' | `depth:${number}` | 'oi' | 'lt' | 'bars' | 'cvd' | 'trades' | 'delta' | 'ls' | 'funding' | 'script' | 'sizes' | 'positions'; touch?: boolean } | null;
   /**
    * The order book's row under a mouse pointer (Karl, 2026-11-04): its prices from `lo` for one `step` (the book's grouping), and its side of
    * the price. The map and the flow column's price strip draw its price, as the panes under the map follow the map's pointer. Not saved.
@@ -312,17 +323,16 @@ export type PhoneFlow = 'flow' | 'sizes';
 export const readPhoneFlow = (saved: unknown): PhoneFlow => saved === 'sizes' ? 'sizes' : 'flow';
 
 /**
- * The page's units from a page save (units.ts). Before the page had them, the Depth pane had a Units choice of its own (for its bands and for
- * its Liquidation levels view): a save that chose the coin there and holds no page units yet reads as the coin, since that was the one place
- * the choice could be made. A page save only: a layout never carries the page's units.
+ * The page's units from a page save (units.ts): as saved, and coins where the save holds none (a first visit, or a save from before the page
+ * had units; coins have been the default since revision 10, and before it such a save read as the coin only where the Depth pane's own Units
+ * choice of then had chosen it). A save of revision 9 or older that holds dollars, which every save wrote down, reads as coins once
+ * (`initialState`). A page save only: a layout never carries the page's units.
  */
 export function savedUnits(saved: Partial<AppState>): Units {
-  if (Object.hasOwn(saved, 'units')) return readUnits(saved.units);
-  const chose = (bands: unknown): boolean => !!bands && typeof bands === 'object' && (bands as Record<string, unknown>).units === 'coin';
-  return chose(saved.depthBands) || chose(saved.liqBands) ? 'coin' : 'usd';
+  return Object.hasOwn(saved, 'units') ? readUnits(saved.units) : 'coin';
 }
 
-const PERSISTED: (keyof AppState)[] = ['keepAwake', 'tabPrice', 'tabIcon', 'phoneHistory', 'phoneTape', 'phoneFlow', 'takesLane', 'scriptBars', 'barCollapsed', 'material', 'waveStrength', 'timeZone', 'units', 'timeframe', 'layer', 'show', 'cvd', 'flowView', 'trades', 'heatmapSource', 'disabledVenues', 'scope', 'highlight', 'absorption', 'tradeBubbles', 'liquidations', 'keyLevels', 'exhaustion', 'liqLevels', 'vwap', 'tpo', 'footprint', 'delta', 'sounds', 'heat', 'lt', 'barStats', 'barStatOptions', 'grouping', 'ladderMode', 'ladderShow', 'ladderCurves', 'pullStack', 'ladderCues', 'depthBands', 'depthSource', 'liqBands', 'depthCopies', 'depthFirst', 'ladderVenue', 'ladderVenues', 'theme', 'themePicked', 'themeSlots', 'defaultsRev', 'traded', 'oiMarkets', 'oiChange', 'fundingVenue', 'fundingTable', 'oiTable', 'lsTable', 'ltTable', 'deltaTable', 'sizesTable', 'sizeBars', 'lsMetric', 'lsHl', 'lsHlUnit', 'customMarkets', 'bookMarkets', 'bookPicks', 'draw', 'chartType', 'candleColors'];
+const PERSISTED: (keyof AppState)[] = ['keepAwake', 'tabPrice', 'tabIcon', 'phoneHistory', 'phoneTape', 'phoneFlow', 'takesLane', 'scriptBars', 'barCollapsed', 'material', 'waveStrength', 'timeZone', 'units', 'timeframe', 'layer', 'show', 'cvd', 'flowView', 'trades', 'heatmapSource', 'disabledVenues', 'scope', 'highlight', 'absorption', 'tradeBubbles', 'liquidations', 'keyLevels', 'exhaustion', 'liqLevels', 'vwap', 'tpo', 'footprint', 'delta', 'sounds', 'heat', 'lt', 'barStats', 'barStatOptions', 'grouping', 'ladderMode', 'ladderShow', 'ladderCurves', 'pullStack', 'ladderCues', 'depthBands', 'depthSource', 'liqBands', 'depthCopies', 'depthFirst', 'ladderVenue', 'ladderVenues', 'theme', 'themePicked', 'themeSlots', 'defaultsRev', 'traded', 'oiMarkets', 'oiChange', 'fundingVenue', 'fundingTable', 'oiTable', 'lsTable', 'ltTable', 'deltaTable', 'sizesTable', 'sizeBars', 'lsMetric', 'lsExchanges', 'lsHl', 'lsHlUnit', 'customMarkets', 'bookMarkets', 'bookPicks', 'draw', 'chartType', 'extremeTags', 'candleColors', 'hiddenLines'];
 /**
  * The saved settings: the saved keys only, from an object (a backup can bring any text here, backup.ts). The keys spread into the state as
  * they are, without a reader of their own below, are checked for their type here; every other one is read field by field further on.
@@ -351,7 +361,7 @@ export type LadderCurves = (typeof LADDER_CURVES)[number];
 
 /** The settings a saved layout holds: what the chart shows and how, never the coin, the venues, the theme, the time zone or the sounds. */
 export const LAYOUT_KEYS = ['timeframe', 'layer', 'show', 'cvd', 'flowView', 'trades', 'scope', 'highlight', 'absorption', 'tradeBubbles', 'liquidations', 'keyLevels', 'exhaustion', 'liqLevels', 'vwap', 'tpo', 'footprint', 'delta',
-  'heat', 'lt', 'barStats', 'barStatOptions', 'grouping', 'ladderMode', 'ladderShow', 'ladderCurves', 'pullStack', 'ladderCues', 'depthBands', 'depthSource', 'liqBands', 'depthCopies', 'depthFirst', 'traded', 'oiMarkets', 'oiChange', 'fundingVenue', 'fundingTable', 'oiTable', 'lsTable', 'ltTable', 'deltaTable', 'sizesTable', 'sizeBars', 'lsMetric', 'lsHl', 'lsHlUnit', 'customMarkets', 'bookMarkets', 'bookPicks', 'chartType', 'candleColors'] as const satisfies readonly (keyof AppState)[];
+  'heat', 'lt', 'barStats', 'barStatOptions', 'grouping', 'ladderMode', 'ladderShow', 'ladderCurves', 'pullStack', 'ladderCues', 'depthBands', 'depthSource', 'liqBands', 'depthCopies', 'depthFirst', 'traded', 'oiMarkets', 'oiChange', 'fundingVenue', 'fundingTable', 'oiTable', 'lsTable', 'ltTable', 'deltaTable', 'sizesTable', 'sizeBars', 'lsMetric', 'lsExchanges', 'lsHl', 'lsHlUnit', 'customMarkets', 'bookMarkets', 'bookPicks', 'chartType', 'extremeTags', 'candleColors', 'hiddenLines'] as const satisfies readonly (keyof AppState)[];
 export type Settings = Pick<AppState, (typeof LAYOUT_KEYS)[number]>;
 
 /** The timeframes (hub.ts TIMEFRAMES; a test keeps the two the same). */
@@ -390,14 +400,15 @@ export function readSettings(saved: Partial<Record<keyof AppState, unknown>>): S
     layer: AVAILABLE_LAYERS.includes(saved.layer as Layer) ? saved.layer as Layer : 'liquidity',
     show: strip?.on ? { ...show, traded: true } : show,
     cvd: readCvd(saved.cvd), flowView: readFlowView(saved.flowView), trades: readTrades(saved.trades), highlight: readHighlight(saved.highlight), absorption: readAbsorption(saved.absorption), tradeBubbles: readBubbles(saved.tradeBubbles),
-    liquidations: readLiquidations(saved.liquidations), keyLevels: readKeyLevels(saved.keyLevels), exhaustion: readExhaustion(saved.exhaustion),
-    liqLevels: readLiqLevels(saved.liqLevels), vwap: readVwap(saved.vwap), tpo: readTpo(saved.tpo), footprint: readFootprint(saved.footprint),
+    liquidations: readLiquidations(saved.liquidations), keyLevels: readKeyLevels(saved.keyLevels), exhaustion: readExhaustion(saved.exhaustion), liqLevels: saved.liqLevels === undefined ? defaultLiqLevels() : readLiqLevels(saved.liqLevels), vwap: readVwap(saved.vwap), tpo: readTpo(saved.tpo), footprint: readFootprint(saved.footprint),
     delta: readDelta(saved.delta), lsMetric: (LS_METRICS as readonly unknown[]).includes(saved.lsMetric) ? saved.lsMetric as LsMetric : 'accounts',
+    // New on 2026-12-01: no save holds a choice, so the exchanges' lines show for every save, as before (no revision of the defaults).
+    lsExchanges: saved.lsExchanges !== false,
     lsHl: (HL_SPLITS as readonly unknown[]).includes(saved.lsHl) ? saved.lsHl as HlSplit : 'groups', lsHlUnit: (HL_UNITS as readonly unknown[]).includes(saved.lsHlUnit) ? saved.lsHlUnit as HlUnit : 'wallets', pullStack: readPullWindow(saved.pullStack),
     ladderCues: readLadderCues(saved.ladderCues),
-    depthBands: readDepthSettings(saved.depthBands),
+    depthBands: readDepthSettings(saved.depthBands, 'book'),
     depthSource: saved.depthSource === 'liq' ? 'liq' : 'book',
-    liqBands: readDepthSettings(saved.liqBands, LIQ_DEFAULT),
+    liqBands: readDepthSettings(saved.liqBands, 'liq'),
     // The Depth panes beyond the first; the first is among them unless closed while copies are left (none left: it is the one).
     depthCopies: copies, depthFirst: saved.depthFirst !== false || !copies.length,
     traded,
@@ -431,7 +442,11 @@ export function readSettings(saved: Partial<Record<keyof AppState, unknown>>): S
     bookMarkets: readBookMarkets(saved.bookMarkets),
     bookPicks: readPicks(saved.bookPicks, false),
     chartType: readChartType(saved.chartType),
+    // New on 2026-12-01: no save holds a choice, so the tags show for every save (no revision of the defaults).
+    extremeTags: saved.extremeTags !== false,
     candleColors: readCandleColors(saved.candleColors),
+    // New on 2026-12-04: absent means every line shown (no revision of the defaults).
+    hiddenLines: readHiddenLines(saved.hiddenLines),
   };
 }
 
@@ -522,15 +537,27 @@ function slotTheme(v: unknown, dark: boolean): string | null {
  * Dark and Light as Colour-blind safe, light once, in its slots and as its theme, picked or not; one whose owner had chosen Terminal or Light
  * cannot be told apart and has the new ones once too. A desktop, a desktop window that happens to be narrow and a save of revision 9 keep what
  * they hold.
+ * No revision for 2026-12-02 (Karl: "collapse [the order book] by default" and "adding ... the take profits overlay" to the default desktop
+ * view): a first visit on a desktop or tablet opens with the book collapsed (`defaultShow`) and the take profits' dashed curve on in the
+ * liquidation column (`defaultLiqLevels`); a phone keeps its book tab and liquidations alone. Every save holds both as it saved them, chosen or
+ * not, so a returning visitor keeps their book and their levels.
+ * Revision 10 (2026-12-05, Karl: "I want the page to load by coin by default. So currently it uses USD"): sizes are written in the coin on
+ * screen (`units`, units.ts) on every screen. Every save wrote its units down whether chosen or not, so a save of revision 9 or older holding
+ * dollars reads as coins once; one whose owner had chosen dollars cannot be told apart and has coins once too. A save holding coins, and a
+ * save of revision 10, keep what they hold.
+ * No revision for 2026-12-03 (Karl: "I want these values to be the default for the liq depth map"): the Depth pane's levels open on Standard,
+ * ±1, 5, 10, 15, 20, 25 % (`LIQ_DEFAULT`). Every save since 2026-11-05 wrote `liqBands` down, Wide unless another was picked, so a returning
+ * visitor keeps Wide, which the Bands menu shows among the levels' presets until another is picked; a revision would have to move a save's
+ * Wide (and the old default's Custom list) to Standard once, the chosen and the never-chosen alike.
  */
-export const DEFAULTS_REV = 9;
+export const DEFAULTS_REV = 10;
 
 export function initialState(phone: boolean = isPhone(), touch: boolean = isCoarse()): AppState {
   const saved = readSaved();
   const state: AppState = {
     connected: false, status: t('connecting'), markets: [], marketId: '', seriesInstrument: '', mark: { price: 0, asOf: 0 }, levels: null, bookGone: {},
     layers: {}, candles: [], oi: [], oiInstrument: '', oiParts: [], oiPrice: 0, oiReading: false, oiFine: [], sounds: { ...DEFAULT_SOUNDS }, soundState: 'locked', lastSound: 0, vwapAnchoring: false, anchorMove: null, anchorPreview: null, profileAnchoring: false, heatmapSource: 'aggregated', disabledVenues: [],
-    ladderVenue: '', ladderVenues: [], replay: null, draw: readDrawSettings(undefined), theme: DEFAULT_THEME, themePicked: false, themeSlots: { light: DEFAULT_THEME, dark: PHONE_DARK_THEME }, defaultsRev: DEFAULTS_REV, material: 'solid', waveStrength: WAVE_STRENGTH_DEFAULT, followLive: true, keepAwake: false, tabPrice: true, tabIcon: true, phoneHistory: 'auto', phoneTape: 'list', phoneFlow: 'flow', takesLane: false, scriptBars: readScriptBars(undefined, false), barCollapsed: false, timeZone: 'local', units: 'usd', hover: null, bookHover: null, depthHover: null, range: null, rangeTool: false,
+    ladderVenue: '', ladderVenues: [], replay: null, draw: readDrawSettings(undefined), theme: DEFAULT_THEME, themePicked: false, themeSlots: { light: DEFAULT_THEME, dark: PHONE_DARK_THEME }, defaultsRev: DEFAULTS_REV, material: 'solid', waveStrength: WAVE_STRENGTH_DEFAULT, followLive: true, keepAwake: false, tabPrice: true, tabIcon: true, phoneHistory: 'auto', phoneTape: 'list', phoneFlow: 'flow', takesLane: false, scriptBars: readScriptBars(undefined, false), barCollapsed: false, timeZone: 'local', units: 'coin', hover: null, bookHover: null, depthHover: null, range: null, rangeTool: false,
     ...saved, ...readSettings(saved),
   };
   // A save's measure strip was read into the profile along the top (`readSettings`): it is no setting of its own any more.
@@ -571,6 +598,8 @@ export function initialState(phone: boolean = isPhone(), touch: boolean = isCoar
   if (rev === 4 && state.lt.halfLifeBp === LT_REV4_HALF_LIFE_BP) state.lt = { ...state.lt, halfLifeBp: LT_DEFAULTS.halfLifeBp };
   // Trades: revision 5's settings, written down by every save of it, are revision 6's once (each order, any size, bursts one row).
   if (rev < 6 && tradesRev5Default(saved.trades)) state.trades = { ...TRADES_DEFAULTS };
+  // Revision 10: coins on every screen. Dollars in an older save are the default it wrote down, read as coins once.
+  if (rev < 10 && state.units === 'usd') state.units = 'coin';
   state.defaultsRev = DEFAULTS_REV;
   const savedTheme = resolveThemeId(state.theme);
   // A save of revision 7 or later says itself: one that never picked a theme follows today's default, whatever default it wrote down. An older

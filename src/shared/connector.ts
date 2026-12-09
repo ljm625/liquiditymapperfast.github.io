@@ -4,6 +4,7 @@ import { gridStepFor } from './grid.ts';
 import { mergeByDistance } from './merge.ts';
 import type { LiquidationEvent } from './liquidations.ts';
 import { FarPoller, beyond, freshFar, pageShown, type FarBook, type FarSource } from './far-book.ts';
+import { answeredBy } from './binance-routes.ts';
 
 export type ConnectorState = 'stopped' | 'connecting' | 'live' | 'error';
 /**
@@ -40,6 +41,11 @@ const MAX_LEVELS = 3_000;
 const SILENCE_MS = 20_000;
 /** How long a new connection may take to deliver its first data (the snapshot arrives on subscribing, so this is generous) before it is dropped and tried again. */
 const STARTUP_MS = 30_000;
+/**
+ * How often the watchdog looks at the feed. A look that comes more than twice this after the one before found the event loop held up (a
+ * busy or starved process): the frames that arrived meanwhile wait in the socket behind the timers, so that look judges nothing.
+ */
+const WATCHDOG_MS = 5_000;
 
 const num = (value: unknown): number => Number(value);
 const record = (value: unknown): Record<string, unknown> | null => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -114,6 +120,8 @@ export abstract class BookConnector {
   #flush: ReturnType<typeof setTimeout> | null = null;
   #retry: ReturnType<typeof setTimeout> | null = null;
   #watchdog: ReturnType<typeof setInterval> | null = null;
+  /** When the watchdog last looked, and whether that look was passed over as late (`watchdogTick`). */
+  #lookedAt = 0; #lookPassed = false;
   #attempt = 0;
   /** Bumped whenever a connection ends or a new one starts, so what an old connection left in flight (a REST snapshot, an open event) can tell it is stale. */
   #generation = 0; #connectAt = 0;
@@ -158,6 +166,12 @@ export abstract class BookConnector {
   protected coalesceMs(): number { return 0; }
   /** Application-level keepalive for venues that close idle sockets (WebSocket ping frames are answered by the runtime). */
   keepalive(): { everyMs: number; frame: () => unknown } | null { return null; }
+  /**
+   * The socket to `url` opened, and the socket to `url` ended (`opened`: after it had opened): for a venue that picks its host by which one
+   * serves this visitor (Binance spot, shared/binance-routes.ts; an exchange that refuses a country refuses the upgrade). Nothing by default.
+   */
+  protected socketOpened(_url: string): void { /* one host */ }
+  protected socketEnded(_url: string, _opened: boolean): void { /* one host */ }
 
   /** USD value of `size` resting at `price`: base-coin sizes by default; venues that size in contracts or in USD override. */
   protected usdOf(price: number, size: number): number { return price * size; }
@@ -198,14 +212,28 @@ export abstract class BookConnector {
   start(): void {
     if (this.state !== 'stopped') return;
     this.#connect();
-    this.#watchdog = setInterval(() => this.check(), 5_000);
-    this.#watchdog.unref?.();
+    // From the start, so the first look is judged late too: a server's start holds its loop for seconds at a time (2026-12-05).
+    this.#lookedAt = Date.now(); this.#lookPassed = false;
+    this.#watchdog = setInterval(() => this.watchdogTick(), WATCHDOG_MS);
+    (this.#watchdog as { unref?: () => void }).unref?.();
     // Read while the book is live and, in a browser, while the page is shown (a hidden tab's book is not drawn): about 220 KB a read for OKX.
     const source = this.farBook();
     if (source) {
       this.#far ??= new FarPoller(source, () => this.bookRead && this.state === 'live' && pageShown(), () => { this.#version++; });
       this.#far.start();
     }
+  }
+  /**
+   * The watchdog's look: `check`, except when it comes late. After the event loop was held for longer than a feed's silence (a 30 s stall
+   * on a busy PC, 2026-12-04), the timers run before the socket's waiting frames are read, so every feed looked silent and was dropped:
+   * a full book read again from scratch, minutes of nothing recorded. A late look is passed over once; the next one, after the loop has
+   * read what was waiting, judges. Two late looks in a row judge (the frames had their turn between them), so a dead socket is still caught.
+   * Public so a test can say what time it is.
+   */
+  watchdogTick(now: number = Date.now()): void {
+    const late = this.#lookedAt > 0 && now - this.#lookedAt > 2 * WATCHDOG_MS && !this.#lookPassed;
+    this.#lookedAt = now; this.#lookPassed = late;
+    if (!late) this.check(now);
   }
   /**
    * One look at the feed: a live one that has gone quiet, or a new one that has not delivered its first data in time (an open socket whose
@@ -257,17 +285,19 @@ export abstract class BookConnector {
   #connect(): void {
     this.state = 'connecting'; this.#connectAt = Date.now(); this.#generation++;
     try {
-      const socket = new WebSocket(this.url()); socket.binaryType = 'arraybuffer'; this.#socket = socket;
+      const url = this.url(), socket = new WebSocket(url); socket.binaryType = 'arraybuffer'; this.#socket = socket;
+      let opened = false;
       socket.onopen = () => {
         if (this.#socket !== socket) return; // the connection was stopped or replaced while it was opening: it must not subscribe now
+        opened = true; this.socketOpened(url);
         const send = (payload: unknown) => socket.send(typeof payload === 'string' ? payload : JSON.stringify(payload)); // a string is sent as it is (Bitget's "ping")
         this.open(send);
         const ka = this.keepalive();
-        if (ka) { this.#stopPing(); this.#ping = setInterval(() => { try { send(ka.frame()); } catch { /* socket closing; onclose handles it */ } }, ka.everyMs); this.#ping.unref?.(); }
+        if (ka) { this.#stopPing(); this.#ping = setInterval(() => { try { send(ka.frame()); } catch { /* socket closing; onclose handles it */ } }, ka.everyMs); (this.#ping as { unref?: () => void }).unref?.(); }
       };
       socket.onmessage = event => { if (this.#socket === socket) this.receive(event.data); };
-      socket.onerror = () => { if (this.#socket === socket) this.fail('socket error'); };
-      socket.onclose = () => { if (this.#socket === socket) this.fail('socket closed'); };
+      socket.onerror = () => { if (this.#socket === socket) { this.socketEnded(url, opened); this.fail('socket error'); } };
+      socket.onclose = () => { if (this.#socket === socket) { this.socketEnded(url, opened); this.fail('socket closed'); } };
     } catch (error) { this.fail(error instanceof Error ? error.message : String(error)); }
   }
   /** Entry point for a raw frame: decode and apply it now, or keep only the newest one for the next flush. */
@@ -288,7 +318,7 @@ export abstract class BookConnector {
     this.state = 'error'; this.reconnects++;
     const delay = Math.min(30_000, 1_000 * 2 ** Math.min(this.#attempt++, 5));
     this.#retry = setTimeout(() => { this.#retry = null; if (this.state !== 'stopped') this.#connect(); }, delay);
-    this.#retry.unref?.();
+    (this.#retry as { unref?: () => void }).unref?.();
   }
 
   /** The current book in USD (price x base size, all venues here quote in USD or a USD stable), or null when not fresh and uncrossed. Prices are one coin's. */
@@ -423,13 +453,22 @@ export abstract class BinanceDiffDepthConnector extends BookConnector {
   #loadingFor = -1;
   protected url() { return `${this.wsBase}/ws/${this.symbol.toLowerCase()}@depth@100ms`; }
   protected open() { void this.#snapshot(); }
+  /** The snapshot's answer from the venue's REST (Binance spot asks its route instead, shared/venues.ts). */
+  protected snapshotBody(): Promise<unknown> { return this.restSnapshot(this.restBase, 10_000); }
+  /**
+   * The REST snapshot from `base`, given `timeoutMs`; a refused answer is an error that carries its `status`, and a body that breaks off
+   * one marked as answered (shared/binance-routes.ts).
+   */
+  protected async restSnapshot(base: string, timeoutMs: number): Promise<unknown> {
+    const response = await fetch(`${base}/api/v3/depth?symbol=${this.symbol}&limit=${this.snapshotLimit}`, { signal: AbortSignal.timeout(timeoutMs) });
+    if (!response.ok) throw Object.assign(new Error(`snapshot HTTP ${response.status}`), { status: response.status });
+    try { return await response.json(); } catch (error) { throw answeredBy(error, response.status); }
+  }
   async #snapshot(): Promise<void> {
     const generation = this.generation;
     if (this.#loadingFor === generation) return; this.#loadingFor = generation;
     try {
-      const response = await fetch(`${this.restBase}/api/v3/depth?symbol=${this.symbol}&limit=${this.snapshotLimit}`, { signal: AbortSignal.timeout(10_000) });
-      if (!response.ok) throw new Error(`snapshot HTTP ${response.status}`);
-      const body = this.record(await response.json()); if (!body) throw new Error('snapshot not an object');
+      const body = this.record(await this.snapshotBody()); if (!body) throw new Error('snapshot not an object');
       // An answer for a connection that has since ended or been replaced is not this one's snapshot: seeding it would put the new
       // connection on a book from another moment and call it live.
       if (generation !== this.generation) return;
@@ -441,7 +480,9 @@ export abstract class BinanceDiffDepthConnector extends BookConnector {
   seed(lastUpdateId: number, bids: [number, number][], asks: [number, number][]): void {
     this.#lastUpdateId = lastUpdateId; this.replace(this.bids, bids); this.replace(this.asks, asks);
     this.#synced = false; this.#prevU = 0;
-    const pending = this.#buffer.splice(0); for (const event of pending) this.#event(event);
+    // An event that fails the connection ends the replay: the rest would each fail it again against the emptied book, counting a failure apiece.
+    const generation = this.generation;
+    const pending = this.#buffer.splice(0); for (const event of pending) { this.#event(event); if (generation !== this.generation) return; }
     this.touch();
   }
   onMessage(text: string) {

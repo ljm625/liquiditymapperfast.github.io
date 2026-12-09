@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { sheetKey } from '../src/app/plus/modal.ts';
 import { SITE_LEGAL, SITE_PLUS, availability } from '../src/app/plus/present.ts';
-import { plusOnSale } from '../src/app/plus/config.ts';
+import { plusFree, plusOnSale, plusTiers } from '../src/app/plus/config.ts';
 
 const src = (file: string): string => fs.readFileSync(path.join(process.cwd(), 'src/app/plus', file), 'utf8');
 
@@ -29,10 +29,12 @@ test('the presentation is fetched only when it first opens: the pop-up and the l
   }
 });
 
-test('buying and the pages a seller owes are on the site itself, from any copy of the app; the pill says gift keys while Plus is not on sale', () => {
+test('buying and the pages a seller owes are on the site itself, from any copy of the app; the pill says the price through Patreon under the tiers, free for now while Plus is free without them, else gift keys while it is not on sale', () => {
   assert.equal(SITE_PLUS, 'https://liquiditymapper.com/plus/');
   assert.deepEqual(SITE_LEGAL, { terms: 'https://liquiditymapper.com/terms/', privacy: 'https://liquiditymapper.com/privacy/', refunds: 'https://liquiditymapper.com/refunds/' });
-  if (!plusOnSale()) assert.equal(availability(), 'Gift keys only today');
+  if (plusTiers()) assert.equal(availability(), '$10 a month through Patreon');
+  else if (plusFree()) assert.equal(availability(), 'Free for now');
+  else if (!plusOnSale()) assert.equal(availability(), 'Gift keys only today');
   // The +PnL traders are described in the page's one wording, never by how membership is decided.
   assert.match(src('present.ts'), /the wallets in HyperTracker\\'s four cohorts with a positive all-time perp profit/);
 });

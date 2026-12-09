@@ -6,9 +6,11 @@ import { DAY_MS, type LiquidationDay } from './panes/bar-stats.ts';
 /**
  * Where the liquidations the Bar stats and the Flow history count begin: what the record keeps (a week on a server, a day in a page's own
  * engine), and only since the recording started, to the next whole minute (a candle half expired is not known either, and the edge does
- * not change on every frame). Both panes and the Flow history's warm-up read the same days.
+ * not change on every frame). Both panes, the Flow history's warm-up and the scripts read the same days. `older`: where a membership's older
+ * history begins (archive/chart-history.ts).
  */
-export function liquidationCover(kind: 'server' | 'browser', recordedSince: number, now: number): number {
+export function liquidationCover(kind: 'server' | 'browser', recordedSince: number, now: number, older: number | null = null): number {
+  if (older !== null) return older;
   const retention = kind === 'browser' ? BROWSER_RETENTION_MS : LIQUIDATION_RETENTION_MS;
   return Math.max(Math.ceil((now - retention) / 60_000) * 60_000, recordedSince > 0 ? recordedSince : 0);
 }
@@ -98,6 +100,9 @@ export class LiquidationDays {
     for (const day of [...this.#days.keys()]) if (!wants.some(w => day + DAY_MS >= w.from - DAY_MS && day <= w.to + DAY_MS)) this.#days.delete(day);
     return !missing ? 'done' : asked ? 'asked' : 'waiting';
   }
+
+  /** The source has more than it answered (the older history came): every day is asked for again. */
+  forget(): void { this.#days = new Map(); this.#retry = new Map(); this.#version++; }
 
   /** Other markets counted: what is held is not theirs, and an answer still out for the old ones is dropped when it comes. */
   #markets(ids: string): void {

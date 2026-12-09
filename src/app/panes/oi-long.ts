@@ -57,12 +57,12 @@ export function oiLongSeamOf(parts: readonly OiPart[], longIds: readonly string[
  * Each bar's open, high and low are the sum's at the same scale as its close. `venues` names the venues each bar was chained over and `sums`
  * their summed reading there (the bar's level over it is the scale the venues' readings were put at).
  */
-export function oiLongChain(rows: ReadonlyMap<string, readonly OiBar[]>, periodMs: number, anchor: Pick<OiLongAnchor, 't' | 'level' | 'at'>): { bars: OiBar[]; venues: string[][]; sums: number[] } {
+export function oiLongChain(rows: ReadonlyMap<string, readonly OiBar[]>, periodMs: number, anchor: Pick<OiLongAnchor, 't' | 'level' | 'at'>): { bars: OiBar[]; venues: string[][]; sums: number[]; at: ReadonlyMap<string, { oi: number; change: number | null }>[] } {
   const byTime = new Map<number, Map<string, OiBar>>();
   for (const [id, bars] of rows) for (const b of bars) if (b[0] + periodMs <= anchor.t && b[4] > 0) {
     let m = byTime.get(b[0]); if (!m) byTime.set(b[0], m = new Map()); m.set(id, b);
   }
-  const bars: OiBar[] = [], venues: string[][] = [], sums: number[] = [];
+  const bars: OiBar[] = [], venues: string[][] = [], sums: number[] = [], raw: Map<string, number>[] = [];
   let level = anchor.level, then: ReadonlyMap<string, number> = anchor.at;
   for (const t of [...byTime.keys()].sort((a, b) => b - a)) {
     // A venue missing at one end (a day its archive has no file for) is left out of that step; with none at both ends the step waits for
@@ -77,10 +77,18 @@ export function oiLongChain(rows: ReadonlyMap<string, readonly OiBar[]>, periodM
     for (const id of both) { const b = here.get(id)!; o += b[1]; h += b[2]; l += b[3]; }
     const k = level / now;
     bars.push([t, o * k, h * k, l * k, level]); venues.push(both); sums.push(now);
-    then = new Map([...here].map(([id, b]) => [id, b[4]] as const));
+    const snap = new Map<string, number>();
+    for (const [id, b] of here) snap.set(id, b[4]);
+    raw.push(snap);
+    then = snap;
   }
-  bars.reverse(); venues.reverse(); sums.reverse();
-  return { bars, venues, sums };
+  bars.reverse(); venues.reverse(); sums.reverse(); raw.reverse();
+  const at = raw.map((snap, j) => {
+    const prev = j > 0 ? raw[j - 1]! : null, m = new Map<string, { oi: number; change: number | null }>();
+    for (const [id, oi] of snap) m.set(id, { oi, change: prev?.has(id) ? oi - prev.get(id)! : null });
+    return m;
+  });
+  return { bars, venues, sums, at };
 }
 
 /** A window of one venue's readings held: its period, the window asked for (not the readings' reach: a history that starts later is not asked again) and the readings. */

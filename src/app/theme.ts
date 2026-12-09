@@ -194,6 +194,42 @@ function surface(p: Palette, to: string, amount: number): string {
   return tone;
 }
 
+/** Hue of a #rrggbb colour in degrees, or null for a grey (which has none to confuse). */
+export function hueOf(hex: string): number | null {
+  const [r, g, b] = rgb(hex), max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
+  if (d < 0.08) return null;
+  const h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return (h * 60 + 360) % 360;
+}
+/** The smallest angle between two hues. */
+export const hueGap = (a: number, b: number): number => { const d = Math.abs(a - b) % 360; return Math.min(d, 360 - d); };
+
+/** Hues closer than this (degrees) are read as the same colour. */
+const NEAR_HUE = 30;
+/** A redder purple for the colour-blind safe themes: to a red-green deficiency a violet is their buy blue. */
+const PLUS_SAFE = { light: '#8b1a9b', dark: '#cc79a7' } as const;
+/** The violet of Plus, on a light page and on a dark one, and the orchid that stands in where a theme's own accent is near it. */
+const PLUS_HUES = { light: ['#7c3aed', '#a21caf'], dark: ['#a67cff', '#ee8cf0'] } as const;
+/**
+ * The edge and the glow of what is Plus on the top bar (positions.css): one violet in every theme, never near the buy or sell colour, the amber
+ * of a caution or the accent (`ui`: the keyboard's ring and, on a dark Editor theme, what is switched on). Where the violet is near one of
+ * them, the orchid, then the theme's own profile colour; the text colour, which has no hue to mistake, last. Classic 95 and text
+ * mode start from their profile colour, one of the few such a screen has. Each stands 3:1 clear of the panel and of a button's face.
+ */
+export function plusTone(p: Palette): string {
+  const face = chromeFor(p).face;
+  const legible = (base: string): string => {
+    let amount = 0, tone = base;
+    while (amount < 1 && Math.min(contrastRatio(tone, p.panel), contrastRatio(tone, face)) < 3) { amount = Math.min(1, amount + 0.04); tone = mixHex(base, p.text, amount); }
+    return tone;
+  };
+  const taken = [p.bid, p.ask, p.candleUp, p.candleDown, p.ui, CAUTION].map(hueOf).filter(h => h !== null);
+  const clear = (tone: string): boolean => { const h = hueOf(tone); return h === null || taken.every(other => hueGap(h, other) >= NEAR_HUE); };
+  const page = p.dark ? 'dark' : 'light', violets = PLUS_HUES[page];
+  const seeds = p.colourSafe ? [PLUS_SAFE[page], p.poc] : p.frame === 'textmode' || p.frame === 'bevel' ? [p.poc, ...violets] : [...violets, p.poc];
+  return seeds.map(legible).find(clear) ?? p.text;
+}
+
 /** A dark theme's title bar: part of the way from the panel to the text colour, eased back until the text stays well readable on it. */
 function darkBar(p: Palette): string {
   let a = 0.26, tone = mixHex(p.panel, p.text, a);
@@ -237,7 +273,7 @@ function derivedChrome(p: Palette, s: number): Omit<Chrome, 'warn' | 'caution'> 
  */
 export function themeVars(palette: Palette): Record<string, string> {
   return { bg: palette.bg, panel: palette.panel, text: palette.text, muted: palette.muted, line: palette.line, accent: palette.accent,
-    bid: palette.bid, 'bid-soft': palette.bidSoft, ask: palette.ask, 'ask-soft': palette.askSoft, ui: palette.ui, onUi: textOn(palette.ui, 1, palette),
+    bid: palette.bid, 'bid-soft': palette.bidSoft, ask: palette.ask, 'ask-soft': palette.askSoft, ui: palette.ui, onUi: textOn(palette.ui, 1, palette), plus: plusTone(palette),
     'candle-up': palette.candleUp, 'candle-down': palette.candleDown, ...chromeFor(palette) };
 }
 

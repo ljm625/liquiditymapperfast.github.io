@@ -1,4 +1,4 @@
-import { contrastRatio, mixHex, rgb, type Palette } from '../theme.ts';
+import { contrastRatio, hueGap, hueOf, mixHex, type Palette } from '../theme.ts';
 
 /**
  * The two lines of every row: spot is blue and perpetual is amber, in every theme and whichever way the money moved: the
@@ -21,15 +21,7 @@ const SPOT_LAST = '#8e6be0';
 const NEAR = 30;
 const cache = new WeakMap<Palette, LaneColors>();
 
-/** Hue of a #rrggbb colour in degrees, or null for a grey (which has none to confuse). */
-export function hueOf(hex: string): number | null {
-  const [r, g, b] = rgb(hex), max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
-  if (d < 0.08) return null;
-  const h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
-  return (h * 60 + 360) % 360;
-}
-/** The smallest angle between two hues. */
-export const hueGap = (a: number, b: number): number => { const d = Math.abs(a - b) % 360; return Math.min(d, 360 - d); };
+export { hueGap, hueOf };
 
 /** Whether `color` is near the hue of the theme's buy or sell colour. */
 export function nearDirection(color: string, p: LaneTheme): boolean {

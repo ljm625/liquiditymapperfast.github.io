@@ -27,8 +27,9 @@ import { built, startProgram, uniforms, type Building } from '../gl-build.ts';
  * smaller and smaller, down to nothing at a ceiling: the energy now against `ENERGY_KNEE` and `ENERGY_MAX` (a burst), the energy averaged
  * over `SLOW_MS` against `SLOW_KNEE` and `SLOW_MAX` (a cascade that lasts). The fuller it is, the sooner its echoes die (`BUSY_DAMP`). A
  * quiet field takes a large order at its full height, and a whale (`WHALE_R`) always shows. How strongly the waves are drawn is the
- * person's (`waveGain`, the Waves panel's Strength), on top of all this. Whatever the market does, the card's work a frame is the same:
- * the grid's size, at most sixteen substeps, at most MAX_SOURCES pulses in one.
+ * person's (`waveGain`, the Waves panel's Strength), on top of all this; a phone's field, far smaller, is held calmer still (`setRoom`).
+ * Whatever the market does, the card's work a frame is the same: the grid's size, at most sixteen substeps, at most MAX_SOURCES pulses in
+ * one.
  */
 
 /** CSS px a cell of the field. */
@@ -149,25 +150,38 @@ export const SLOW_MS = 5_000, SLOW_KNEE = 6, SLOW_MAX = 8;
  */
 export const BUSY_DAMP = 0.003;
 /**
- * How fast the reckoned energy fades at busyness `b` (a share a ms of the field's time). Leapfrog damped by `d` a substep keeps
- * sqrt(1 - d) of a wave's height (a root of x^2 - 2(1 - d)cos(w)x + (1 - d)), so its energy falls by `d` a substep: the damping's rate,
- * not twice it.
+ * The screen the ceilings above were measured on (CSS px squared). On a phone the same orders ring in a sixth of its area (Karl, 2026-12-07:
+ * on the desktop "perfectly calibrated, but on mobile, it's still a bit strong, which leads to this increasing intensity bounce effect"): their
+ * light came to three times the desktop's over the screen, and its echoes came back from the near edges before they had faded, so each wave
+ * ran into the last ones' (processor stand-in, 390 x 844; steady orders built up to 1.5 times their first second's light in Chrome, and to
+ * nearly three times on the stand-in at its worst spacing, 375 ms, which Chrome did not show). So a phone's field has a `room` (`roomOf`, `setRoom`; 1, the desktop's, changes nothing) that scales the ceilings, damps the market's waves by
+ * CALM_DAMP times what it lacks of 1 (each substep, always: so nothing swings up), and draws them a little fainter (`roomGain`).
  */
-const fadeRate = (b: number): number => 1 / ENERGY_TAU_MS + BUSY_DAMP * b / SUBSTEP_MS;
+export const ROOM_AREA = 1920 * 1080, CALM_DAMP = 0.0033;
+/** The room of a phone's or tablet's screen (CSS px), 0 to 1: the root of its share of ROOM_AREA (0.4 on a 390 x 844 phone). */
+export function roomOf(cssW: number, cssH: number): number { const r = Math.sqrt(cssW * cssH / ROOM_AREA); return r > 0.2 ? Math.min(1, r) : 0.2; }
+/** How strongly a field of this room is drawn beside the desktop's: 1 at 1, 0.8 on a 390 x 844 phone. */
+export const roomGain = (room: number): number => 1 - (1 - room) / 3;
+/**
+ * How fast the reckoned energy fades at busyness `b` (a share a ms of the field's time) under `calm`, the room's own damping a substep.
+ * Leapfrog damped by `d` a substep keeps sqrt(1 - d) of a wave's height (a root of x^2 - 2(1 - d)cos(w)x + (1 - d)), so its energy falls
+ * by `d` a substep: the damping's rate, not twice it.
+ */
+const fadeRate = (b: number, calm: number): number => 1 / ENERGY_TAU_MS + (BUSY_DAMP * b + calm) / SUBSTEP_MS;
 
 const ramp = (v: number, knee: number, max: number): number => Math.min(1, Math.max(0, (v - knee) / (max - knee)));
 /**
  * How busy the field is, from 0 under both knees to 1 at either ceiling: its energy now (`energy`, against ENERGY_KNEE and ENERGY_MAX) or
- * its energy averaged over SLOW_MS (`slow`, against SLOW_KNEE and SLOW_MAX), whichever is the busier.
+ * its energy averaged over SLOW_MS (`slow`, against SLOW_KNEE and SLOW_MAX), whichever is the busier; all four times the field's `room`.
  */
-export function busyness(energy: number, slow = 0): number { return Math.max(ramp(energy, ENERGY_KNEE, ENERGY_MAX), ramp(slow, SLOW_KNEE, SLOW_MAX)); }
+export function busyness(energy: number, slow = 0, room = 1): number { return Math.max(ramp(energy, ENERGY_KNEE * room, ENERGY_MAX * room), ramp(slow, SLOW_KNEE * room, SLOW_MAX * room)); }
 
 /**
  * The share of a new wave's height let in when the field is this busy: all of it under the knees, then less and less, and none at a
  * ceiling. A wave let in at all goes in whole however large, so a single large order on a quiet field keeps its full height and reach (how
  * far a wave runs says how large its order was); a field past a ceiling lets nothing in until it fades, but a whale (WHALE_R).
  */
-export function admitted(energy: number, slow = 0): number { return Math.sqrt(1 - busyness(energy, slow)); }
+export function admitted(energy: number, slow = 0, room = 1): number { return Math.sqrt(1 - busyness(energy, slow, room)); }
 
 /**
  * A wave waiting to start: the orders gathered into it (`r`, their sizes over the size that starts one, added up; `top`, the largest of
@@ -296,6 +310,8 @@ export class WaveField {
   #energy = 0;
   /** The same averaged over SLOW_MS of the field's time (SLOW_KNEE, SLOW_MAX). */
   #slow = 0;
+  /** How much of the desktop's waves this field holds (`setRoom`). */
+  #room = 1;
   /** Orders taken, market waves started, orders passed over (a full queue, or too old to start), and how late the last waves started (ms). */
   #orders = 0; #started = 0; #passed = 0;
   #delays: number[] = [];
@@ -375,6 +391,9 @@ export class WaveField {
     // An empty field: what was reckoned in it and what waited to start in it (at the old layout's places) goes with its waves.
     this.#forget();
   }
+
+  /** How much room the field has, the desktop's being 1 (ROOM_AREA): its owner's to say, since a desktop's small window is a desktop's. */
+  setRoom(room: number): void { this.#room = room; }
 
   /**
    * Everything back to still: the heights, what waits to start and what the field reckoned it held. For a caller that stops stepping (its
@@ -457,8 +476,8 @@ export class WaveField {
    * WHALE_R or more while the field holds less than WHALE_ROOM times its ceiling.
    */
   #gainFor(w: Waiting): number {
-    const g = admitted(this.#energy, this.#slow);
-    return w.top >= WHALE_R && this.#energy < ENERGY_MAX * WHALE_ROOM ? Math.max(g, WHALE_GAIN) : g;
+    const g = admitted(this.#energy, this.#slow, this.#room);
+    return w.top >= WHALE_R && this.#energy < ENERGY_MAX * this.#room * WHALE_ROOM ? Math.max(g, WHALE_GAIN) : g;
   }
 
   /**
@@ -520,8 +539,8 @@ export class WaveField {
     gl.viewport(0, 0, this.#cols, this.#rows);
     gl.useProgram(this.#step);
     gl.uniform2f(l.get('texel')!, 1 / this.#cols, 1 / this.#rows); gl.uniform1f(l.get('courant')!, COURANT);
-    const busy = busyness(this.#energy, this.#slow);
-    gl.uniform1f(l.get('busyDamp')!, BUSY_DAMP * busy);
+    const busy = busyness(this.#energy, this.#slow, this.#room), calm = CALM_DAMP * (1 - this.#room);
+    gl.uniform1f(l.get('busyDamp')!, BUSY_DAMP * busy + calm);
     gl.uniform1i(l.get('cur')!, 0); gl.uniform1i(l.get('prev')!, 1); gl.uniform1i(l.get('medium')!, 2);
     gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.#mediumTex);
     // A frame that steps none keeps its moving touches for the next one, as it keeps its pulses.
@@ -556,8 +575,8 @@ export class WaveField {
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.activeTexture(gl.TEXTURE0);
-    // What the substeps just took from the energy: the field's time they stepped, at the busy damping they were stepped with.
-    this.#energy *= Math.exp(-fieldMs * fadeRate(busy));
+    // What the substeps just took from the energy: the field's time they stepped, at the damping they were stepped with.
+    this.#energy *= Math.exp(-fieldMs * fadeRate(busy, calm));
     this.#slow += (this.#energy - this.#slow) * (1 - Math.exp(-fieldMs / SLOW_MS));
   }
 

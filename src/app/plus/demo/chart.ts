@@ -2,12 +2,15 @@
  * The demo's chart, in SVG (about a hundred elements, made once per size; a frame only rewrites the paths and words that changed): the
  * price trace up to the live edge, the levels as lines right of it, the liquidation column (each price's bars, the running total as a curve,
  * take profits in a lane of their own or alone with a dashed curve), the price axis, and under it the Depth pane through the window with its
- * table, the free part of the history apart from the Plus part.
+ * table, the free part of the history apart from the Plus part. Under the tiers (`createChart(true)`) it also builds the views of their
+ * scenes (`DemoView`): the column split into the +PnL traders beside the −PnL traders on one dollar scale, and the +PnL positions, their dots over the
+ * trace and their 6-hour blocks in place of the Depth pane; without the tiers none of those elements exists.
  */
 import { t } from '../../i18n.ts';
 import { PLUS_NAME } from '../name.ts';
 import { BANDS, FREE_HH, HH, PMAX, PMIN, SNAP_HH, priceAt, type DemoData } from './data.ts';
-import { DEMO_WIN, bucketsOf, depthColumns, depthTable, emptyLevels, levelsAt, strengthOf, type Bucket, type Levels, type Weights } from './model.ts';
+import { DEMO_WIN, bucketsOf, depthColumns, depthTable, emptyLevels, lessLevels, levelsAt, strengthOf, type Bucket, type DemoView, type Levels, type Weights } from './model.ts';
+import { demoPositions, drawPositions, positionsBars } from './positions.ts';
 import { add, bandLabel, dayLabel, money, priceText, sv, text, timeLabel } from './svg.ts';
 
 /** The chart's height for its width: 320 px on a phone (the chart itself under 420 px), else 372. */
@@ -44,15 +47,17 @@ export interface Chart {
   readonly layout: Layout | null;
   /** Lay the chart out for a width (nothing when it is the same); whether it changed. */
   resize(width: number): boolean;
-  /** Draw `w`'s layers of `data` for the window ending at half hour `end`. */
-  draw(data: DemoData, w: Weights, end: number): void;
+  /** Draw `w`'s layers of `data` for the window ending at half hour `end`, and under the tiers the view their scene chose (`one` otherwise). */
+  draw(data: DemoData, w: Weights, end: number, view?: DemoView): void;
 }
 
 const f1 = (v: number): string => v.toFixed(1);
 
-export function createChart(): Chart {
+export function createChart(tiers = false): Chart {
   const svg = sv('svg', { class: 'pd-ch', role: 'img', 'aria-label': t('Illustrative chart of the levels') });
   let laid: Layout | null = null, V: Levels = emptyLevels(0);
+  /** The side-by-side view's levels (under the tiers): everyone's, the +PnL traders' and the −PnL traders' (everyone's less the +PnL traders'). */
+  let G0: Levels = emptyLevels(0), G1: Levels = emptyLevels(0), G2: Levels = emptyLevels(0);
   // What a frame rewrites, kept from the last build.
   let built: ReturnType<typeof build> | null = null;
   const words = new WeakMap<Element, string>();
@@ -128,8 +133,47 @@ export function createChart(): Chart {
     const axisT = axis.map(([p, y]) => text(svg, priceText(p), { x: L.xAxis + 6, y: y + 3.5 }));
     const tagBg = add(svg, 'rect', { class: 'pd-tag-bg', x: L.xAxis + 2, width: L.axisW - 4, height: 16, rx: 2 });
     const tagTx = add(svg, 'text', { class: 'pd-tag-tx', x: L.xAxis + L.axisW / 2, 'text-anchor': 'middle' });
-    return { endsMeasured: false, axis, dPlus, dbUp, dbDn, dEdgeUp, dEdgeDn, dTp, dTpcU, dTpcD, dTpU, dTpD, dBnd, dRegPlus, dRegFree, dDates, cells, traceArea, trace, kinds, colG,
+    const views = tiers ? buildViews(L) : null;
+    return { views, dg, endsMeasured: false, axis, dPlus, dbUp, dbDn, dEdgeUp, dEdgeDn, dTp, dTpcU, dTpcD, dTpU, dTpD, dBnd, dRegPlus, dRegFree, dDates, cells, traceArea, trace, kinds, colG,
       cumfU, cumfD, barLU, barLD, barSU, barSD, cumlU, cumlD, tpBars, tpbU, tpbD, tpcU, tpcD, laneSep, capLevel, capCum, edge, priceLine, dot, edgeLab, axisT, tagBg, tagTx };
+  }
+
+  /**
+   * The tiers' views, last over everything else (built only with them). The +PnL traders beside the −PnL traders: the column in two halves, each a
+   * group's bars and running total, named over it. The +PnL positions: their dots, and a strip of their 6-hour blocks where the Depth pane
+   * stands, with the pane's title and, where it fits, its key.
+   */
+  function buildViews(L: Layout) {
+    const pair = add(svg, 'g', { class: 'pd-pair' });
+    add(pair, 'rect', { class: 'pd-col-bg', x: L.xCol, y: L.top - 4, width: L.colW, height: L.chartBottom - L.top + 4 });
+    const gap = L.phone ? 4 : 6, halfW = (L.colW - gap) / 2;
+    const halves = [0, 1].map(g => {
+      const x0 = L.xCol + g * (halfW + gap);
+      text(pair, g ? t('−PnL') : t('+PnL'), { class: 'pd-pair-t', x: x0 + 2, y: L.capY + 6 });
+      return {
+        x0, cumfU: add(pair, 'path', { class: 'pd-cumf pd-b' }), cumfD: add(pair, 'path', { class: 'pd-cumf pd-a' }),
+        barLU: add(pair, 'path', { class: 'pd-bar pd-b' }), barLD: add(pair, 'path', { class: 'pd-bar pd-a' }),
+        barSU: add(pair, 'path', { class: 'pd-bar pd-stop pd-b' }), barSD: add(pair, 'path', { class: 'pd-bar pd-stop pd-a' }),
+        cumlU: add(pair, 'path', { class: 'pd-cuml pd-b' }), cumlD: add(pair, 'path', { class: 'pd-cuml pd-a' }),
+      };
+    });
+    const sepX = Math.round(L.xCol + halfW + gap / 2) + 0.5;
+    add(pair, 'line', { class: 'pd-pair-sep', x1: sepX, x2: sepX, y1: L.top - 4, y2: L.chartBottom });
+    const dots = add(svg, 'g', { class: 'pd-pdots' });
+    const strip = add(svg, 'g', { class: 'pd-pstrip' });
+    add(strip, 'rect', { class: 'pd-d-bg', x: L.padL + 0.5, y: L.depthTop + 0.5, width: L.xLive - L.padL - 1, height: L.depthBottom - L.depthTop - 1 });
+    const mid = Math.round((L.depthTop + L.depthBottom) / 2) + 0.5;
+    add(strip, 'line', { class: 'pd-d-zero', x1: L.padL, x2: L.xLive, y1: mid, y2: mid });
+    const bars = positionsBars(strip);
+    text(strip, t('+PnL traders\' new positions, per 6 hours'), { class: 'pd-d-title', x: L.padL, y: L.depthTop - 6 });
+    // The pane's key where the Depth table stands: a swatch and its words, the outline's and the fill's (hidden where they do not fit).
+    const kx = L.xLive + (L.phone ? 8 : 14), key = add(strip, 'g');
+    const keyWords = [t('outline: seen open in the block'), t('fill: still open when the day ended')].map((words, i) => {
+      const y = L.depthTop + 16 + i * 16;
+      add(key, 'rect', { class: i ? 'pd-popen pd-b' : 'pd-pseen pd-b', x: kx + 0.5, y: y - 8.5, width: 8, height: 9 });
+      return text(key, words, { class: 'pd-pkey', x: kx + 14, y });
+    });
+    return { pair, halves, halfW, dots, strip, bars, mid, key, keyWords, keyMeasured: false, drawn: '' };
   }
 
   /** A running total as a step line out from the price (`dir` 1 upwards, -1 downwards), closed back to the column's edge for a fill. */
@@ -144,7 +188,7 @@ export function createChart(): Chart {
     return fill ? `${d}L${x0},${f1(lastY)}Z` : d;
   }
 
-  function draw(data: DemoData, w: Weights, end: number): void {
+  function draw(data: DemoData, w: Weights, end: number, view: DemoView = 'one'): void {
     const L = laid, E = built;
     if (!L || !E) return;
     const n = L.bk.length, start = end - DEMO_WIN;
@@ -261,6 +305,52 @@ export function createChart(): Chart {
     show(E.dDates[1]!, L.xLive - L.padL >= 150);
     const table = depthTable(data, end, w);
     E.cells.forEach(([up, dn], k) => { say(up, solid > 0.02 ? money(table.up[k]!) : '–'); say(dn, solid > 0.02 ? money(table.dn[k]!) : '–'); });
+    if (E.views) drawViews(L, E.views, E.colG, E.dg, data, w, end, start, X, yP, view);
+  }
+
+  /** The tiers' views: the one the scene chose shown, the rest hidden; the side-by-side column drawn on its own scale, the positions when their window moved. */
+  function drawViews(L: Layout, Vw: NonNullable<ReturnType<typeof buildViews>>, colG: SVGGElement, dg: SVGGElement, data: DemoData, w: Weights, end: number, start: number, X: (hh: number) => number, yP: number, view: DemoView): void {
+    const pairOn = view === 'pair', posOn = view === 'positions';
+    op(colG, pairOn ? 0 : 1); op(Vw.pair, pairOn ? 1 : 0);
+    op(dg, posOn ? 0 : 1); op(Vw.strip, posOn ? 1 : 0); op(Vw.dots, posOn ? 1 : 0);
+    if (pairOn) {
+      const n = L.bk.length;
+      // The +PnL traders beside the −PnL traders, the two parts of everyone, as the real split draws them: the −PnL traders' levels are
+      // everyone's less the +PnL traders', bucket by bucket, as the page works them out (liq-levels.ts `subtractLevels`).
+      G0 = levelsAt(data, L.bk, end, { ...w, grp: 0 }, G0.lS.length === n ? G0 : emptyLevels(n));
+      G1 = levelsAt(data, L.bk, end, { ...w, grp: 1 }, G1.lS.length === n ? G1 : emptyLevels(n));
+      G2 = lessLevels(G0, G1, w, G2.lS.length === n ? G2 : emptyLevels(n));
+      // One dollar scale for both: the longer bar and the larger running total of the two groups set it.
+      const sc = Vw.halfW * 0.5 / Math.max(G1.levelMax, G2.levelMax), cs = (Vw.halfW - 2) / Math.max(G1.cumMax, G2.cumMax);
+      [G1, G2].forEach((G, g) => {
+        const h = Vw.halves[g]!, bx = h.x0 + 1;
+        let dLU = '', dLD = '', dSU = '', dSD = '';
+        for (let b = 0; b < n; b++) {
+          const bt = L.bt[b]!, y = f1(L.yc[b]! - bt / 2), rect = (x: number, len: number): string => `M${f1(x)},${y}h${f1(len)}v${f1(bt)}h${f1(-len)}z`;
+          const u1 = w.liq * G.lS[b]! * sc, u2 = w.stop * G.sS[b]! * sc, d1 = w.liq * G.lL[b]! * sc, d2 = w.stop * G.sL[b]! * sc;
+          if (u1 > 0.3) dLU += rect(bx, u1);
+          if (u2 > 0.3) dSU += rect(bx + u1, u2);
+          if (d1 > 0.3) dLD += rect(bx, d1);
+          if (d2 > 0.3) dSD += rect(bx + d1, d2);
+        }
+        put(h.barLU, 'd', dLU || 'M0,0'); put(h.barLD, 'd', dLD || 'M0,0'); put(h.barSU, 'd', dSU || 'M0,0'); put(h.barSD, 'd', dSD || 'M0,0');
+        put(h.cumfU, 'd', stepPath(L, G.cU, G.pb, n - 1, 1, h.x0, cs, yP, true)); put(h.cumlU, 'd', stepPath(L, G.cU, G.pb, n - 1, 1, h.x0, cs, yP, false));
+        put(h.cumfD, 'd', stepPath(L, G.cD, G.pb, 0, -1, h.x0, cs, yP, true)); put(h.cumlD, 'd', stepPath(L, G.cD, G.pb, 0, -1, h.x0, cs, yP, false));
+      });
+    }
+    if (posOn) {
+      const at = `${end.toFixed(3)}|${L.W}`;
+      if (Vw.drawn !== at) {
+        Vw.drawn = at;
+        drawPositions(demoPositions(data), { from: Math.max(0, start), to: end, x: X, y: L.yOf, mid: Vw.mid, half: (L.depthBottom - L.depthTop) / 2 - 3 }, Vw.dots, Vw.bars);
+      }
+      if (!Vw.keyMeasured) {
+        // Measured once shown (a hidden key has no length): where a line would run past the axis, the key goes and the caption says it.
+        Vw.keyMeasured = true;
+        const room = L.xAxis - 4 - (L.xLive + (L.phone ? 8 : 14) + 14);
+        show(Vw.key, Vw.keyWords.every(k => typeof k.getComputedTextLength !== 'function' || k.getComputedTextLength() <= room));
+      }
+    }
   }
 
   return {

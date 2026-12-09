@@ -186,19 +186,19 @@ export interface WheelInput {
 export interface WheelZoom { time: { factor: number; hold: number } | null; price: { factor: number; hold: number } | null }
 
 /**
- * The zoom of one wheel turn. When both axes zoom they take the same factor, so the picture keeps the shape the person gave it (the time and the
- * price a pixel stands for change in step), and the factor is held to the tighter of the two axes' limits: one axis at its limit stops both,
- * rather than the shape changing as the other goes on. The price is held at the current price while the map follows the market, else at the pointer.
+ * The zoom of one wheel turn. When both axes zoom they take the same raw factor inside their limits, so the picture keeps the shape the
+ * person gave it; once one axis hits its limit (for instance price reaching `PRICE_SPAN_SHARE.max` while zooming out on a fine timeframe),
+ * that axis holds cleanly at its limit while the other axis keeps zooming (Karl, 2026-12-06: scroll zoom-out stopped at ~2 days on 1m
+ * because price hit 2× mark). The price is held at the current price while the map follows the market, else at the pointer.
  */
 export function wheelZoom(o: WheelInput): WheelZoom {
   const axes = wheelAxes(o.region, o.shift), raw = wheelFactor(o.deltaY, o.deltaMode, o.plotH), v = o.view, ref = priceRef(o.mark, v.p0, v.p1);
   const time = limitFactor(raw, v.t1 - v.t0, TIME_SPAN_MS.min, TIME_SPAN_MS.max), price = limitFactor(raw, v.p1 - v.p0, ref * PRICE_SPAN_SHARE.min, ref * PRICE_SPAN_SHARE.max);
-  const both = axes.length === 2, factor = both ? (raw < 1 ? Math.max(time, price) : Math.min(time, price)) : axes[0] === 'time' ? time : price;
-  const held = { follow: o.follow, alt: o.alt, mark: o.mark, markPixel: o.markY, nowPixel: o.nowX };
+  const held = { follow: o.follow, alt: o.alt, mark: o.mark, markPixel: o.markY, nowX: o.nowX };
   return {
-    time: axes.includes('time') ? { factor, hold: holdPixel({ ...held, axis: 'time', pointer: o.x, size: o.plotW }) } : null,
+    time: axes.includes('time') ? { factor: time, hold: holdPixel({ follow: held.follow, alt: held.alt, mark: held.mark, markPixel: held.markPixel, nowPixel: held.nowX, axis: 'time', pointer: o.x, size: o.plotW }) } : null,
     // On the price scale the current price is held whenever it is on the map; on the chart only while the map follows the market.
-    price: axes.includes('price') ? { factor, hold: holdPixel({ ...held, axis: 'price', pointer: o.y, size: o.plotH, holdMark: o.region === 'scale' || o.follow }) } : null,
+    price: axes.includes('price') ? { factor: price, hold: holdPixel({ follow: held.follow, alt: held.alt, mark: held.mark, markPixel: held.markPixel, nowPixel: held.nowX, axis: 'price', pointer: o.y, size: o.plotH, holdMark: o.region === 'scale' || o.follow }) } : null,
   };
 }
 

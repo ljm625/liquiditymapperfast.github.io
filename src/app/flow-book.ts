@@ -133,6 +133,9 @@ export class FlowBook {
     this.version++; this.loads++;
   }
 
+  /** The source may hold more minutes than it answered: they are asked for again, and those held stay drawn until then. */
+  forgetMinutes(): void { this.#minutesAsked.clear(); }
+
   /** The request failed: let the live seconds in again and allow another try. */
   fail(ids: readonly string[]): void {
     for (const id of ids) { for (const item of this.#held.get(id) ?? []) this.#put(item); this.#held.delete(id); this.#began.delete(id); }

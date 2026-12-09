@@ -20,9 +20,12 @@
   "include": [
     "tests/**/*.mts",
     "scripts/**/*.mts",
+    "examples/**/*.mts",
     "vite.config.mts",
     "vite.plus.config.mts",
-    "src/server/ws-runtime.d.ts"
+    "src/server/ws-runtime.d.ts",
+    "src/server/v2/member-worker.mts",
+    "src/app/vite-env.d.ts"
   ],
   "exclude": []
 }

@@ -13,8 +13,11 @@ const memory = (): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> => { cons
 const IDLE: PopUi = { mode: 'idle', revealed: null, removed: false };
 
 test('the toolbar\'s Plus button: a browser without a key gets the presentation; one with a key, on, ended or being checked, its status', () => {
-  assert.equal(plusButtonAction('none'), 'sheet');
-  for (const s of ['on', 'ended', 'checking'] as const) assert.equal(plusButtonAction(s), 'status', s);
+  assert.equal(plusButtonAction('none', false), 'sheet');
+  for (const s of ['on', 'ended', 'checking'] as const) assert.equal(plusButtonAction(s, false), 'status', s);
+  // Under the tiers: Plus on or being checked its status; a key that opens nothing, the presentation.
+  assert.equal(plusButtonAction('none', true, 0), 'sheet'); assert.equal(plusButtonAction('ended', true, 0), 'sheet'); assert.equal(plusButtonAction('on', true, 0), 'sheet', 'a gift key');
+  assert.equal(plusButtonAction('on', true, 10), 'status'); assert.equal(plusButtonAction('checking', true, 0), 'status');
 });
 
 test('the status pop-up for each state: on with the key masked, ended with a key field, checking, could not verify with Try again, removed', () => {

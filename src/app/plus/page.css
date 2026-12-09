@@ -12,6 +12,8 @@ body { margin: 0; background: var(--bg, #fff); color: var(--text, #1b1d1e); font
 .plus-head .home { font-size: 13px; text-decoration: none; color: var(--muted, #5b6470); }
 .plus-head .home:hover { color: var(--text, #1b1d1e); }
 .plus-rest h2 { margin: 0 0 8px; font-size: 17px; }
+/* Under the tiers, "Already a member?" over Patreon's login. */
+.plus-rest h3 { margin: 16px 0 6px; font-size: 15px; }
 .plus-rest p { margin: 0 0 10px; }
 .plus-rest section.buy, .plus-rest section.member, .plus-rest section.device { margin-top: 22px; padding: 18px 20px; border: 1px solid var(--line, #d7dbe0); border-radius: 8px; background: var(--panel, #f6f7f9); }
 .plus-rest button { font: inherit; cursor: pointer; border: 1px solid var(--line, #d7dbe0); border-radius: 6px; background: var(--bg, #fff); color: var(--text, #1b1d1e); padding: 6px 12px; }

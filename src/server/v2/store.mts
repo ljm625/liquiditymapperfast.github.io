@@ -25,6 +25,9 @@ function columnOf(t: number, n: number, bytes: Uint8Array, tracker: { n: number;
   return column;
 }
 
+/** Columns one read of the start takes (about 30 ms on 8787's store, 2026-12-05, `Research_Findings.md`). */
+const LOAD_PAGE = 300;
+
 /**
  * SQLite persistence for minute columns: one row per instrument-minute, blob = bins | bid | ask. The Liquidity Tracker kept with a minute
  * (`Column.lt`, its mean over `ltN` samples) is a row of its own table, so the depth rows and their reader stay as they were (their
@@ -95,23 +98,33 @@ export class SqliteColumnStore implements ColumnStore {
     return out;
   }
   *load(sinceMs: number): Iterable<{ instrumentId: string; column: Column; step: number }> {
-    // The tracker rows of the same minutes, by instrument and minute (a row of another length is from another layout: left out).
-    const lt = new Map<string, { n: number; values: Float32Array }>();
     // In the key's order, so SQLite walks the (inst, t) index and reads only the rows of the day: without the order it read the whole table
-    // (the minutes' rows of a week and more), at every start (2026-10-23).
-    for (const row of this.#db.prepare('SELECT inst, t, n, data FROM depth_lt WHERE t >= ? ORDER BY inst, t').all(sinceMs) as Iterable<{ inst: string; t: number; n: number; data: Uint8Array }>) {
-      if (row.data.byteLength !== LT_LENGTH * 4 || !(row.n > 0)) continue;
-      lt.set(`${row.inst}|${row.t}`, { n: row.n, values: new Float32Array(ownBuffer(row.data)) });
-    }
-    const rows = this.#db.prepare('SELECT inst, t, n, step, data FROM depth_columns WHERE t >= ? ORDER BY inst, t').all(sinceMs);
-    for (const row of rows as Iterable<{ inst: string; t: number; n: number; step: number; data: Uint8Array }>) {
-      const bytes = row.data;
-      const count = bytes.byteLength / 12;
-      if (!Number.isInteger(count)) continue;
-      const copy = ownBuffer(bytes), tracker = lt.get(`${row.inst}|${row.t}`);
-      yield { instrumentId: row.inst, step: row.step, column: {
-        t: row.t, n: row.n, bins: new Int32Array(copy, 0, count), bid: new Float32Array(copy, count * 4, count), ask: new Float32Array(copy, count * 8, count),
-        ...(tracker ? { lt: tracker.values, ltN: tracker.n } : {}) } };
+    // (the minutes' rows of a week and more), at every start (2026-10-23). A page at a time from where the last one ended, in the order one
+    // read of them all gave (2026-12-05).
+    const page = this.#db.prepare('SELECT inst, t, n, step, data FROM depth_columns WHERE (inst, t) > (?, ?) AND t >= ? ORDER BY inst, t LIMIT ?');
+    // The tracker rows of an instrument's minutes, read as its columns begin (a row of another length is from another layout: left out).
+    const trackers = this.#db.prepare('SELECT t, n, data FROM depth_lt WHERE inst = ? AND t >= ? ORDER BY t');
+    let lt = new Map<number, { n: number; values: Float32Array }>(), ltOf: string | null = null;
+    for (let inst = '', t = Number.MIN_SAFE_INTEGER; ;) {
+      const rows = page.all(inst, t, sinceMs, LOAD_PAGE) as { inst: string; t: number; n: number; step: number; data: Uint8Array }[];
+      for (const row of rows) {
+        if (row.inst !== ltOf) {
+          ltOf = row.inst; lt = new Map();
+          for (const tracker of trackers.all(row.inst, sinceMs) as { t: number; n: number; data: Uint8Array }[]) {
+            if (tracker.data.byteLength !== LT_LENGTH * 4 || !(tracker.n > 0)) continue;
+            lt.set(tracker.t, { n: tracker.n, values: new Float32Array(ownBuffer(tracker.data)) });
+          }
+        }
+        const bytes = row.data;
+        const count = bytes.byteLength / 12;
+        if (!Number.isInteger(count)) continue;
+        const copy = ownBuffer(bytes), tracker = lt.get(row.t);
+        yield { instrumentId: row.inst, step: row.step, column: {
+          t: row.t, n: row.n, bins: new Int32Array(copy, 0, count), bid: new Float32Array(copy, count * 4, count), ask: new Float32Array(copy, count * 8, count),
+          ...(tracker ? { lt: tracker.values, ltN: tracker.n } : {}) } };
+      }
+      if (rows.length < LOAD_PAGE) return;
+      inst = rows[rows.length - 1]!.inst; t = rows[rows.length - 1]!.t;
     }
   }
   save(instrumentId: string, column: Column, step: number): void {

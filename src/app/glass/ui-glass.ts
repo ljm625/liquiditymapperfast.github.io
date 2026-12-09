@@ -2,11 +2,12 @@ import { el } from '../dom.ts';
 import { STRIDE, type TapeRing } from '../tape/ring.ts';
 import { chromeFor, rgb, type Palette } from '../theme.ts';
 import { scaledUsd } from '../coin.ts';
-import { CELL, ENERGY_MAX, WAVE_GLSL, WAVE_STRENGTH_DEFAULT, WaveField, pulseFor, strengthGain, type WaveRegion } from './waves.ts';
+import { CELL, ENERGY_MAX, WAVE_GLSL, WAVE_STRENGTH_DEFAULT, WaveField, pulseFor, roomGain, roomOf, strengthGain, type WaveRegion } from './waves.ts';
 import { PRESS, PUSH_WIDTH, WAKE_BREAK_MS, WAKE_WIDTH, pushAmp, wakeAmp } from './touch.ts';
 import { built, startProgram, uniforms, type Building } from '../gl-build.ts';
 import { liveCanvas } from '../live-canvas.ts';
 import { pixelRatio, sharpens } from '../pixel-ratio.ts';
+import { isCoarse, isPhone } from '../device.ts';
 
 /**
  * The Glass material (Karl, 2026-10-16): the bars and panels around the chart become glass, and the market's large orders send light
@@ -144,6 +145,8 @@ export class UiGlass {
   #field: WaveField | null = null; #mediumKey = '';
   /** How strongly the market's waves are drawn (`strengthGain` of the person's Strength). */
   #gain = strengthGain(WAVE_STRENGTH_DEFAULT);
+  /** How much room the waves have (glass/waves.ts ROOM_AREA): 1 but on a touch screen in a phone's arrangement, whose waves are calmer. */
+  #room = 1;
   #on = false; #frame = 0; #last = 0; #poll = 0; #key = '';
   /** The clock the shader's times are counted from, moved up whenever the glass is dark again (a float holds a short time exactly). */
   #base = 0;
@@ -418,6 +421,8 @@ export class UiGlass {
   #size(): void {
     const dpr = this.#dpr(), w = Math.max(1, Math.round(window.innerWidth * dpr)), h = Math.max(1, Math.round(window.innerHeight * dpr));
     if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h; }
+    this.#room = isPhone() && isCoarse() ? roomOf(window.innerWidth, window.innerHeight) : 1;
+    this.#field?.setRoom(this.#room);
     if (this.#field && (this.#field.cols !== Math.max(4, Math.ceil(window.innerWidth / CELL)) || this.#field.rows !== Math.max(4, Math.ceil(window.innerHeight / CELL)))) { this.#field.resize(window.innerWidth, window.innerHeight); this.#mediumKey = ''; }
   }
 
@@ -465,7 +470,7 @@ export class UiGlass {
       gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, field ? field.previous : null); gl.activeTexture(gl.TEXTURE0);
       gl.uniform1i(loc.get('waves') ?? null, 3); gl.uniform1i(loc.get('wavesPrev') ?? null, 4); gl.uniform1i(loc.get('hasWaves') ?? null, waving ? 1 : 0);
       gl.uniform2f(loc.get('waveCells') ?? null, field?.cols ?? 1, field?.rows ?? 1); gl.uniform1f(loc.get('waveCssH') ?? null, window.innerHeight);
-      gl.uniform1f(loc.get('waveGain') ?? null, this.#gain);
+      gl.uniform1f(loc.get('waveGain') ?? null, this.#gain * roomGain(this.#room));
       gl.uniform3fv(loc.get('buyC') ?? null, buyC); gl.uniform3fv(loc.get('sellC') ?? null, sellC); gl.uniform3fv(loc.get('touchC') ?? null, touchC);
     };
     // The open screen first, the whole of it, while waves run; the glass is drawn over it where the chrome is.

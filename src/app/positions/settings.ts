@@ -1,0 +1,53 @@
+/**
+ * The +PnL positions' own setting: whether the layer is on, whose positions it shows, the smallest one its dots show (`minUsd`, 0 for any), and whether their pane says its figures in a table. Kept under a key of its own (`lmf.positions`, as
+ * Notify keeps `lmf.notify`), written only when the visitor changes it, so a page without the tiers writes nothing new; a backup does not
+ * carry it. Whatever it says, nothing is drawn or asked for without the tiers and Plus (`switch.ts`).
+ */
+import type { FlowSplit } from '../group-flows.ts';
+import { SIZE_MAX_USD } from '../sizes.ts';
+import { DEFAULT_GROUP, POSITIONS_GROUPS, type PositionsGroup } from './model.ts';
+
+export const POSITIONS_STORE = 'lmf.positions';
+export type PositionsView = 'positions' | 'flow';
+export interface PositionsSettings { on: boolean; group: PositionsGroup; table: boolean; groupsSplit: FlowSplit; minUsd: number; view: PositionsView }
+export const POSITIONS_DEFAULTS: PositionsSettings = { on: false, group: DEFAULT_GROUP, table: true, groupsSplit: 'pnl', minUsd: 0, view: 'positions' };
+
+/** What is kept, checked: anything else reads as the defaults (off, the +PnL traders). */
+export function readPositionsSettings(raw: string | null): PositionsSettings {
+  if (!raw) return { ...POSITIONS_DEFAULTS };
+  try {
+    const o = JSON.parse(raw) as { v?: unknown; on?: unknown; group?: unknown; table?: unknown; groupsSplit?: unknown; minUsd?: unknown; view?: unknown } | null;
+    if (!o || typeof o !== 'object' || o.v !== 1) return { ...POSITIONS_DEFAULTS };
+    return {
+      on: o.on === true,
+      group: POSITIONS_GROUPS.includes(o.group as PositionsGroup) ? o.group as PositionsGroup : DEFAULT_GROUP,
+      table: o.table !== false,
+      groupsSplit: o.groupsSplit === 'size' ? 'size' : 'pnl',
+      minUsd: typeof o.minUsd === 'number' && o.minUsd > 0 && o.minUsd <= SIZE_MAX_USD ? o.minUsd : 0,
+      view: o.view === 'flow' ? 'flow' : 'positions',
+    };
+  } catch { return { ...POSITIONS_DEFAULTS }; }
+}
+
+type Kept = Pick<Storage, 'getItem' | 'setItem'>;
+const kept = (): Kept | null => { try { return typeof localStorage === 'undefined' ? null : localStorage; } catch { return null; } };
+
+/** The setting in this tab, read once, written on each change by the visitor, and told to whoever listens. */
+export class PositionsPrefs {
+  #value: PositionsSettings;
+  readonly #listeners = new Set<() => void>();
+  constructor(private readonly storage: Kept | null = kept()) {
+    let raw: string | null = null;
+    try { raw = storage?.getItem(POSITIONS_STORE) ?? null; } catch { /* nothing kept can be read: the defaults */ }
+    this.#value = readPositionsSettings(raw);
+  }
+  get value(): PositionsSettings { return this.#value; }
+  set(change: Partial<PositionsSettings>): void {
+    const next = { ...this.#value, ...change };
+    if (next.on === this.#value.on && next.group === this.#value.group && next.table === this.#value.table && next.groupsSplit === this.#value.groupsSplit && next.minUsd === this.#value.minUsd && next.view === this.#value.view) return;
+    this.#value = next;
+    try { this.storage?.setItem(POSITIONS_STORE, JSON.stringify({ v: 1, on: next.on, group: next.group, table: next.table, groupsSplit: next.groupsSplit, minUsd: next.minUsd, view: next.view })); } catch { /* this tab keeps it */ }
+    for (const listener of this.#listeners) listener();
+  }
+  subscribe(listener: () => void): () => void { this.#listeners.add(listener); return () => { this.#listeners.delete(listener); }; }
+}

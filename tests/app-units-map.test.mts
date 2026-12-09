@@ -103,7 +103,7 @@ test('a stripe row, the column\'s maxima and the box in coins: the bins converte
   near(m.level, 300 / 107.5, 'the 300 short is the longest bar'); near(m.cum, 300 / 107.5, 'and the longest curve');
   inCoinsMode(() => {
     const lines = stripeBoxLines(row!, 'liq', 100, standingInCoins(standing), null, side => side === 'long', null, said);
-    const at = lines.find(l => l.label === 'At this level')!, top = lines.find(l => l.label === 'Largest position')!;
+    const at = lines.find(l => l.label === 'At this level')!, top = lines.find(l => l.label === 'Largest wallet')!;
     assert.equal(at.text, `${(said.long).toFixed(2)} BTC`);
     assert.equal(top.text, `${(said.longTop).toFixed(3)} BTC (35%)`, 'its share of the level is the dollars\' (70 of 200)');
   });

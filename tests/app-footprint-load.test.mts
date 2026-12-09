@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { FOOTPRINT_BUDGET, FOOTPRINT_REFRESH_MS, FootprintData, FootprintLod, SUMS_ROW_STEP, footprintWant, readBar, rowCellAt, rowCellLines, venueOrderOf } from '../src/app/panes/footprint.ts';
+import { FOOTPRINT_BUDGET, FOOTPRINT_REFRESH_MS, FootprintData, FootprintLod, STATS_MARGIN_BARS, SUMS_ROW_STEP, footprintWant, readBar, rowCellAt, rowCellLines, statsMargin, venueOrderOf } from '../src/app/panes/footprint.ts';
 import type { FootprintResponse } from '../src/app/source.ts';
 
 const H = 3_600_000;
@@ -427,6 +427,48 @@ test('bars without rows (the Flow history\x27s): no step asked first, sums asked
   assert.deepEqual([asked.at(-1)!.from, asked.at(-1)!.to, asked.at(-1)!.sums], [0, 1, false], 'the step question, alone');
 });
 
+test('zoomed out past both ends of the bars held, bars without rows ask the whole view in one question; bars with rows the newest and then the older slice, as before; each question with the priority asked', async () => {
+  const asked: { from: number; to: number; priority: string | undefined }[] = [];
+  const load = async (_i: string, _tf: string, from: number, to: number, _rows: number, _cuts: readonly number[], _budget: number, _venues: boolean, sums: boolean, priority?: 'high' | 'low'): Promise<FootprintResponse> => {
+    asked.push({ from, to, priority });
+    const bars = [];
+    for (let t = Math.floor(from / H) * H; t < to; t += H) bars.push({ t, rows: sums ? [] as [number, number, number][] : [[100, 1, 1]] as [number, number, number][], buyUsd: 1, sellUsd: 1, minutes: 60 });
+    return { step: 5, fine: 5, bars, from, ...(sums ? { totals: true } : {}) };
+  };
+  const view = { t0: 10 * H, t1: 12 * H, p0: 0, p1: 1 }, wider = { t0: 6 * H, t1: 16 * H, p0: 0, p1: 1 };
+  const sums = new FootprintData(true);
+  sums.ensure('a,b', '1h', view, 0, load, () => {}, [], 30 * H, false, 'high'); await turn();
+  sums.ensure('a,b', '1h', wider, 0, load, () => {}, [], 30 * H, false, 'high'); await turn();
+  assert.deepEqual(asked.map(a => [a.from / H, a.to / H, a.priority]), [[9, 13, 'high'], [5, 17, 'high']], 'the view, then the wider view whole');
+  assert.equal(sums.covers(5 * H, 17 * H), true);
+  assert.deepEqual([...sums.bars.keys()].map(t => t / H), [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+  // Past one end only it asks just what is missing, as before.
+  sums.ensure('a,b', '1h', { ...wider, t0: 2 * H }, 0, load, () => {}, [], 30 * H, false, 'low'); await turn();
+  assert.deepEqual([asked.at(-1)!.from / H, asked.at(-1)!.to / H, asked.at(-1)!.priority], [1, 5, 'low'], 'the older slice alone, at the priority asked');
+  // Bars with rows (a whole view of them is no quick answer): the newest bars, then the older slice.
+  asked.length = 0;
+  const rows = new FootprintData();
+  rows.ensure('a,b', '1h', view, 5, load, () => {}, [], 30 * H); await turn();
+  rows.ensure('a,b', '1h', wider, 5, load, () => {}, [], 30 * H); await turn();
+  rows.ensure('a,b', '1h', wider, 5, load, () => {}, [], 30 * H); await turn();
+  assert.deepEqual(asked.map(a => [a.from / H, a.to / H, a.priority]), [[9, 13, undefined], [13, 17, undefined], [5, 9, undefined]]);
+});
+
+test('the Bar stats\x27 margin: half the window again on each side, whole candles, the window and both margins together under the cap, never past the candle after now', () => {
+  const window = (t0: number, t1: number) => ({ t0, t1, p0: 1, p1: 2 });
+  // 100 candles: 50 each side; the right one stops at the candle after now.
+  assert.deepEqual(statsMargin(window(100 * H, 200 * H), H, 1_000 * H), window(50 * H, 250 * H));
+  assert.deepEqual(statsMargin(window(100 * H, 200 * H), H, 210.5 * H), window(50 * H, 212 * H), 'clipped at the candle after the one under way');
+  assert.deepEqual(statsMargin(window(100 * H, 200 * H), H, 150 * H), window(50 * H, 200 * H), 'a window reaching past now keeps its own end');
+  // Under the cap: 2,000 candles take 250 each side (2,500 together); the cap's worth or more takes none.
+  assert.deepEqual(statsMargin(window(0, 2_000 * H), H, 1e9 * H), window(-250 * H, 2_250 * H));
+  assert.deepEqual(statsMargin(window(0, STATS_MARGIN_BARS * H), H, 1e9 * H), window(0, STATS_MARGIN_BARS * H));
+  assert.deepEqual(statsMargin(window(0, 4_000 * H), H, 1e9 * H), window(0, 4_000 * H));
+  // A fraction of a candle: whole candles only.
+  assert.deepEqual(statsMargin(window(0, 10.5 * H), H, 1e9 * H), window(-5 * H, 15.5 * H));
+  assert.ok(STATS_MARGIN_BARS < 3_000, 'under the bars held before the next look lets those off the view go');
+});
+
 test('bars without rows say whether they carry their dollars: an answer that says so, or one of merged rows; never an older source zeros', async () => {
   const view = { t0: 10 * H, t1: 12 * H, p0: 0, p1: 1 };
   /** A source answering the view's bars one way: with `totals`, without (a sums answer from before 2026-11-25), or as one merged row each (before `sums`). */
@@ -456,6 +498,33 @@ test('bars without rows say whether they carry their dollars: an answer that say
   assert.equal(data.totals, null, 'cleared');
   // Bars with rows always carry them.
   assert.equal(new FootprintData().totals, true);
+});
+
+test('bars without rows say whether they carry their coins: only where every answer behind them says so; their coins are kept as read', async () => {
+  const view = { t0: 10 * H, t1: 12 * H, p0: 0, p1: 1 };
+  /** A source answering the view's bars with their coins (`coins`, from 2026-11-30) or without (before). */
+  const answering = (coins: boolean) => async (_i: string, _tf: string, from: number, to: number): Promise<FootprintResponse> => {
+    const bars = [];
+    for (let t = Math.floor(from / H) * H; t < to; t += H) bars.push({ t, rows: [], buyUsd: 700, sellUsd: 300, minutes: 60, ...(coins ? { buyCoin: 7, sellCoin: 3 } : {}) });
+    return { step: 5, fine: 5, bars, from, totals: true, ...(coins ? { coins: true } : {}) };
+  };
+  const data = new FootprintData(true);
+  assert.equal(data.coins, null, 'not known before an answer');
+  data.ensure('a', '1h', view, 0, answering(true), () => {}, [], 12 * H); await turn();
+  assert.equal(data.coins, true);
+  assert.ok([...data.bars.values()].every(b => b.buyCoin === 7 && b.sellCoin === 3), 'each bar its coins');
+  data.ensure('a', '1h', { ...view, t0: 6 * H }, 0, answering(false), () => {}, [], 12 * H); await turn();
+  assert.equal(data.coins, false, 'one older answer among them');
+  data.ensure('b', '1h', view, 0, answering(false), () => {}, [], 12 * H); await turn();
+  assert.equal(data.coins, false);
+  data.ensure('c', '1h', view, 0, answering(true), () => {}, [], 12 * H);
+  assert.equal(data.coins, null, 'another market: not known again');
+  await turn();
+  assert.equal(data.coins, true);
+  data.clear();
+  assert.equal(data.coins, null, 'cleared');
+  // Bars with rows carry none: the page puts their rows in coins itself.
+  assert.equal(new FootprintData().coins, false);
 });
 
 test('a peek at the level leaves the hysteresis of the footprint as it is; the level itself moves it', () => {

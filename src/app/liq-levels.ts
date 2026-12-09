@@ -13,6 +13,7 @@ import { KeyLevelHistory, type HistoryTarget } from './keylevels/history.ts';
 import { MAX_LEAD_MS, ON_TIME_MS, clockSetBack, nextAskAt, pageHidden, placeSnapshot } from './liq-schedule.ts';
 import { LIVE_ASK_MS, isLive, liqLevelsUrl, plusUrls } from './liq-url.ts';
 import { isRefusal, linkedWebFetch, type LiqFetch } from './liq-history.ts';
+import { wasUnauthenticated } from './plus/link.ts';
 import { FREE_VIEW, curveOf, ordersFamilyOf, ordersShown, takesBeside, viewKey, type LiqPair, type LiqView } from './liq-view.ts';
 import { plus } from './plus/pass.ts';
 import { FREE_PASS, plusFree } from './plus/config.ts';
@@ -472,6 +473,18 @@ export function binsIn(levels: LiqLevels, side: 'long' | 'short', lo: number, hi
 /** The largest one as it is said: from `said` at the bin the dollars found it in (`at`), or the dollars themselves. */
 const topSaid = (said: LiqLevels, side: 'long' | 'short', at: number, top: number, levels: LiqLevels): number =>
   said === levels || at < 0 ? top : side === 'long' ? said.longTop[at]! : said.shortTop[at]!;
+
+/**
+ * Whole snapshot total of one side across the bins in [lo, hi) (before price took any of them), matching `binsIn`'s bin range.
+ * `said`: the same levels in the page's units (`levelsInCoins`, app/units.ts).
+ */
+export function binsTotal(levels: LiqLevels, side: 'long' | 'short', lo: number, hi: number, said: LiqLevels = levels): number {
+  let total = 0;
+  for (let i = lowerBound(levels.k, Math.floor(lo / levels.step)); i < levels.k.length && levels.k[i]! * levels.step < hi; i++) {
+    total += side === 'long' ? said.longIso[i]! + said.longCross[i]! : said.shortIso[i]! + said.shortCross[i]!;
+  }
+  return total;
+}
 
 /**
  * `binsIn` by bin number: the positions of a side in the bins [kLo, kHi) and the largest. The liquidation card asks by number so a price that
@@ -1357,8 +1370,8 @@ export class LiqLevelsSource implements LiqSet {
         // edge's copy): asked again a little later, a few times.
         if (took >= target || ++part.tries >= PLUS_TRIES) { part.doneFor = target; part.tries = 0; } else part.nextAt = at + PLUS_AGAIN_MS;
       } else if (isRefusal(answer)) {
-        // The gate would not take this pass: it is dropped and renewed (`Plus.refused`); the file is asked again with the next one.
-        this.access.refused(pass);
+        // The gate would not take this pass: drop and renew only when the transport actually sent the pass to a trusted target.
+        if (pass !== '' && !wasUnauthenticated(answer)) this.access.refused(pass);
         fail();
         part.nextAt = at + RETRY_MS;
       } else if (which === 'triggersGroups' && (answer.status === 404 || answer.status === 503)) {

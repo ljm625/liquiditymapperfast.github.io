@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { deflateRawSync } from 'node:zlib';
 import { ARCHIVE_DAYS, ArchiveMemo, LS_WINDOW_READINGS, LongShortCache, type LsBacking, type LsChange, type LsTrace, LsNoMarket, VENUE_GAP_MS, VENUE_WAITING_MAX, fetchLongShort, lsPeriodAtLeast, lsPeriodOf, lsPopulationOf, lsQuestionPeriod, lsReading, lsViewPeriod, lsWindowPeriod, parseLsSeries, shareOfRatio, zipText } from '../src/shared/long-short.ts';
-import { lsAt, lsCardLines, lsIds, lsRange, stepEnd } from '../src/app/panes/ls-pane.ts';
+import { lsAt, lsCardLines, lsEmptyWhy, lsIds, lsRange, shareLead, shareText, shareTone, stepEnd } from '../src/app/panes/ls-pane.ts';
 import { fetchOiHistory, webGet, type Fetcher } from '../src/shared/history.ts';
 import { LAYOUT_KEYS, readSettings, type CandleRow } from '../src/app/store.ts';
 import { atOnePrice } from '../src/app/oi-change.ts';
@@ -521,6 +521,40 @@ test('the Binance series is a saved setting and a layout setting: only the three
   assert.deepEqual([readSettings({}).lsMetric, readSettings({ lsMetric: 'topPositions' }).lsMetric, readSettings({ lsMetric: 'whales' }).lsMetric], ['accounts', 'topPositions', 'accounts']);
   assert.equal(readSettings({}).show.ls, false);
   assert.ok((LAYOUT_KEYS as readonly string[]).includes('lsMetric'));
+});
+
+
+test('the exchanges\' lines are a saved and layout switch, on for every save from before it; off reads nothing of theirs', () => {
+  assert.deepEqual([readSettings({}).lsExchanges, readSettings({ lsExchanges: false }).lsExchanges, readSettings({ lsExchanges: 'no' }).lsExchanges], [true, false, true]);
+  assert.ok((LAYOUT_KEYS as readonly string[]).includes('lsExchanges'));
+  // A save from when Hyperliquid's choice was the only Off keeps its meaning: its split stays off and the exchanges on.
+  assert.deepEqual([readSettings({ lsHl: 'off' }).lsHl, readSettings({ lsHl: 'off' }).lsExchanges], ['off', true]);
+});
+
+test('an empty Long/Short pane says why, naming the header choice that brings each family of lines back', () => {
+  const none = 'None of the open-interest markets is on an exchange that publishes a long/short ratio (Binance, Bybit, OKX, Bitget, Gate).';
+  const exOff = 'The exchanges\' lines are off: choose a series under Exchanges to show them.';
+  const hlOff = 'Hyperliquid\'s lines are off: choose its groups under Hyperliquid to show them.';
+  // Both switched off.
+  assert.deepEqual(lsEmptyWhy({ listed: true, exchanges: false, hlCan: true, hl: false, btc: true }), [exOff, hlOff]);
+  // The exchanges off on another coin, or with Hyperliquid's perpetual not among the OI pane's markets.
+  assert.deepEqual(lsEmptyWhy({ listed: true, exchanges: false, hlCan: false, hl: true, btc: false }), [exOff, 'Hyperliquid\'s lines are for BTC only for now.']);
+  const needs = 'Hyperliquid\'s lines need its BTC perpetual among the open-interest markets: the OI pane\'s Venues, with Hyperliquid\'s venue on.';
+  assert.deepEqual(lsEmptyWhy({ listed: true, exchanges: false, hlCan: false, hl: true, btc: true }), [exOff, needs]);
+  // No exchange market (the OI pane on Deribit alone): said as before, and why Hyperliquid's lines are not there either (Astra r2).
+  assert.deepEqual(lsEmptyWhy({ listed: false, exchanges: true, hlCan: false, hl: true, btc: false }), [none, 'Hyperliquid\'s lines are for BTC only for now.']);
+  assert.deepEqual(lsEmptyWhy({ listed: false, exchanges: false, hlCan: false, hl: true, btc: true }), [none, needs]);
+  assert.deepEqual(lsEmptyWhy({ listed: false, exchanges: false, hlCan: true, hl: false, btc: true }), [none, hlOff]);
+});
+
+test('a long share names the side that leads, in words and in its colour; about even within 2 %; only one side where the other has none', () => {
+  assert.equal(shareText(0.556), '55.6% long · 44.4% short · longs 1.25× the shorts');
+  assert.equal(shareText(0.252), '25.2% long · 74.8% short · shorts 2.97× the longs');
+  assert.equal(shareText(0.503), '50.3% long · 49.7% short · longs and shorts about even');
+  assert.equal(shareText(1), '100.0% long · 0.0% short · only longs');
+  assert.equal(shareText(0), '0.0% long · 100.0% short · only shorts');
+  assert.deepEqual([0.556, 0.252, 0.503, 0.497, 1, 0].map(shareTone), ['buy', 'sell', 'text', 'text', 'buy', 'sell']);
+  assert.deepEqual([0.556, 0.252, 0.503].map(shareLead), [1, -1, 0]);
 });
 
 test("Binance's top-trader choice is Binance's alone: the other venues still read their accounts", async () => {

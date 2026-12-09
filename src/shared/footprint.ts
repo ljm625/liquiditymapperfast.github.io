@@ -1,6 +1,7 @@
 import { gridStepFor } from './grid.ts';
 import { levelsOf } from './profile.ts';
 import { KeptCache } from './kept-cache.ts';
+import { Loading } from './loading.ts';
 
 const MINUTE = 60_000, HOUR = 3_600_000;
 const RETENTION_MS = 7 * 24 * 3_600_000;
@@ -261,6 +262,11 @@ export interface FootprintBar {
   over?: number[];
   /** Asked for by venue (several markets): each row's markets with volume there, as [place in the answer's `venues`, buy, sell, ...]. */
   venueRows?: number[][];
+  /**
+   * A bar without rows (`queryMany`'s `sumsOnly`, an answer that says `coins`): the coins its dollars bought and sold, its minutes' sums
+   * (each row's dollars over the price in its middle on the step recorded), so a reader in coins needs neither its rows nor a candle's price.
+   */
+  buyCoin?: number; sellCoin?: number;
 }
 
 /**
@@ -271,10 +277,15 @@ type Cell = [buy: number, sell: number, buyN: number, sellN: number];
 type Bins = Map<number, Cell>;
 /**
  * What a minute adds up to, kept beside its rows so a question about a stretch of time does not walk every row of every minute: its USD at
- * every price, the lowest and highest row, and whether its orders are counted by price (a minute begun before they were is not: counting
- * only the orders that arrive later would give it counts that cover part of its volume).
+ * every price, the coins those dollars bought and sold (`buyCoin`, `sellCoin`: each row's dollars over the price in its middle, on the step
+ * it was recorded at, `coinsPerUsd`; one rule for a minute taken live and one read back, so a restart answers what the process before it
+ * did), the lowest and highest row, and whether its orders are counted by price (a minute begun before they were is not: counting only the
+ * orders that arrive later would give it counts that cover part of its volume).
  */
-interface MinuteSum { buy: number; sell: number; lo: number; hi: number; counted: boolean }
+export interface MinuteSum { buy: number; sell: number; buyCoin: number; sellCoin: number; lo: number; hi: number; counted: boolean }
+
+/** Coins a dollar buys in row `bin` of `step`: one over the price in its middle (none at a price of zero or below). */
+const coinsPerUsd = (bin: number, step: number): number => { const mid = (bin + 0.5) * step; return mid > 0 ? 1 / mid : 0; };
 
 /** A copy of a minute's statistics, whole: a row waits in a queue (the browser's) while a late trade may still change the minute, and the row must stay what it was when it was queued. */
 const copyStats = (stats: TradeStats | undefined): TradeStats | null => stats ? { buyN: stats.buyN, sellN: stats.sellN, buy: [...stats.buy], sell: [...stats.sell], v: STATS_VERSION, ...(stats.big ? { big: [...stats.big] } : {}) } : null;
@@ -292,10 +303,14 @@ export const binOf = (price: number, step: number, slack = 0): number => Math.fl
  * rows are all of one form.
  */
 export type StoredBin = [number, number, number] | [number, number, number, number, number];
-/** A minute's sums from its rows (a minute read back from storage). */
-function sumOf(bins: Bins, counted: boolean): MinuteSum {
-  const sum: MinuteSum = { buy: 0, sell: 0, lo: Infinity, hi: -Infinity, counted };
-  for (const [bin, cell] of bins) { sum.buy += cell[0]; sum.sell += cell[1]; if (bin < sum.lo) sum.lo = bin; if (bin > sum.hi) sum.hi = bin; }
+/** A minute's sums from its rows (a minute read back from storage), recorded on `step`. */
+function sumOf(bins: Bins, counted: boolean, step: number): MinuteSum {
+  const sum: MinuteSum = { buy: 0, sell: 0, buyCoin: 0, sellCoin: 0, lo: Infinity, hi: -Infinity, counted };
+  for (const [bin, cell] of bins) {
+    const k = coinsPerUsd(bin, step);
+    sum.buy += cell[0]; sum.sell += cell[1]; sum.buyCoin += cell[0] * k; sum.sellCoin += cell[1] * k;
+    if (bin < sum.lo) sum.lo = bin; if (bin > sum.hi) sum.hi = bin;
+  }
   return sum;
 }
 
@@ -311,11 +326,18 @@ function nearestCell(bins: Bins, bin: number): Cell | undefined {
   return best;
 }
 
-/** One recorded minute of one instrument as it is stored. */
-export interface FootprintMinuteRow { inst: string; t: number; step: number; bins: StoredBin[]; stats: TradeStats | null }
+/**
+ * One recorded minute of one instrument as it is stored. `sum`: the minute's sums as the store kept them beside its rows (`storedSum`), given
+ * by `load` for a minute before its `hotFrom` instead of the rows, which are then left unread (`bins` empty).
+ */
+export interface FootprintMinuteRow { inst: string; t: number; step: number; bins: StoredBin[]; stats: TradeStats | null; sum?: MinuteSum }
 /** Where recorded minutes outlive the process (SQLite on the server, IndexedDB in the browser); loading is synchronous, saving may be queued. */
 export interface FootprintStore {
-  load(since: number): Iterable<FootprintMinuteRow>;
+  /**
+   * The minutes since `since`. One before `hotFrom` (a minute whose rows the recorder does not hold in memory) may come with the sums the
+   * store kept for it instead of its rows: the server's start then reads a week of older minutes without parsing their rows (2026-12-05).
+   */
+  load(since: number, hotFrom?: number): Iterable<FootprintMinuteRow>;
   save(rows: FootprintMinuteRow[], expireBefore: number): void;
   close(): void;
   /**
@@ -325,10 +347,16 @@ export interface FootprintStore {
   range?(inst: string, from: number, to: number): FootprintMinuteRow[];
 }
 
+/** The sums the recorder works out from a stored minute's rows as `load` gives them: what a store keeps beside the rows (`FootprintMinuteRow.sum`). */
+export function storedSum(row: FootprintMinuteRow): MinuteSum { const { bins, counted } = binsOfRow(row); return sumOf(bins, counted, row.step); }
+
 /** A stored minute's rows as held: five numbers a row in a minute that counts orders by price, else three (the counts then zero). */
 function binsOfRow(row: FootprintMinuteRow): { bins: Bins; counted: boolean } {
-  const counted = row.bins.length > 0 && row.bins.every(b => b.length === 5);
-  return { bins: new Map(row.bins.map(b => [b[0], [b[1], b[2], counted ? b[3]! : 0, counted ? b[4]! : 0] as Cell])), counted };
+  // A loop, not `new Map(row.bins.map(...))`: the start reads a day of minutes through here (some 4.3 million cells on 8787), and that many
+  // [key, cell] pairs were made only to be thrown away (2026-12-05). The cells go in in the same order either way.
+  const counted = row.bins.length > 0 && row.bins.every(b => b.length === 5), bins: Bins = new Map();
+  for (const b of row.bins) bins.set(b[0], [b[1], b[2], counted ? b[3]! : 0, counted ? b[4]! : 0]);
+  return { bins, counted };
 }
 
 /**
@@ -371,24 +399,34 @@ export class FootprintRecorder {
   /** The size buckets' edges are SIZE_EDGES times this (1 for BTC; smaller for a coin that trades less). */
   readonly sizeScale: number;
 
-  constructor(store: FootprintStore | null = null, protected now: () => number = Date.now, retentionMs: number = RETENTION_MS, sizeScale = 1, memoryMs: number = retentionMs, coldCacheMinutes = COLD_CACHE_MINUTES) {
+  /**
+   * What is left of the store's minutes to read at the start: null without a store; done once the constructor has read them, unless it was
+   * told to `defer` (the server reads them in turns, `server/v2/start.mts`). The recorder takes nothing else until they are read.
+   */
+  readonly loading: Loading<FootprintMinuteRow> | null;
+
+  constructor(store: FootprintStore | null = null, protected now: () => number = Date.now, retentionMs: number = RETENTION_MS, sizeScale = 1, memoryMs: number = retentionMs, coldCacheMinutes = COLD_CACHE_MINUTES, defer = false) {
     this.#store = store; this.#retentionMs = retentionMs; this.sizeScale = sizeScale; this.#coldHours = new KeptCache(coldCacheMinutes, now);
     this.#cold = store !== null && typeof store.range === 'function' && memoryMs < retentionMs;
     this.#memoryMs = this.#cold ? memoryMs : retentionMs;
     const start = now();
     this.#cutoff = start - retentionMs;
     if (this.#cold) this.#hotFrom = Math.floor((start - memoryMs) / MINUTE) * MINUTE;
-    if (store) {
-      for (const row of store.load(this.#cutoff)) {
-        this.#steps.set(row.inst, row.step);
-        // Statistics of an older version counted fills, not orders: such a minute is kept as one recorded without statistics.
-        const stats = current(row.stats);
-        if (stats) this.#minuteStats(row.inst).set(row.t, stats);
-        const { bins, counted } = binsOfRow(row);
-        if (row.t >= this.#hotFrom) this.#minute(row.inst).set(row.t, bins);
-        this.#minuteSums(row.inst).set(row.t, sumOf(bins, counted));
-      }
-    }
+    this.loading = store ? new Loading(store.load(this.#cutoff, this.#hotFrom), row => this.#takeRow(row)) : null;
+    if (!defer) this.loading?.finish();
+  }
+
+  /** One stored minute, as the start reads it. */
+  #takeRow(row: FootprintMinuteRow): void {
+    this.#steps.set(row.inst, row.step);
+    // Statistics of an older version counted fills, not orders: such a minute is kept as one recorded without statistics.
+    const stats = current(row.stats);
+    if (stats) this.#minuteStats(row.inst).set(row.t, stats);
+    // An older minute's rows stay in the store (they are read back when a question reaches them): the sums it kept are all that is held.
+    if (row.sum && row.t < this.#hotFrom) { this.#minuteSums(row.inst).set(row.t, row.sum); return; }
+    const { bins, counted } = binsOfRow(row);
+    if (row.t >= this.#hotFrom) this.#minute(row.inst).set(row.t, bins);
+    this.#minuteSums(row.inst).set(row.t, sumOf(bins, counted, row.step));
   }
 
   /**
@@ -540,9 +578,9 @@ export class FootprintRecorder {
       const bin = binOf(price, step);
       let sum = this.#minuteSums(id).get(minute);
       if (!bins) { bins = new Map(); minutes.set(minute, bins); }
-      if (!sum) { sum = { buy: 0, sell: 0, lo: bin, hi: bin, counted: !restored }; this.#minuteSums(id).set(minute, sum); }
-      const cell = bins.get(bin) ?? [0, 0, 0, 0];
-      if (side === 'buy') { cell[0] += usd; sum.buy += usd; } else { cell[1] += usd; sum.sell += usd; }
+      if (!sum) { sum = { buy: 0, sell: 0, buyCoin: 0, sellCoin: 0, lo: bin, hi: bin, counted: !restored }; this.#minuteSums(id).set(minute, sum); }
+      const cell = bins.get(bin) ?? [0, 0, 0, 0], perCoin = coinsPerUsd(bin, step);
+      if (side === 'buy') { cell[0] += usd; sum.buy += usd; sum.buyCoin += usd * perCoin; } else { cell[1] += usd; sum.sell += usd; sum.sellCoin += usd * perCoin; }
       bins.set(bin, cell);
       if (bin < sum.lo) sum.lo = bin;
       if (bin > sum.hi) sum.hi = bin;
@@ -795,8 +833,43 @@ export class FootprintRecorder {
   }
 
   /**
+   * Whether any minute of `[from, to)` traded inside the rows `[lo, hi)` (null: none did), and whether its recorded minutes are alike in
+   * counting their orders or not (`alike`, all `counted` or none: only then can they be read added together).
+   */
+  #crosses(sums: Map<number, MinuteSum>, from: number, to: number, lo: number, hi: number): { alike: boolean; counted: boolean } | null {
+    let crosses = false, counted: boolean | null = null, alike = true;
+    for (let t = from; t < to; t += MINUTE) {
+      const s = sums.get(t); if (!s) continue;
+      if (counted === null) counted = s.counted; else if (counted !== s.counted) alike = false;
+      if (!(s.hi < lo || s.lo >= hi)) crosses = true;
+    }
+    return crosses ? { alike, counted: counted === true } : null;
+  }
+
+  /** The rows a band of prices takes in of an instrument whose rows are `fine` high (a row is inside when its low price is). */
+  #bandRows(band: { p0: number; p1: number } | null, fine: number): [number, number] {
+    return band ? [Math.ceil(band.p0 / fine * (1 - 1e-12)), Math.ceil(band.p1 / fine * (1 - 1e-12))] : [-Infinity, Infinity];
+  }
+
+  /** Before `range`: the ended hours it will read, added together now a few at a time with the event loop let go between (as `prepare` does). */
+  async prepareRange(ids: readonly string[], from: number, to: number, band: { p0: number; p1: number } | null, gone: () => boolean = () => false): Promise<void> {
+    let turn = performance.now();
+    for (const id of new Set(ids)) {
+      const fine = this.#steps.get(id), sums = this.#sums.get(id); if (!fine || !sums) continue;
+      const [lo, hi] = this.#bandRows(band, fine);
+      for (let h = Math.ceil(from / HOUR) * HOUR; h + HOUR <= to; h += HOUR) {
+        if (this.#hourRows(id, h, false) || !this.#crosses(sums, h, h + HOUR, lo, hi)?.alike) continue;
+        this.#hourRows(id, h, true);
+        if (performance.now() - turn > PREPARE_TURN_MS) { await new Promise<void>(resolve => setTimeout(resolve, 0)); if (gone()) return; turn = performance.now(); }
+      }
+    }
+  }
+
+  /**
    * What happened in a selection (see `RangeAnswer`): one pass over its minutes, each looked up by its key. A minute's sums answer the
-   * questions about every price, and a box skips the rows of a minute that traded wholly outside its band.
+   * questions about every price, and a box skips the rows of a minute that traded wholly outside its band. An ended hour wholly inside the
+   * selection is read added together (`#hourRows`, kept once built): a box of a day over thirteen markets read 20,000 minutes' rows back from
+   * the store in one go, which held the server for 3.7 s (2026-12-07).
    */
   range(ids: readonly string[], from: number, to: number, band: { p0: number; p1: number } | null, rowStep: number): RangeAnswer {
     const first = Math.ceil(from / MINUTE) * MINUTE, span = Math.max(0, to - first);
@@ -807,29 +880,43 @@ export class FootprintRecorder {
       instruments.push(out);
       if (!fine || !sums) continue;
       for (let t = first - span; t < first; t += MINUTE) { const s = sums.get(t); if (s) { out.before.buy += s.buy; out.before.sell += s.sell; out.before.minutes++; } }
-      // The band's first and last rows (a row is inside when its low price is).
-      const lo = band ? Math.ceil(band.p0 / fine * (1 - 1e-12)) : -Infinity, hi = band ? Math.ceil(band.p1 / fine * (1 - 1e-12)) : Infinity;
-      // The rows are read only when a minute traded inside the band (its sums say where it traded): a box over prices no minute reached
-      // reads nothing back. Every minute with sums has its rows, in memory or in the store, so the sums alone count the minutes then.
-      let crosses = false;
-      for (let t = first; t < to && !crosses; t += MINUTE) { const s = sums.get(t); if (s && !(s.hi < lo || s.lo >= hi)) crosses = true; }
-      const held = crosses ? this.#rowsIn(id, first, to) : null;
-      for (let t = first; t < to; t += MINUTE) {
-        const s = sums.get(t), bins = held?.get(t);
-        if (!s || (held && !bins)) continue;
-        out.minutes++; out.all.buy += s.buy; out.all.sell += s.sell;
-        if (s.counted) { out.counted++; if (out.countedFrom === null) out.countedFrom = t; }
-        if (!bins || s.hi < lo || s.lo >= hi) continue;
-        const whole = s.lo >= lo && s.hi < hi;
-        for (const [bin, cell] of bins) {
-          if (!whole && (bin < lo || bin >= hi)) continue;
-          out.band.buy += cell[0]; out.band.sell += cell[1];
-          if (s.counted) { out.band.buyN += cell[2]; out.band.sellN += cell[3]; out.countedUsd.buy += cell[0]; out.countedUsd.sell += cell[1]; }
-          const key = Math.floor(bin * fine / rowStep * (1 + 1e-12));
-          let row = merged.get(key); if (!row) { row = [0, 0, 0, 0, 0]; merged.set(key, row); }
-          row[1] += cell[0]; row[2] += cell[1];
-          if (s.counted) { row[3] += cell[2]; row[4] += cell[3]; }
+      const [lo, hi] = this.#bandRows(band, fine);
+      const into = (bin: number, buy: number, sell: number, buyN: number, sellN: number): void => {
+        out.band.buy += buy; out.band.sell += sell; out.band.buyN += buyN; out.band.sellN += sellN;
+        const key = Math.floor(bin * fine / rowStep * (1 + 1e-12));
+        let row = merged.get(key); if (!row) { row = [0, 0, 0, 0, 0]; merged.set(key, row); }
+        row[1] += buy; row[2] += sell; row[3] += buyN; row[4] += sellN;
+      };
+      const took = (t: number, s: MinuteSum): void => { out.minutes++; out.all.buy += s.buy; out.all.sell += s.sell; if (s.counted) { out.counted++; out.countedFrom ??= t; } };
+      for (let a = first; a < to;) {
+        const end = Math.min(to, (Math.floor(a / HOUR) + 1) * HOUR), crosses = this.#crosses(sums, a, end, lo, hi);
+        // The rows are read only when a minute of the hour traded inside the band (its sums say where it traded): a box over prices no minute
+        // reached reads nothing back. Every minute with sums has its rows, in memory or in the store, so the sums alone count the minutes then.
+        const hour = crosses?.alike && a % HOUR === 0 && a + HOUR <= to ? this.#hourRows(id, a, true) : null;
+        if (hour) {
+          for (let i = 0; i < hour.cells.length; i += HOUR_CELL) {
+            const bin = hour.cells[i]!, buy = hour.cells[i + 1]!, sell = hour.cells[i + 2]!;
+            if (bin < lo || bin >= hi) continue;
+            into(bin, buy, sell, crosses!.counted ? hour.cells[i + 3]! : 0, crosses!.counted ? hour.cells[i + 4]! : 0);
+            if (crosses!.counted) { out.countedUsd.buy += buy; out.countedUsd.sell += sell; }
+          }
+          for (let t = a; t < end; t += MINUTE) { const s = sums.get(t); if (s) took(t, s); }
+        } else {
+          const held = crosses ? this.#rowsIn(id, a, end) : null;
+          for (let t = a; t < end; t += MINUTE) {
+            const s = sums.get(t), bins = held?.get(t);
+            if (!s || (held && !bins)) continue;
+            took(t, s);
+            if (!bins || s.hi < lo || s.lo >= hi) continue;
+            const whole = s.lo >= lo && s.hi < hi;
+            for (const [bin, cell] of bins) {
+              if (!whole && (bin < lo || bin >= hi)) continue;
+              into(bin, cell[0], cell[1], s.counted ? cell[2] : 0, s.counted ? cell[3] : 0);
+              if (s.counted) { out.countedUsd.buy += cell[0]; out.countedUsd.sell += cell[1]; }
+            }
+          }
         }
+        a = end;
       }
     }
     // Too many rows for an answer: two rows become one until they fit.
@@ -983,19 +1070,21 @@ export class FootprintRecorder {
    * `sumsOnly`: bars without rows (`rows` empty), for a reader of the statistics, minutes, size-line sums and the bars' bought and sold
    * dollars alone (the Flow history, the Bar stats' rows that read no price row): those are held in memory for the whole retention (each
    * minute's `MinuteSum`), so no row is read back from the store or added up by the hour. Such an answer says `totals` (its `buyUsd` and
-   * `sellUsd` are the bars' own; a source from before 2026-11-25 sent 0 there, and the page then reads them from rows).
+   * `sellUsd` are the bars' own; a source from before 2026-11-25 sent 0 there, and the page then reads them from rows) and `coins` (each bar's
+   * `buyCoin` and `sellCoin`, 2026-11-30: a page in coins priced a bar without rows by the chart's candles, which reach back 500 candles, so
+   * its figures older than them were blank).
    */
-  queryMany(ids: readonly string[], from: number, to: number, tfMs: number, rowStep: number, cuts: readonly number[] = [], budget = Infinity, byVenue = false, sumsOnly = false): { step: number; fine: number; bars: FootprintBar[]; from: number; venues?: string[]; totals?: true } {
+  queryMany(ids: readonly string[], from: number, to: number, tfMs: number, rowStep: number, cuts: readonly number[] = [], budget = Infinity, byVenue = false, sumsOnly = false): { step: number; fine: number; bars: FootprintBar[]; from: number; venues?: string[]; totals?: true; coins?: true } {
     // A market named twice counts once.
     const known = [...new Set(ids)].filter(id => this.#steps.has(id));
     const fine = known.reduce((most, id) => Math.max(most, this.#steps.get(id)!), 0);
-    if (!fine) return { step: 0, fine: 0, bars: [], from, ...(sumsOnly ? { totals: true as const } : {}) };
+    if (!fine) return { step: 0, fine: 0, bars: [], from, ...(sumsOnly ? { totals: true as const, coins: true as const } : {}) };
     from = this.#reach(known, from, to, tfMs, budget, sumsOnly);
     const step = sumsOnly ? fine : fine * Math.max(1, Math.round(rowStep / fine));
     // With `byVenue` (several markets), each row also keeps every market's part: [buy, sell] per market of `known`, in one array.
     const split = byVenue && !sumsOnly && known.length > 1, width = 2 * known.length;
     const bars = new Map<number, Map<number, [number, number, Float64Array | null]>>();
-    const barStats = new Map<number, { stats: TradeStats; withStats: number; counted: number; minutes: Set<number>; over: number[]; known: boolean; buy: number; sell: number }>();
+    const barStats = new Map<number, { stats: TradeStats; withStats: number; counted: number; minutes: Set<number>; over: number[]; known: boolean; buy: number; sell: number; buyCoin: number; sellCoin: number }>();
     for (const [k, id] of known.entries()) {
       const own = this.#steps.get(id)!, stats = this.#stats.get(id);
       // A row's key on the common grid: whole when the instrument's step divides it (the usual case, one recorded step per coin).
@@ -1005,7 +1094,7 @@ export class FootprintRecorder {
       const take = (t: number): Map<number, [number, number, Float64Array | null]> => {
         const key = Math.floor(t / tfMs) * tfMs;
         let rows = bars.get(key); if (!rows) { rows = new Map(); bars.set(key, rows); }
-        let acc = barStats.get(key); if (!acc) { acc = { stats: emptyStats(), withStats: 0, counted: 0, minutes: new Set(), over: new Array<number>(2 * cuts.length).fill(0), known: true, buy: 0, sell: 0 }; barStats.set(key, acc); }
+        let acc = barStats.get(key); if (!acc) { acc = { stats: emptyStats(), withStats: 0, counted: 0, minutes: new Set(), over: new Array<number>(2 * cuts.length).fill(0), known: true, buy: 0, sell: 0, buyCoin: 0, sellCoin: 0 }; barStats.set(key, acc); }
         acc.counted++; acc.minutes.add(t);
         const minuteStats = stats?.get(t);
         if (minuteStats) {
@@ -1025,14 +1114,14 @@ export class FootprintRecorder {
       if (sumsOnly) {
         // Up to the newest minute held, as the rows are read: a trade a venue stamped ahead of this clock (a page's engine on a PC clock that
         // runs slow) counts here as it does in the footprint (review 2026-11-22: clamped at now + 2 min, the newest candle lost its last minutes).
-        // Each minute's bought and sold dollars (its `MinuteSum`, the sum of its rows) make the bar's, as its rows would.
+        // Each minute's bought and sold dollars (its `MinuteSum`, the sum of its rows) make the bar's, as its rows would, and its coins the bar's.
         const sums = this.#sums.get(id), lo = Math.max(from, this.#cutoff), hi = sums ? Math.min(to, heldEnd([sums])) : lo;
         if (sums) for (let t = Math.ceil(lo / MINUTE) * MINUTE; t < hi; t += MINUTE) {
           const sum = sums.get(t);
           if (!sum) continue;
           take(t);
           const acc = barStats.get(Math.floor(t / tfMs) * tfMs)!;
-          acc.buy += sum.buy; acc.sell += sum.sell;
+          acc.buy += sum.buy; acc.sell += sum.sell; acc.buyCoin += sum.buyCoin; acc.sellCoin += sum.sellCoin;
         }
         continue;
       }
@@ -1062,7 +1151,7 @@ export class FootprintRecorder {
       order = known.map((_, k) => k).filter(k => totals[k]! > 0).sort((a, b) => totals[b]! - totals[a]! || a - b);
       place = new Array<number>(known.length).fill(-1); order.forEach((k, i) => { place[k] = i; });
     }
-    return { step, fine, from, ...(split ? { venues: order.map(k => known[k]!) } : {}), ...(sumsOnly ? { totals: true as const } : {}), bars: [...bars].sort((a, b) => a[0] - b[0]).map(([t, rows]) => {
+    return { step, fine, from, ...(split ? { venues: order.map(k => known[k]!) } : {}), ...(sumsOnly ? { totals: true as const, coins: true as const } : {}), bars: [...bars].sort((a, b) => a[0] - b[0]).map(([t, rows]) => {
       const sorted = [...rows].sort((a, b) => a[0] - b[0]);
       const list = sorted.map(([row, [buy, sell]]): FootprintRow => [row * step, buy, sell]);
       const acc = barStats.get(t), complete = acc !== undefined && acc.withStats === acc.counted;
@@ -1070,7 +1159,8 @@ export class FootprintRecorder {
       const venueRows = split ? sorted.map(([, [, , parts]]) => { const flat: number[] = []; for (const k of order) { const b = parts![2 * k]!, s = parts![2 * k + 1]!; if (b > 0 || s > 0) flat.push(place[k]!, b, s); } return flat; }) : null;
       // Without rows the bar's dollars are its minutes' sums (the same additions as its rows', in another order).
       const buyUsd = sumsOnly ? acc?.buy ?? 0 : list.reduce((s, r) => s + r[1], 0), sellUsd = sumsOnly ? acc?.sell ?? 0 : list.reduce((s, r) => s + r[2], 0);
-      return { t, rows: list, buyUsd, sellUsd, minutes: acc?.minutes.size ?? 0, ...(acc && complete ? { stats: acc.stats } : {}), ...(acc && complete && cuts.length && acc.known ? { over: acc.over } : {}), ...(venueRows ? { venueRows } : {}) };
+      return { t, rows: list, buyUsd, sellUsd, minutes: acc?.minutes.size ?? 0, ...(acc && complete ? { stats: acc.stats } : {}), ...(acc && complete && cuts.length && acc.known ? { over: acc.over } : {}), ...(venueRows ? { venueRows } : {}),
+        ...(sumsOnly ? { buyCoin: acc?.buyCoin ?? 0, sellCoin: acc?.sellCoin ?? 0 } : {}) };
     }) };
   }
 }

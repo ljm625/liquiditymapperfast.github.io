@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { PALETTES, cautionInk, chromeFor, contrastRatio } from '../src/app/theme.ts';
-import { HEAD_INSET, HEAD_PITCH, PLATE_H, bodyFont, firstLine, headBand, liqHeading, nameFont, plateTop, roleFont, roleInk, rowNameSize, rowNameTop, splitNames, toolsH, toolsRight } from '../src/app/map-top.ts';
+import { HEAD_INSET, HEAD_PITCH, PLATE_H, bodyFont, firstLine, headBand, liqHeading, nameFont, plateTop, roleFont, roleInk, rowNameSize, rowNameTop, toolsH, toolsRight } from '../src/app/map-top.ts';
 
 test('the map\'s top strip is one grid: the tools\' row, then every column\'s first line (Karl, 2026-11-21)', () => {
   // A map button is 26 px from 8 px down; the Bevel frame's are 23 px (styles.css), so its first line is 3 px higher.
@@ -43,23 +43,6 @@ test('three roles, one look each: a name is bold in the text colour, a figure or
   }
 });
 
-test('the split\'s names on the levels button: each as far into its own sub-column as the first into the left one, the divider on the column\'s', () => {
-  // A 200 px split column: the button 189 px wide from the column's inset, a 1 px border, 9 px of padding before the words, 22 after (the arrow).
-  const plan = splitNames({ subX: 100, room: 189, border: 1, pad: 9, arrow: 22 });
-  assert.deepEqual(plan, { firstMax: 79, divider: 92, secondLeft: 109, secondMax: 56 });
-  // In the column's own pixels: the button starts at the inset and its padding box a border further.
-  const box = HEAD_INSET + 1;
-  assert.equal(box + plan.divider, 100, 'the divider through the button continues the column\'s');
-  const firstInto = box + 9;
-  assert.equal(box + plan.secondLeft - 100, firstInto, 'the second name stands as far into the right sub-column as the first into the left one');
-  assert.ok(9 + plan.firstMax < plan.divider, 'the first name never reaches the divider');
-  assert.equal(plan.secondLeft + plan.secondMax, 189 - 2 - 22, 'the second never reaches the arrow');
-  // A thicker border moves both names and the divider by as much; a button with no room for a second name gives it no width, never less.
-  const thick = splitNames({ subX: 100, room: 189, border: 2, pad: 9, arrow: 22 });
-  assert.equal(HEAD_INSET + 2 + thick.divider, 100); assert.equal(HEAD_INSET + 2 + thick.secondLeft - 100, HEAD_INSET + 2 + 9);
-  assert.equal(splitNames({ subX: 100, room: 120, border: 2, pad: 9, arrow: 22 }).secondMax, 0);
-});
-
 test('every column\'s heading draws on the grid: its name on the tools\' row, its figures from the first line', () => {
   const heat = fs.readFileSync('src/app/panes/heat-pane.ts', 'utf8');
   // The profile column and a measure's column name themselves on the tools' row in the name's look.
@@ -67,33 +50,34 @@ test('every column\'s heading draws on the grid: its name on the tools\' row, it
   assert.match(heat, /ctx\.fillText\(fit\(t\('Profile'\)\), x0 \+ HEAD_INSET, rowNameTop\(look, nameSize\)\)/);
   assert.match(heat, /measure\(def\.name\(\)\) <= headRoom \? def\.name\(\) : fitText\(measure, def\.short\(\), headRoom\), x0 \+ HEAD_INSET, rowNameTop\(look, nameSize\)\)/);
   assert.equal(heat.match(/const nameSize = rowNameSize\(pw < NARROW_PLOT\);/g)?.length, 2);
-  // Their figures, and the liquidation column's, start on the first line; the split's sub-columns too, then the words across, then the notes.
+  // A drawn split's columns name themselves on the tools' row the same way, each over its own column, the last clear of the settings
+  // button at the column's right end; a title with no room gives way to its short form (Karl, 2026-12-03).
+  assert.match(heat, /const nameSize = rowNameSize\(pw < NARROW_PLOT\), titles = apart \? apartTitles\(cols\) : columnTitles\(cols\), shorts = apart \? apartTitles\(cols, true\) : columnTitles\(cols, true\), tuneRoom = toolsH\(look\) \+ 6;/);
+  assert.match(heat, /const room = sub\.w - HEAD_INSET - 4 - \(i === n - 1 \? tuneRoom : 0\), title = titles\[i\]!;/);
+  assert.match(heat, /ctx\.fillText\(wide\(title\) <= room \? title : fitText\(wide, shorts\[i\]!, room\), sub\.x0 \+ HEAD_INSET, rowNameTop\(look, nameSize\)\);/);
+  // Their figures, and the liquidation column's, start on the first line; the split's sub-columns too, then the notes (no words across since 2026-12-03).
   assert.match(heat, /fit\(t\('LEVEL MAX \{value\}', \{ value: figure\(levelSaid\) \}\)\), x0 \+ HEAD_INSET, first\)/);
   assert.match(heat, /ctx\.fillText\(head, x0 \+ HEAD_INSET, firstY\);/);
   assert.match(heat, /t\('LEVEL MAX \{value\}', \{ value: figure\(levelSaid\) \}\), liqRoom\(W\)\), x0 \+ HEAD_INSET, heading\.first\)/);
   assert.match(heat, /h\.scale\.forEach\(\(line, n\) => ctx\.fillText\(line, sub\.x0 \+ HEAD_INSET, top \+ HEAD_PITCH \* n\)\)/);
-  // The split's button names both sub-columns, each over its own (no caption rows on the canvas).
-  assert.match(heat, /splitHeadsOf\(wide, \{ maxima:/);
+  // The split's figures under the titles; whether the columns share one scale is the settings button's tip's (`splitTip`), not a line here.
+  assert.match(heat, /splitHeadsOf\(wide, \{ maxima: own\.map\(\(sc, i\) => maxima\(said\(i, sc\), i\)\), across: null,/);
+  // The split drawn (2026-12-03: under side by side without room for every column, the groups added up, said first).
+  assert.match(heat, /const tip = \[\.\.\.narrow, splitTip\(drawn, coins, sharedScale\(drawn\)\)\]\.join\('\\n'\);/);
   // History stands where the heading puts it, and the band covers it (the boxes and the readout keep below the band).
   assert.match(heat, /this\.#liqHeadH = heading\.band;/);
   assert.match(heat, /top = `\$\{heading\.historyTop\}px`/);
-  // The split's look is taken off the button wherever it is not drawn split (too narrow, unsplit, locked).
-  assert.equal(heat.match(/button\.classList\.remove\('split-names'\); button\.style\.width = '';/g)?.length, 2);
-  // The names placed by the pure plan, from the button's own border and paddings.
-  assert.match(heat, /plan = splitNamesOf\(\{ subXs: subColumnsOf\(0, W, names\.length\)\.slice\(1\)\.map\(sub => sub\.x0\), room, border: button\.clientLeft,/);
-  assert.match(heat, /spans\[0\]!\.style\.maxWidth = `\$\{plan\.firstMax\}px`;\n\s+lines\.forEach\(\(line, i\) => \{ line\.style\.left = `\$\{plan\.dividers\[i\]\}px`; \}\);/);
-  assert.match(heat, /spans\.slice\(1\)\.forEach\(\(span, i\) => \{ span\.style\.left = `\$\{plan\.lefts\[i\]\}px`; span\.style\.maxWidth = `\$\{plan\.maxes\[i\]\}px`; \}\);/);
-  // The short parts take over only where a whole name overflows, each over its own sub-column (two or three: Everyone | +PnL | −PnL).
-  assert.match(heat, /if \(spans\.some\(span => span\.scrollWidth > span\.clientWidth\)\) \{/);
-  assert.match(heat, /if \(shorts\.length === spans\.length && shorts\.every\(Boolean\)\) spans\.forEach\(\(span, i\) => \{ span\.textContent = shorts\[i\]!; \}\);/);
+  // The settings look is taken off the button wherever the split is not drawn (too narrow, unsplit, locked), and the button stands at the
+  // column's inset there; under a drawn split it is the settings button at the column's right end, holding no words.
+  assert.match(heat, /button\.classList\.remove\('split-tune'\); button\.style\.maxWidth = `\$\{room\}px`; button\.style\.width = ''; button\.textContent = pairName\(pair\);/);
+  assert.match(heat, /button\.classList\.remove\('split-tune'\); button\.style\.width = '';\n/);
+  assert.match(heat, /button\.classList\.add\('split-tune'\); button\.style\.maxWidth = ''; button\.style\.width = ''; button\.replaceChildren\(\);/);
+  assert.match(heat, /const at = tune \? x \+ W - HEAD_INSET - toolsH\(html\.frame\) : x \+ HEAD_INSET;/);
   // No crosshair over a measure column's heading, where a press now pans.
   assert.match(heat, /overColumn = hit !== null && y >= \(this\.#columnHeads\.get\(/);
   // A press on a measure column's heading selects nothing: only a press under its band starts a selection.
   assert.match(heat, /this\.#columnHeads\.set\(`\$\{side\}\|\$\{i\}`, headH\);/);
   assert.match(heat, /column && y >= head && y <= this\.plotH/);
-  assert.match(heat, /button\.classList\.add\('split-names'\)/);
-  // A name with no room on the split's button gives way to its half of the split's short name, as the button said before.
-  assert.match(heat, /const shorts = splitName\(pair\.split\)\.split\('\|'\)\.map\(part => part\.trim\(\)\);/);
   // A compact map's profile column (84 px, no corner tools' row above it) keeps its two figure lines at the top.
   assert.match(heat, /if \(!strip && COMPACT\) \{[\s\S]{0,800}?x0 \+ 4, 4\); ctx\.fillText\(t\('CUM MAX \{value\}', \{ value: figure\(cumSaid\) \}\), x0 \+ 4, 16\);/);
   // The heading lines' warning ink is the theme's caution words colour, worked out once a palette.

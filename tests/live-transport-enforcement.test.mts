@@ -70,13 +70,13 @@ test('heartbeat silence closes the owned socket and schedules a bounded reconnec
   manager.stop();
 });
 
-test('acknowledged idle subscriptions are retired and release their socket budget', async () => {
-  const transport = makeTransport();
+test('an acknowledged subscription gone silent is closed and opened again, never retired for good', async () => {
+  const transport = makeTransport(); const retries = heldSchedule();
   const budget = new VenueTransportBudget({ policies: { hyperliquid: { maxConnections: 10, subscribeIntervalMs: 0, heartbeatIntervalMs: 40, heartbeatTimeoutMs: 100 } } });
-  let resolveIdleRetirement: ((status: LiveFeedStatusEvent) => void) | undefined;
-  const idleRetirement = new Promise<LiveFeedStatusEvent>((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error('idle transport retirement status was not observed')), 2_000);
-    resolveIdleRetirement = status => { clearTimeout(timeout); resolve(status); };
+  let resolveIdle: ((status: LiveFeedStatusEvent) => void) | undefined;
+  const idle = new Promise<LiveFeedStatusEvent>((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error('idle transport status was not observed')), 2_000);
+    resolveIdle = status => { clearTimeout(timeout); resolve(status); };
   });
   const manager = new LiveFeedManager({
     networkEnabled: true,
@@ -84,20 +84,28 @@ test('acknowledged idle subscriptions are retired and release their socket budge
     transportBudget: budget,
     transportIdleMs: 10,
     oiPollMs: 0,
+    schedule: retries.schedule, cancel: retries.cancel, reconnectBaseMs: 50, reconnectMaxMs: 100,
     onStatus: status => {
-      if (status.id === 'hl-l2Book-native' && status.state === 'stopped' && status.lastError === 'idle transport retired') defined(resolveIdleRetirement)(status);
+      if (status.id === 'hl-l2Book-native' && status.lastError === 'transport idle') defined(resolveIdle)(status);
     },
   });
   await manager.start({ hlBookResolutions: [{}] });
   const feed = manager.feeds.get('hl-l2Book-native');
+  const socket = transport.sockets.find(item => item.spec.id === 'hl-l2Book-native');
   fixtureSocket(defined(feed).socket).emit({ channel: 'subscriptionResponse', data: { method: 'subscribe', subscription: defined(feed).spec.request.subscription } });
-  const retiredStatus = await idleRetirement;
-  assert.equal(fields(retiredStatus).state, 'stopped');
-  assert.equal(fields(retiredStatus).lastError, 'idle transport retired');
-  assert.equal(manager.feeds.has('hl-l2Book-native'), false);
-  assert.equal(manager.status()['hl-l2Book-native'].state, 'stopped');
-  assert.match(textValue(manager.status()['hl-l2Book-native'].lastError), /idle transport retired/);
+  const status = await idle;
+  assert.equal(fields(status).state, 'backoff');
+  assert.equal(defined(socket).closed, true);
+  assert.equal(manager.status()['hl-l2Book-native'].state, 'backoff');
+  assert.notEqual(manager.status()['hl-l2Book-native'].state, 'stopped');
   assert.equal(budget.snapshot().hyperliquid.connections, 3);
+  // The reconnect is scheduled; running it opens a new socket for the same feed.
+  const retry = retries.timers.find(timer => !timer.cancelled);
+  assert.ok(retry, 'a reconnect is scheduled');
+  const before = transport.sockets.filter(item => item.spec.id === 'hl-l2Book-native').length;
+  await defined(retry).fn();
+  assert.equal(transport.sockets.filter(item => item.spec.id === 'hl-l2Book-native').length, before + 1);
+  assert.ok(manager.feeds.has('hl-l2Book-native'));
   manager.stop();
 });
 

@@ -149,6 +149,26 @@
 .pd-vis .pd-v-bnd { stroke: var(--ui); stroke-dasharray: 3 3; }
 .pd-vis-tag { margin: 6px 0 0; color: var(--muted); font-size: 11px; text-align: right; }
 
+/* ---- under the tiers only: the +PnL positions (the feature picture and the demo's scene) and trader groups side by side (the demo's scene).
+   Their classes appear nowhere else, so the demo and pictures without the tiers are drawn as before. The dots as the layer draws them
+   (positions/layer.ts): a translucent disc and a firmer rim, the small ones soft, the large ones a faint fill with a firm rim. ---- */
+.pd-vis .pd-v-trace { fill: none; stroke: var(--text); stroke-width: 1.2; stroke-linejoin: round; opacity: .8; }
+.pd-vis .pd-v-day { stroke: var(--line); stroke-dasharray: 2 3; }
+:is(.pd-ch, .pd-vis) .pd-pdot { stroke-width: 1; }
+:is(.pd-ch, .pd-vis) .pd-pdot.pd-b { fill: var(--bid); stroke: var(--bid); } :is(.pd-ch, .pd-vis) .pd-pdot.pd-a { fill: var(--ask); stroke: var(--ask); }
+:is(.pd-ch, .pd-vis) .pd-pdot.pd-z0 { fill-opacity: .34; stroke-opacity: .4; }
+:is(.pd-ch, .pd-vis) .pd-pdot.pd-z1 { fill-opacity: .18; stroke-opacity: .62; }
+:is(.pd-ch, .pd-vis) .pd-pdot.pd-z2 { fill-opacity: .09; stroke-opacity: .72; }
+:is(.pd-ch, .pd-vis) .pd-pseen { fill: none; stroke-width: 1; }
+:is(.pd-ch, .pd-vis) .pd-pseen.pd-b { stroke: var(--bid); } :is(.pd-ch, .pd-vis) .pd-pseen.pd-a { stroke: var(--ask); }
+:is(.pd-ch, .pd-vis) .pd-popen.pd-b { fill: var(--bid); opacity: .7; } :is(.pd-ch, .pd-vis) .pd-popen.pd-a { fill: var(--ask); opacity: .7; }
+.pd-ch text.pd-pair-t { fill: var(--text); font-size: 11px; font-weight: 600; }
+.pd-ch .pd-pair-sep { stroke: var(--line); }
+.pd-ch text.pd-pkey { font-size: 9.5px; }
+/* Four scenes under the tiers: four in a row, two rows of two where six would take two rows of three. */
+.pd-scenes.pd-scenes-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@container pd (width < 294px) { .pd-scenes.pd-scenes-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
 /* ---- narrow: a tablet held upright, then a phone (every target 44 px: the scenes take a row of their own under Play and Replay) ---- */
 @media (pointer: coarse) { .pd { --pd-target: 44px; } .pd button.pd-seg-b { min-height: 44px; } }
 @container pd (max-width: 780px) {
@@ -200,3 +220,26 @@ html[data-material="glass"] .pd .pd-btn, html[data-material="glass"] .pd button.
 html[data-material="glass"] .pd button.pd-seg-b.on { --pd-face: color-mix(in srgb, var(--ui) 18%, var(--face)); }
 html[data-material="glass"][data-frame="textmode"] .pd button.pd-seg-b.on { --pd-face: var(--text); }
 html[data-material="glass"] .pd button:is(.pd-scene, .pd-lv-row):hover { --pd-face: color-mix(in srgb, var(--text) 6%, transparent); }
+
+/* ---- trader groups side by side on a phone (side.ts): the Liq tab's ladder, whose columns come and go by their share of the row alone --------- */
+.pd-side-plot { --pd-side-top: 30px; --pd-side-h: 176px; position: relative; display: flex; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius, 3px); background: var(--bg); }
+.pd-side-col { position: relative; flex: 1 1 0; display: flex; flex-direction: column; min-width: 0; overflow: hidden; box-shadow: inset 1px 0 0 var(--line); opacity: 1; transition: flex-grow .42s cubic-bezier(.3, .8, .3, 1), opacity .3s ease-out; }
+.pd-side-col.out { flex-grow: .0001; opacity: 0; }
+.pd-side-col:first-child { box-shadow: none; }
+.pd-side-col b { padding: 6px 4px 6px 8px; color: var(--text); font-size: 13.5px; font-weight: 650; line-height: 18px; white-space: nowrap; }
+/* A row marked through every column, the same price in each: what each group holds there. */
+.pd-side-mark { position: absolute; left: 6px; top: calc(var(--pd-side-top) + var(--pd-side-h) * var(--pd-at, .5)); padding: 0 5px; border: 1px solid currentColor; border-radius: 3px; background: var(--bg); font-size: 12px; font-weight: 650; line-height: 17px; white-space: nowrap; transform: translateY(-50%); }
+.pd-side-mark:empty { display: none; }
+.pd-side-mark.pd-b { color: var(--bid); } .pd-side-mark.pd-a { color: var(--ask); }
+.pd-side-col svg { display: block; width: 100%; height: var(--pd-side-h); margin-bottom: 6px; }
+.pd-side-band.pd-b, .pd-side-bar.pd-b { fill: var(--bid); } .pd-side-band.pd-a, .pd-side-bar.pd-a { fill: var(--ask); }
+.pd-side-bar { opacity: .5; } .pd-side-bold { opacity: 1; }
+.pd-side-cum { fill: none; stroke-width: 2; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.pd-side-cum.pd-b { stroke: var(--bid); } .pd-side-cum.pd-a { stroke: var(--ask); }
+/* The price: one dashed line through every column, in the drawings' own room (under the names). */
+.pd-side-plot::after { content: ""; position: absolute; left: 0; right: 0; top: calc(var(--pd-side-top) + var(--pd-side-h) * .5); border-top: 1px dashed var(--muted); }
+.pd-side-keys { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 4px; }
+.pd-side-key { min-width: 0; min-height: 40px; padding: 0 6px; font-size: 14px; font-weight: 560; white-space: nowrap; }
+.pd-side-key.on { border-color: var(--text); background: var(--text); color: var(--panel); font-weight: 700; }
+.pd-side .pd-vis-tag { margin: 4px 0; font-size: 12px; }
+@media (prefers-reduced-motion: reduce) { .pd-side-col { transition: none; } }

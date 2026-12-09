@@ -9,6 +9,7 @@
  * layer per answer, view, size and palette, so a pointer move only copies it.
  */
 import { contrastRatio, mixHex, rgb, type Palette } from '../theme.ts';
+import { isDepthPane } from '../depth-copies.ts';
 
 export type DepthLook = 'today' | 'edges' | 'terraces';
 let urlLook: DepthLook | null = null;
@@ -246,6 +247,32 @@ export function bandUnder(b: BandsAt, col: number, y: number, keep: LitBand | nu
   const side = y < b.mid ? 'up' : 'down', h = side === 'up' ? b.mid - y : y - b.mid;
   for (let j = 0; j <= b.top; j++) { const v = height(side, j); if (v > 0 && h <= v) return { side, j }; }
   return null;
+}
+/**
+ * The band a row of the pane's table lights, as the pointer over that band on the plot lights it (Karl, 2026-12-03: hovering the table, "the
+ * same effect basically that happens if you hover over the depth map directly"): `cell` the row and column under the pointer or tapped
+ * (`PaneTable.pointed`: 0 the band's name, 1 the side below the price, 2 the side above, then Δ and ×), `figures` the row's two sides as the
+ * table reads them (`bid` below, `ask` above). A side's cell lights its own side; the name, Δ and × the side with more in it, the one × names
+ * (below where the two are even or not read). None for no cell or a row past `top`, a band not drawn (one past the band brought forward).
+ */
+export function rowBand(cell: { row: number; col: number } | null, figures: { bid: number; ask: number } | undefined, top: number): LitBand | null {
+  if (!cell || cell.row < 0 || cell.row > top) return null;
+  const side = cell.col === 1 ? 'down' : cell.col === 2 ? 'up' : figures && figures.ask > figures.bid ? 'up' : 'down';
+  return { side, j: cell.row };
+}
+/**
+ * The band a Depth pane lights at a drawing, one Depth pane on the page at a time (review of 74680393: a row held in one Depth pane stayed lit beside
+ * another's band, and the map showed whichever drew last). Where the page's reading is another Depth pane's (`hover`: a pin or the pointer over it)
+ * the row lit in the table goes (`release`), as a pin here would go; a reading on the map or another kind of pane lights no Depth band and leaves
+ * it. Then the row under the pointer or held by a tap (`table.pointed`, where the table is `on`; `rowBand` with that row's figures)
+ * before the band under the pointer over the plot (`plot`, only where the reading is the pane's own). The other half: a row lit in one Depth pane's
+ * table darkens another's (pane-table.ts `litTable`), and a row a finger holds takes another Depth pane's reading (lower-panes.ts `takeReading`).
+ */
+export function paneLit(o: { table: { readonly pointed: { row: number; col: number } | null; release(): void }; on: boolean; own: string; hover: { source: string } | null;
+  rows: readonly { bid: number; ask: number }[]; top: number; plot: () => LitBand | null }): { lit: LitBand | null; fromRow: boolean } {
+  if (o.hover && o.hover.source !== o.own && isDepthPane(o.hover.source)) o.table.release();
+  const cell = o.on ? o.table.pointed : null, row = cell ? rowBand(cell, o.rows[cell.row], o.top) : null;
+  return { lit: row ?? o.plot(), fromRow: row !== null };
 }
 /** How much each band lights up: the band under the pointer fully, its neighbours 0.45 and 0.18, the same bands across the price at half. */
 export function litWeights(top: number, lit: LitBand | null): { up: Float32Array; down: Float32Array } {

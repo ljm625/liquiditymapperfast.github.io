@@ -2,6 +2,7 @@ import type { ValuedBook, SideLevels } from './levels.ts';
 import { gridStepFor } from './grid.ts';
 import { LT_LENGTH, addLtSample } from './lt-sample.ts';
 import { KeptCache } from './kept-cache.ts';
+import { Loading } from './loading.ts';
 import { ltWindows, type LtMinute, type LtWindows } from './lt-windows.ts';
 
 export const COLUMN_MS = 60_000;
@@ -229,6 +230,8 @@ export interface RecorderOptions {
   coldCacheBins?: number;
   /** How many minutes of trackers read back from the store are kept for the next question (COLD_LT_MINUTES). */
   coldLtMinutes?: number;
+  /** Leave the store's columns to `loading` (the server reads them in turns, `server/v2/start.mts`) rather than read them in the constructor. */
+  defer?: boolean;
 }
 
 /**
@@ -270,8 +273,16 @@ export class DepthRecorder {
   readonly #minBinUsd: number;
   /** Merged windows that have ended, by instrument, step and start, weighed in bins. */
   readonly #merged: KeptCache<Column>;
+  /** How long reading columns back from the store has taken since the start (ms): the columns route logs each slice's share (`SLOW_LOG`). */
+  #readMs = 0;
 
-  constructor({ store = null, now = Date.now, steps = new Map(), retentionMs = RETENTION_MS, memoryMs = retentionMs, minBinUsd = MIN_BIN_USD, mergedCacheBins = MERGED_CACHE_BINS, coldCacheBins = COLD_CACHE_BINS, coldLtMinutes = COLD_LT_MINUTES }: RecorderOptions = {}) {
+  /**
+   * What is left of the store's columns to read at the start: null without a store; done once the constructor has read them, unless it was
+   * told to `defer`. The recorder samples nothing until they are read.
+   */
+  readonly loading: Loading<{ instrumentId: string; column: Column; step: number }> | null = null;
+
+  constructor({ store = null, now = Date.now, steps = new Map(), retentionMs = RETENTION_MS, memoryMs = retentionMs, minBinUsd = MIN_BIN_USD, mergedCacheBins = MERGED_CACHE_BINS, coldCacheBins = COLD_CACHE_BINS, coldLtMinutes = COLD_LT_MINUTES, defer = false }: RecorderOptions = {}) {
     this.#merged = new KeptCache(mergedCacheBins, now); this.#coldHours = new KeptCache(coldCacheBins, now); this.#coldLt = new KeptCache(coldLtMinutes, now);
     this.#store = store; this.#now = now; this.steps = steps; this.#retentionMs = retentionMs; this.#minBinUsd = minBinUsd;
     this.#readsBack = store !== null && typeof store.range === 'function' && typeof store.extent === 'function' && memoryMs < retentionMs;
@@ -285,11 +296,11 @@ export class DepthRecorder {
         for (const [id, { step }] of this.#extent) if (!this.steps.has(id)) this.steps.set(id, step);
         this.#heldFrom = this.#heldAt(start);
       }
-      for (const { instrumentId, column, step } of store.load(Math.max(this.#cutoff, this.#heldAt(start)))) {
+      this.loading = new Loading(store.load(Math.max(this.#cutoff, this.#heldAt(start))), ({ instrumentId, column, step }) => {
         this.#list(instrumentId).push(column);
         if (!this.steps.has(instrumentId)) this.steps.set(instrumentId, step);
-      }
-      for (const list of this.columns.values()) list.sort((a, b) => a.t - b.t);
+      }, () => { for (const list of this.columns.values()) list.sort((a, b) => a.t - b.t); });
+      if (!defer) this.loading.finish();
     }
   }
 
@@ -313,7 +324,11 @@ export class DepthRecorder {
         step = gridStepFor(reference); this.steps.set(book.instrumentId, step);
       }
       let pending = this.#pending.get(book.instrumentId);
+      // Ignore samples after a backward clock step: `#commit` already discards older minutes, and opening one would emit unordered query rows.
+      if (pending && minute < pending.t) continue;
       if (pending && pending.t !== minute) { this.#commit(book.instrumentId, pending); pending = undefined; }
+      const savedLast = this.columns.get(book.instrumentId)?.at(-1)?.t;
+      if (!pending && savedLast !== undefined && minute < savedLast) continue;
       if (!pending) { pending = this.#reopen(book.instrumentId, minute) ?? { t: minute, n: 0, step, bid: new Map(), ask: new Map(), lt: null, ltN: 0 }; this.#pending.set(book.instrumentId, pending); }
       // This sample's bins on their own first: the tracker is measured on them, from this book's own touch, before they join the minute.
       const bid = new Map<number, number>(), ask = new Map<number, number>();
@@ -452,8 +467,15 @@ export class DepthRecorder {
    * read in one pass and kept hour by hour when it can no longer change (wholly before what memory holds, and inside the retention).
    */
   #readBack(id: string, lo: number, hi: number, held: number): Column[] {
-    return this.#readHours(this.#coldHours, weightOf, (from, to) => this.#store!.range!(id, from, to), id, lo, hi, held);
+    return this.#readHours(this.#coldHours, weightOf, (from, to) => {
+      const t0 = performance.now(), columns = this.#store!.range!(id, from, to);
+      this.#readMs += performance.now() - t0;
+      return columns;
+    }, id, lo, hi, held);
   }
+
+  /** How long reading columns back from the store has taken since the start (ms). */
+  get readMs(): number { return this.#readMs; }
 
   /** `#readBack` for what a question reads of each minute: the columns whole, or the trackers alone (`queryLt`), each in a cache of its own. */
   #readHours<M extends { t: number }>(cache: KeptCache<M[]>, weigh: (hour: M[]) => number, read: (from: number, to: number) => M[], id: string, lo: number, hi: number, held: number): M[] {
@@ -499,7 +521,7 @@ export class DepthRecorder {
    */
   queryLt(instrumentId: string, from: number, to: number, stepMs: number, half: number): LtWindows {
     const minutes = this.#ltIn(instrumentId, from, to), open = this.#pending.get(instrumentId);
-    if (open && open.n > 0 && open.t >= from && open.t < to) {
+    if (open && open.n > 0 && open.t >= from && open.t < to && (!minutes.length || open.t > minutes[minutes.length - 1]!.t)) {
       const lt = ltMean(open.lt, open.ltN);
       minutes.push({ t: open.t, n: open.n, ...(lt ? { lt, ltN: open.ltN } : {}) });
     }
@@ -540,12 +562,12 @@ export class DepthRecorder {
   query(instrumentId: string, from: number, to: number, stepMs = COLUMN_MS, close = false): Column[] {
     const open = this.#pending.get(instrumentId), openColumn = open && open.n > 0 && open.t >= from && open.t < to ? finalize(open, this.#minBinUsd) : null;
     if (stepMs <= COLUMN_MS) {
-      const inRange = this.#columnsIn(instrumentId, from, to); if (openColumn) inRange.push(openColumn);
+      const inRange = this.#columnsIn(instrumentId, from, to); if (openColumn && (!inRange.length || openColumn.t > inRange[inRange.length - 1]!.t)) inRange.push(openColumn);
       return close ? inRange.map(c => closeOf(c, c.t)) : inRange;
     }
     const settled = Math.min(Math.floor(this.#now() / COLUMN_MS) * COLUMN_MS, open ? open.t : Infinity);
     const whole = (t: number): boolean => t >= from && t + stepMs <= to && t + stepMs <= settled;
-    const keyOf = (t: number): string => close ? `${instrumentId}|${stepMs}|${t}|close` : `${instrumentId}|${stepMs}|${t}`;
+    const keyOf = (t: number): string => windowKey(instrumentId, stepMs, t, close);
     const isKept = (t: number): boolean => whole(t) && this.#merged.has(keyOf(t));
     // Only the windows between the first minute held (in memory or the store) and the last have any.
     const list = this.columns.get(instrumentId) ?? [], stored = this.#extent.get(instrumentId);
@@ -572,7 +594,56 @@ export class DepthRecorder {
     }
     return out;
   }
+
+  /**
+   * Before `query` over a long stretch (the server's columns route): what that answer will read back from the store and merge, done a part at a
+   * time so the caller can let the event loop go between parts. A call goes on until `budgetMs` has passed (one part at least) and answers
+   * whether nothing is left (true) or it stopped for time (false); call it until it answers true, then `query`. The merged windows `query`
+   * keeps (whole and ended) are merged about an hour of them at a time, which reads their hours back; a question for single minutes reads its
+   * hours back one at a time. It changes only what is kept (`#merged`, `#coldHours`), which `query` reads as it would have read the store, so
+   * the answer is the same however the parts went: an entry let go meanwhile, or a prune that moved what memory holds, costs time and changes
+   * nothing. Where a part could not be kept (the cache is full of entries asked within its hold) it answers true at once, and `query` does the
+   * rest in one go, as it did before. One instrument's six days behind memory, read back in one pass, held the server for 0.3-0.7 s
+   * (2026-12-05), and the map asks for a dozen in one request.
+   */
+  prepare(instrumentId: string, from: number, to: number, stepMs = COLUMN_MS, close = false, budgetMs = Infinity): boolean {
+    const began = performance.now(), spent = (): boolean => performance.now() - began >= budgetMs;
+    const list = this.columns.get(instrumentId) ?? [], open = this.#pending.get(instrumentId);
+    if (stepMs <= COLUMN_MS) {
+      // Single minutes, as `#columnsIn` reads them back: the hours that can be kept, one at a time.
+      const held = Math.min(list[0]?.t ?? Infinity, open?.t ?? Infinity), stored = this.#readsBack ? this.#extent.get(instrumentId) : undefined;
+      if (!stored || from >= held) return true;
+      const lo = Math.max(from, this.#cutoff, stored.first), hi = Math.min(to, held, stored.last + COLUMN_MS), settled = Math.min(held, this.#heldFrom);
+      for (let h = Math.floor(lo / COLD_CHUNK_MS) * COLD_CHUNK_MS; h < hi; h += COLD_CHUNK_MS) {
+        const key = `${instrumentId}|${h}`;
+        if (h < this.#cutoff || h + COLD_CHUNK_MS > settled || this.#coldHours.has(key)) continue;
+        this.#readBack(instrumentId, Math.max(lo, h), Math.min(hi, h + COLD_CHUNK_MS), held);
+        if (!this.#coldHours.has(key)) return true;
+        if (spent()) return false;
+      }
+      return true;
+    }
+    // Merged windows, the ones `query` would keep and does not hold yet: the same windows from the same first and last minute as it finds them.
+    const settled = Math.min(Math.floor(this.#now() / COLUMN_MS) * COLUMN_MS, open ? open.t : Infinity);
+    const keeps = (t: number): boolean => t >= from && t + stepMs <= to && t + stepMs <= settled && !this.#merged.has(windowKey(instrumentId, stepMs, t, close));
+    const stored = this.#extent.get(instrumentId), openT = open && open.n > 0 && open.t >= from && open.t < to ? open.t : undefined;
+    const earliest = Math.min(list[0]?.t ?? Infinity, stored?.first ?? Infinity, openT ?? Infinity);
+    const last = Math.min(to, Math.max(list[list.length - 1]?.t ?? -Infinity, stored?.last ?? -Infinity, openT ?? -Infinity) + COLUMN_MS);
+    for (let t = Math.floor(Math.max(from, earliest) / stepMs) * stepMs; t < last;) {
+      if (!keeps(t)) { t += stepMs; continue; }
+      let end = t + stepMs;
+      while (end < last && end - t < COLD_CHUNK_MS && keeps(end)) end += stepMs;
+      this.query(instrumentId, t, end, stepMs, close);
+      if (!this.#merged.has(windowKey(instrumentId, stepMs, t, close))) return true;
+      t = end;
+      if (t < last && spent()) return false;
+    }
+    return true;
+  }
 }
+
+/** The key a merged window is kept under (`query`, `prepare`): instrument, step and start, the book at its close apart. */
+const windowKey = (id: string, stepMs: number, t: number, close: boolean): string => close ? `${id}|${stepMs}|${t}|close` : `${id}|${stepMs}|${t}`;
 
 /** A window `t` as the book of one of its minutes (`query`'s `close`): that minute's arrays, shared and never changed, and its time as `at`. */
 const closeOf = (c: Column, t: number): Column => ({ t, n: c.n, bins: c.bins, bid: c.bid, ask: c.ask, at: c.t });

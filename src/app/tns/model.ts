@@ -17,7 +17,7 @@ import type { Print } from '../prints.ts';
  * 'sizes' keeps it (a page from before the Sizes view opens one that holds 'sizes' on the Tape).
  */
 export type FlowView = 'flow' | 'trades' | 'sizes';
-export const FLOW_VIEWS: readonly FlowView[] = ['flow', 'trades', 'sizes'];
+export const FLOW_VIEWS: readonly FlowView[] = ['flow', 'sizes', 'trades'];
 export const readFlowView = (saved: unknown): FlowView => saved === 'flow' || saved === 'sizes' ? saved : 'trades';
 /** Whether a view draws the taker flow lines (the top row, the price strip and the span chips): by exchange or by order size. */
 export const linesView = (view: FlowView): boolean => view === 'flow' || view === 'sizes';

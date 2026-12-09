@@ -1,6 +1,6 @@
 import { UNRECORDED_MS, type DeltaTrack } from '../delta/candles.ts';
 import { OI_GAP_MS, oiIntervals } from '../../shared/oi-profile.ts';
-import type { OiBar } from '../store.ts';
+import type { OiBar } from '../types.ts';
 import type { InfoLine } from '../infobox.ts';
 import { rowBody, type ColumnWords, type TradedRows } from '../traded.ts';
 import type { ProfileMetric } from './registry.ts';

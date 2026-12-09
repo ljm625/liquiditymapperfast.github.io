@@ -8,7 +8,7 @@ import { clock, usd } from './format.ts';
 import { coinText, inCoins, unitName } from './units.ts';
 import type { LevelsKind, LiqLevelsSource, LiqSet } from './liq-levels.ts';
 import type { LiqFamily } from './liq-history.ts';
-import { curveOf, groupName, groupTitle, kindName, kindTitle, ownTakes, pairColumns, takesBeside, type LiqCurve, type LiqPair, type LiqView } from './liq-view.ts';
+import { curveOf, groupName, groupTitle, kindName, kindTitle, ownTakes, pairApart, pairColumns, takesBeside, type LiqCurve, type LiqPair, type LiqView } from './liq-view.ts';
 import type { LiqGroup, LiqSplit } from './liq-url.ts';
 import { LIVE_ATTRIBUTION, traderSplit } from './liq-url.ts';
 import type { HeadLine } from './map-top.ts';
@@ -28,6 +28,15 @@ export function liqRatioWords(longs: number, shorts: number, alone: boolean): { 
   if (small > 0 && big / small < BALANCED_RATIO) return { text: t('Balanced'), side: null };
   const side = longs >= shorts ? 'long' : 'short';
   return { text: `${side === 'long' ? alone ? t('bids') : t('Longs') : alone ? t('asks') : t('Shorts')} ${ratioText(small > 0 ? big / small : Infinity)}`, side };
+}
+
+/** Title-cased TP dominance wording for the Plus stacked summary row ("Bids 1.93x" / "Asks 1.93x" / "Balanced"), matching Row 1's casing. */
+export function tpRatioWords(longs: number, shorts: number): { text: string; side: 'long' | 'short' | null } {
+  const big = Math.max(longs, shorts), small = Math.min(longs, shorts);
+  if (!(big > 0)) return { text: '', side: null };
+  if (small > 0 && big / small < BALANCED_RATIO) return { text: t('Balanced'), side: null };
+  const side = longs >= shorts ? 'long' : 'short';
+  return { text: `${side === 'long' ? t('Bids') : t('Asks')} ${ratioText(small > 0 ? big / small : Infinity)}`, side };
 }
 
 /** What a side of a set of levels is called. Take profits are held with their sides swapped: the long side is the take profits of shorts. */
@@ -298,21 +307,54 @@ export function groupNoteParts(right: Pick<LiqSet, 'state' | 'view' | 'levels' |
 const pnlName = (): string => `${groupName('profitable')} | ${groupName('losing')}`;
 /** All three, named the same way. */
 const cohortsName = (): string => `${groupName('all')} | ${groupName('profitable')} | ${groupName('losing')}`;
+/** Everyone beside everyone else (2026-12-03), named the same way. */
+const allLosingName = (): string => `${groupName('all')} | ${groupName('losing')}`;
 /** A split's name on the column's button and the Liq tab's title: its left column | its right one. */
 export function splitName(split: Exclude<LiqSplit, 'none'>): string {
-  return split === 'kinds' ? t('Liq | Stops') : split === 'pnl' ? pnlName() : split === 'cohorts' ? cohortsName() : t('Everyone | +PnL');
+  return split === 'kinds' ? t('Liq | Stops') : split === 'pnl' ? pnlName() : split === 'cohorts' ? cohortsName() : split === 'groupsLosing' ? allLosingName() : t('Everyone | +PnL');
 }
 /** A split's name in the levels control's Split choice. */
 export function splitChoiceName(split: LiqSplit): string {
-  return split === 'kinds' ? t('Liquidations | Stops') : split === 'groups' ? t('Everyone | +PnL') : split === 'pnl' ? pnlName() : split === 'cohorts' ? cohortsName() : t('None');
+  return split === 'kinds' ? t('Liquidations | Stops') : split === 'groups' ? t('Everyone | +PnL') : split === 'pnl' ? pnlName() : split === 'cohorts' ? cohortsName()
+    : split === 'groupsLosing' ? allLosingName() : t('None');
 }
+/** A drawn split's name: its split's, and under side by side that each group's liquidations stand beside its stops ("Everyone | +PnL · Liq | Stops"). */
+export const pairName = (p: Pick<LiqPair, 'split' | 'whole'>): string => pairApart(p) ? `${splitName(p.split)} · ${t('Liq | Stops')}` : splitName(p.split);
 /** What heads each sub-column of a split: the kind (liquidations, stops), or whose levels they are (everyone, the profitable traders, the rest). */
 export function subNames(p: LiqPair): [string, string] {
   return p.split === 'kinds' ? [kindName('liq'), kindName('stops')] : [groupName(p.left.group), groupName(p.right.group)];
 }
-/** Each column's name, left to right (three under Everyone | +PnL | −PnL). */
-export function columnNames(p: LiqPair): string[] {
-  return p.split === 'kinds' ? [kindName('liq'), kindName('stops')] : pairColumns(p).map(v => groupName(v.group));
+/**
+ * Each column's title over it on the map's tools' row, read from what its view holds against the others' (2026-12-03): whose levels where the
+ * columns differ by traders, what they are where they differ by kind, both where they differ in both, joined by a middle dot. With `short`, a
+ * kind by its short name (`shortKindName`), for a column whose full title has no room.
+ */
+export function columnTitles(views: readonly Pick<LiqView, 'liq' | 'stops' | 'group'>[], short = false): string[] {
+  const byGroup = new Set(views.map(v => v.group)).size > 1, byKind = new Set(views.map(v => curveOf(v))).size > 1;
+  const kind = (v: Pick<LiqView, 'liq' | 'stops'>): string => short ? shortKindName(curveOf(v)) : kindName(curveOf(v));
+  return views.map(v => [...(byGroup || !byKind ? [groupName(v.group)] : []), ...(byKind ? [kind(v)] : [])].join(' · '));
+}
+/**
+ * The column titles under side by side of several groups (2026-12-03, the column builder), each group's two columns titled as one pair: the
+ * group and its first kind over the first ("Everyone · Liquidations"), the second kind alone over the second ("Stops"), so the group is said
+ * once over its pair. With `short`, a kind by its short name (`shortKindName`).
+ */
+export function apartTitles(views: readonly Pick<LiqView, 'liq' | 'stops' | 'group'>[], short = false): string[] {
+  const kind = (v: Pick<LiqView, 'liq' | 'stops'>): string => short ? shortKindName(curveOf(v)) : kindName(curveOf(v));
+  return views.map((v, i) => i > 0 && views[i - 1]!.group === v.group ? kind(v) : `${groupName(v.group)} · ${kind(v)}`);
+}
+/** A kind's short name where its full one has no room: the parts of "Liq | Stops", so it is short in every language; the others as they are. */
+export function shortKindName(curve: LiqCurve): string {
+  const [liq, stops] = t('Liq | Stops').split('|').map(part => part.trim());
+  return curve === 'liq' && liq ? liq : curve === 'stops' && stops ? stops : kindName(curve);
+}
+/**
+ * Said where a split's columns share one scale (`sharedScale`), so a bar compares across them: in the column's tip and the levels control's
+ * live line. Under the figures in the column's heading until 2026-12-03 (Karl: the heading read as a block of text).
+ */
+export function oneScaleWords(columns: number, coins: boolean): string {
+  if (columns > 3) return coins ? t('All columns on one scale') : t('All columns on one dollar scale');
+  return columns > 2 ? (coins ? t('All three columns on one scale') : t('All three columns on one dollar scale')) : coins ? t('Both columns on one scale') : t('Both columns on one dollar scale');
 }
 /**
  * The levels control's live line under a split: what each column holds, then what both share ("Left: Liquidations · Right: Stops ·
@@ -320,8 +362,10 @@ export function columnNames(p: LiqPair): string[] {
  * own over each column's since 2026-11-30, bars from its edge before).
  */
 export function pairSummary(p: LiqPair): string {
+  // Side by side (2026-12-03): the groups in order, that each group's liquidations stand beside its stops, and the take profits.
+  if (pairApart(p)) return [splitChoiceName(p.split), t('Liq | Stops'), ...(takesBeside(p.left) ? [ownTakes(p) ? t('TP curve') : t('TP curve on the left')] : [])].join(' · ');
   // Three columns: their names in order, then what they share (no words for a middle column).
-  if (p.mid) return [splitChoiceName(p.split), t('Curve: {what}', { what: kindName(curveOf(p.left)) }), ...(takesBeside(p.left) ? [t('TP curve')] : [])].join(' · ');
+  if (p.cols.length > 2) return [splitChoiceName(p.split), t('Curve: {what}', { what: kindName(curveOf(p.left)) }), ...(takesBeside(p.left) ? [t('TP curve')] : [])].join(' · ');
   const [left, right] = subNames(p);
   return [t('Left: {what}', { what: left }), t('Right: {what}', { what: right }),
     ...(traderSplit(p.split) ? [t('Curve: {what}', { what: kindName(curveOf(p.left)) })] : []),
@@ -329,14 +373,29 @@ export function pairSummary(p: LiqPair): string {
     ...(takesBeside(p.left) ? [ownTakes(p) ? t('TP curve') : t('TP curve on the left')] : []),
     ...(p.split === 'kinds' && p.left.group !== 'all' ? [groupName(p.left.group)] : [])].join(' · ');
 }
-/** Everything a split draws, in words, for the button's tip and a screen reader. */
-export function pairDescription(p: LiqPair): string {
-  if (p.mid) return [t('Traders: {who}.', { who: splitChoiceName(p.split) }), t('Curve: {what}.', { what: kindTitle(curveOf(p.left)) }), ...(takesBeside(p.left) ? [t('Take-profit bars shown.')] : [])].join(' ');
+/**
+ * Everything a split draws, in words, for the button's tip and a screen reader. Without `takes` the take profits are left to a line of their
+ * own (the column's tip says how they are drawn: `takesLeftOut`).
+ */
+export function pairDescription(p: LiqPair, takes = true): string {
+  const tps = takes && takesBeside(p.left);
+  if (pairApart(p)) return [t('Traders: {who}.', { who: splitChoiceName(p.split) }), t('Each group: liquidations beside stops.'),
+    ...(tps ? [ownTakes(p) ? t('Take-profit bars shown.') : t('Take-profit bars shown on the left.')] : [])].join(' ');
+  if (p.cols.length > 2) return [t('Traders: {who}.', { who: splitChoiceName(p.split) }), t('Curve: {what}.', { what: kindTitle(curveOf(p.left)) }), ...(tps ? [t('Take-profit bars shown.')] : [])].join(' ');
   const left = p.split === 'kinds' ? kindTitle('liq') : groupTitle(p.left.group), right = p.split === 'kinds' ? kindTitle('stops') : groupTitle(p.right.group);
   return [t('Left column: {what}.', { what: left }), t('Right column: {what}.', { what: right }),
     ...(traderSplit(p.split) ? [t('Curve: {what}.', { what: kindTitle(curveOf(p.left)) })] : []),
-    ...(takesBeside(p.left) ? [ownTakes(p) ? t('Take-profit bars shown.') : t('Take-profit bars shown on the left.')] : []),
+    ...(tps ? [ownTakes(p) ? t('Take-profit bars shown.') : t('Take-profit bars shown on the left.')] : []),
     ...(p.split === 'kinds' ? [t('Traders: {who}.', { who: groupName(p.left.group) })] : [])].join(' ');
+}
+/**
+ * The tip of the column's control under a drawn split, a line each: what the split draws, that its columns share one scale where they do
+ * (`oneScaleWords`), how the take profits are drawn where they show (`takesLeftOut`), and what a press does. The heading said the two middle
+ * lines under its figures until 2026-12-03.
+ */
+export function splitTip(p: LiqPair, coins: boolean, shared: boolean): string {
+  return [pairDescription(p, false), ...(shared ? [oneScaleWords(pairColumns(p).length, coins)] : []), ...(takesBeside(p.left) ? [takesLeftOut()] : []),
+    t('Press to choose what the levels show.')].join('\n');
 }
 /**
  * Said in the column's heading (or on the Liq tab) when a split has no room for its two columns: that, and what is drawn instead
@@ -344,8 +403,13 @@ export function pairDescription(p: LiqPair): string {
  * profitable traders to everyone's.
  */
 export const narrowNote = (what: string): string => t('Too narrow to split: {what}', { what });
-/** The same of a split: what it falls back to (liq-view.ts `narrowView`), the two kinds added up or everyone's. */
-export const narrowFor = (p: Pick<LiqPair, 'split'>): string => narrowNote(p.split === 'kinds' ? kindName('both') : groupName('all'));
+/**
+ * The same of a split: what it falls back to (liq-view.ts `narrowView`), the two kinds added up or everyone's; under side by side with room
+ * for the groups alone (`drawn`, its `whole`: 2026-12-03), the groups with their kinds added up ("Too narrow to split: Everyone | +PnL ·
+ * Liq + stops").
+ */
+export const narrowFor = (p: Pick<LiqPair, 'split'>, drawn: Pick<LiqPair, 'split'> | null = null): string =>
+  narrowNote(drawn ? `${splitName(drawn.split)} · ${kindName('both')}` : p.split === 'kinds' ? kindName('both') : groupName('all'));
 /**
  * Said where three columns are drawn as one series because they belong to the map's liquidation column (the Liq tab, the stripe), not for
  * want of room there (Sol, review 2026-11-27: the tab said "Too narrow to split" on a wide screen).

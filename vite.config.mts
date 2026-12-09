@@ -34,6 +34,8 @@ function preloadChain(): Plugin {
 
 export default defineConfig({
   root: path.resolve('src/app'),
+  // Load `VITE_*` overrides from the repository root `.env*` files rather than `src/app/.env*`.
+  envDir: path.resolve('.'),
   // Relative URLs, so the build works from any folder: the site root, a GitHub Pages project path, or a file share.
   base: './',
   publicDir: path.resolve('src/app/public'),

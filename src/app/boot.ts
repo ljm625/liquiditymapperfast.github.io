@@ -4,8 +4,11 @@
 import { takeRestore } from './backup.ts';
 import { loadLanguage } from './i18n-load.ts';
 import { lazy } from './lazy.ts';
+import { restoreLongReturn } from './plus/patreon-return.ts';
 
 takeRestore();
+// A way back from Patreon to the bare path an over-long address fell back to gets that address first, so its `?lang=` counts (patreon-return.ts).
+restoreLongReturn();
 await loadLanguage();
 // The rest of the page is a file of its own: a page opened before the site was rebuilt asks for one that is gone, and reloads once (see lazy.ts).
 await lazy(() => import('./main.ts'), { reload: true });

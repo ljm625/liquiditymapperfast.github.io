@@ -1,5 +1,5 @@
 import { baseSizeUsdRate, usdBookLevels } from '../../core/book-valuation.mts';
-import { hyperliquidBookStep, hyperliquidLevelBounds } from '../../analytics/hyperliquid-bounds.mts';
+import { hyperliquidBookStep, hyperliquidLevelBounds } from '../../shared/hyperliquid-bounds.ts';
 import { gridStepFor } from '../../shared/grid.ts';
 import { mergeByDistance } from '../../shared/merge.ts';
 import { splitTouch, type SideLevels, type ValuedBook } from '../../shared/levels.ts';

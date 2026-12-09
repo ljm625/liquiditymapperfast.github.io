@@ -1,6 +1,6 @@
 import type { BarInputs } from './inputs.ts';
 import type { ScriptError } from './lang/lexer.ts';
-import type { OptionValue } from './records.ts';
+import type { OptionValue } from './types.ts';
 import type { DepthMessage, DepthTag } from './depth.ts';
 
 /** The messages between the page and the script worker, and what a run answers for each script. */

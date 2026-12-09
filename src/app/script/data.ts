@@ -7,8 +7,8 @@ import { flowIds, flowLoadIds } from '../cvd/ids.ts';
 import { familyKey, venueOfInstrument } from '../cvd/families.ts';
 import { kindOf } from '../scope.ts';
 import { DAY_MS, liquidationBuckets, type LiquidationDay } from '../panes/bar-stats.ts';
-import { LIQUIDATIONS_PER_ANSWER, LIQUIDATION_RETENTION_MS } from '../../shared/liquidations.ts';
-import { BROWSER_RETENTION_MS } from '../../shared/recorder.ts';
+import { LIQUIDATIONS_PER_ANSWER } from '../../shared/liquidations.ts';
+import { liquidationCover } from '../liq-days.ts';
 import { pageNow, replaying } from '../replay/clock.ts';
 import { oiPartsUntil, oiUsdChangeByTime } from '../oi-change.ts';
 import { candleArrays, filterKey, marketInfo, marketsMatching, sourceInputs, type BarInputs, type SourceFilter } from './inputs.ts';
@@ -233,6 +233,9 @@ export class ScriptData {
   /** A filter's key (the same `filterKey` the scripts' analysis gives). */
   static key(f: SourceFilter): string { return filterKey(f); }
 
+  /** The source has more liquidations than it answered (a membership's older history): the days are asked for again. */
+  olderChanged(): void { this.#liqDays.clear(); this.#liqRetry.clear(); this.version++; this.changed(); }
+
   /**
    * Ask for the liquidation days the candles reach (not before what the source keeps, nor before the recording started), two at a time;
    * a day already held is asked again once what is held of it is half a minute old while it is not over. Null when the source has none.
@@ -240,8 +243,7 @@ export class ScriptData {
   #liquidations(starts: readonly number[], tf: number, now: number): { cover: number } | null {
     const source = this.hub.source;
     if (!source.liquidations) return null;
-    const retention = source.kind === 'browser' ? BROWSER_RETENTION_MS : LIQUIDATION_RETENTION_MS;
-    const cover = Math.max(Math.ceil((Date.now() - retention) / 60_000) * 60_000, this.hub.recordedSince > 0 ? this.hub.recordedSince : 0);
+    const cover = liquidationCover(source.kind, this.hub.recordedSince, Date.now(), this.hub.older?.first);
     const from = Math.max(starts[0]!, cover), to = Math.min(starts[starts.length - 1]! + tf, now);
     const wall = Date.now();
     for (let day = Math.floor((to - 1) / DAY_MS) * DAY_MS; day >= Math.floor(from / DAY_MS) * DAY_MS && this.#liqLoading.size < 2; day -= DAY_MS) {

@@ -28,3 +28,19 @@
 .spin { display: inline-block; flex: none; width: 13px; height: 13px; margin-top: 3px; box-sizing: border-box; border: 2px solid color-mix(in srgb, currentColor 25%, transparent); border-top-color: currentColor; border-radius: 50%; animation: plus-spin .8s linear infinite; }
 @keyframes plus-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spin { animation-duration: 2.4s; } }
+/* Patreon's login (plus/patreon.ts, the tiers): where the membership stands, what the last login came to, and "Log in with Patreon", in the
+   app's Plus pop-up, the presentation's access card and the Plus page; under .pt-box so that the page's own rules for its buttons do not reach
+   it. The check, the warning and the spinner as the key form draws them. */
+.pt-box { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.pt-box .pt-status, .pt-box .pt-said { display: flex; align-items: flex-start; gap: 8px; margin: 0; font-size: 13px; line-height: 1.4; }
+.pt-box .pt-said.plain { color: var(--muted); }
+.pt-box .pt-status.error, .pt-box .pt-said.error { color: var(--warn); }
+.pt-box .pt-mark { flex: none; width: 15px; height: 15px; margin-top: 2px; background: currentColor; -webkit-mask: var(--mark-check) center / contain no-repeat; mask: var(--mark-check) center / contain no-repeat; }
+.pt-box .ok .pt-mark { color: var(--ui); }
+.pt-box .error .pt-mark { -webkit-mask-image: var(--mark-alert); mask-image: var(--mark-alert); }
+.pt-box .pt-login { min-height: 34px; padding: 0 16px; border: 1px solid var(--ui); border-radius: var(--radius); background: var(--ui); color: var(--on-ui, #fff); font: inherit; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.pt-box .pt-login:hover { border-color: color-mix(in srgb, var(--ui) 86%, var(--text)); background: color-mix(in srgb, var(--ui) 86%, var(--text)); }
+.pt-box .pt-login:focus-visible { outline: 2px solid var(--ui); outline-offset: 2px; }
+/* Beside the login on a page served from this computer: where a Patreon login works. */
+.pt-box .pt-note { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.4; }
+@media (pointer: coarse) { .pt-box .pt-login { min-height: 44px; } }

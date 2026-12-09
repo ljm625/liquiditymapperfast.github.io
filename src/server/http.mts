@@ -453,7 +453,7 @@ function providerKindFor(kind: string) {
   const value = String(kind || 'manual');
   return ({ liquidity: 'liquidity', liquidation: 'liquidation', stops: 'stopLoss', 'take-profits': 'takeProfit' })[value] ?? value;
 }
-function candleKey(candle: RuntimeCandle | null | undefined) { return `${String(candle?.interval ?? '')}|${Number(candle?.start)}`; }
+export function candleKey(candle: RuntimeCandle | null | undefined) { return `${String(candle?.interval ?? '')}|${Number(candle?.start)}`; }
 function validCandle(value: unknown): value is RuntimeCandle {
   const candle = value as Partial<RuntimeCandle> | null | undefined;
   const start = Number(candle?.start); const end = Number(candle?.end);
@@ -478,7 +478,7 @@ function candleCanReplace(previous: RuntimeCandle | null | undefined, incoming: 
   if (previous.source === incoming.source && Number.isFinite(Number(previous.receivedAt)) && Number.isFinite(Number(incoming.receivedAt)) && Number(previous.receivedAt) > Number(incoming.receivedAt)) return false;
   return true;
 }
-function mergeCandleRows(existing: RuntimeCandle[] = [], incoming: RuntimeCandle[] = [], limit = 2_000) {
+export function mergeCandleRows(existing: RuntimeCandle[] = [], incoming: RuntimeCandle[] = [], limit = 2_000) {
   const byKey = new Map();
   for (const row of existing ?? []) if (validCandle(row)) byKey.set(candleKey(row), row);
   for (const row of incoming ?? []) {
@@ -488,6 +488,73 @@ function mergeCandleRows(existing: RuntimeCandle[] = [], incoming: RuntimeCandle
   }
   const rows = [...byKey.values()].sort((a, b) => Number(a.start) - Number(b.start));
   return rows.length > limit ? rows.slice(-limit) : rows;
+}
+/**
+ * Candle series known to be ordered: each row's start later than the one before, every row of one interval (kept here) and one
+ * `validCandle` keeps, so `mergeCandleRows` would leave the series as it is and a candle is found and placed in it by a binary search. A
+ * series is never changed in place (every change is a new array), so what was found of an array stays true of it; its length and its
+ * first and last rows are kept with it all the same, and a series found changed is checked again. The history a feed manager reads at
+ * its start (`syncCandleHistory`: 1,500 minutes of Binance's and of Hyperliquid's) arrives one candle at a time behind the live bar, and
+ * each one built two key strings per row to find its place and merged and sorted the whole series to insert it: two runs of 2.7 and
+ * 3.0 s of the server's only thread some 10 s after each start (2026-12-05, `Research_Findings.md`).
+ */
+const orderedCandleSeries = new WeakMap<readonly RuntimeCandle[], { interval: string; length: number; first: RuntimeCandle; last: RuntimeCandle }>();
+function markOrderedCandles(rows: readonly RuntimeCandle[], interval: string): void {
+  if (rows.length) orderedCandleSeries.set(rows, { interval, length: rows.length, first: rows[0]!, last: rows[rows.length - 1]! });
+}
+function orderedCandleInterval(rows: readonly RuntimeCandle[]): string | null {
+  if (!Array.isArray(rows) || !rows.length) return null;
+  const known = orderedCandleSeries.get(rows);
+  if (known && known.length === rows.length && known.first === rows[0] && known.last === rows[rows.length - 1]) return known.interval;
+  orderedCandleSeries.delete(rows);
+  const first = rows[0];
+  if (!validCandle(first)) return null;
+  const interval = String(first.interval ?? '');
+  let previous = -Infinity;
+  for (const row of rows) {
+    if (!validCandle(row) || String(row.interval ?? '') !== interval || !(Number(row.start) > previous)) return null;
+    previous = Number(row.start);
+  }
+  markOrderedCandles(rows, interval);
+  return interval;
+}
+/** The first index of an ordered series whose row starts at or after `start`. */
+function candleIndex(rows: readonly RuntimeCandle[], start: number): number {
+  let low = 0, high = rows.length;
+  while (low < high) { const middle = (low + high) >>> 1; if (Number(rows[middle]!.start) < start) low = middle + 1; else high = middle; }
+  return low;
+}
+/**
+ * `rows.find(row => candleKey(row) === candleKey(incoming))`. In an ordered series and for a finite start no key is built: two keys
+ * are equal exactly when the intervals and the starts are (a number's text holds no `|`), so a candle of another interval is in no row
+ * and one of the series' interval is at its place or nowhere. Anything else is the expression itself.
+ */
+export function findCandle(rows: readonly RuntimeCandle[], incoming: RuntimeCandle): RuntimeCandle | undefined {
+  const start = Number(incoming?.start), ordered = Number.isFinite(start) ? orderedCandleInterval(rows) : null;
+  if (ordered !== null) {
+    if (ordered !== String(incoming.interval ?? '')) return undefined;
+    const row = rows[candleIndex(rows, start)];
+    return row && Number(row.start) === start ? row : undefined;
+  }
+  const key = candleKey(incoming);
+  return rows.find((row) => candleKey(row) === key);
+}
+/**
+ * `mergeCandleRows(rows, [incoming], limit)`, the same rows in the same order: in an ordered series of `incoming`'s interval the candle
+ * replaces the row of its start (where `candleCanReplace` lets it) or goes in at its place, and the result is known to be ordered too; any
+ * other series or candle is merged as before.
+ */
+export function mergeCandle(rows: RuntimeCandle[], incoming: RuntimeCandle, limit = 2_000): RuntimeCandle[] {
+  if (!validCandle(incoming)) return mergeCandleRows(rows, [incoming], limit);
+  const interval = String(incoming.interval ?? '');
+  if (orderedCandleInterval(rows) !== interval) return mergeCandleRows(rows, [incoming], limit);
+  const start = Number(incoming.start), at = candleIndex(rows, start), held = rows[at];
+  let next = rows.slice();
+  if (!held || Number(held.start) !== start) next.splice(at, 0, incoming);
+  else if (candleCanReplace(held, incoming)) next[at] = incoming;
+  if (next.length > limit) next = next.slice(-limit);
+  markOrderedCandles(next, interval);
+  return next;
 }
 function capSortedBook<T extends RuntimeBook | SortedBook>(book: T, limit: number) {
   const bids = (book?.bids ?? []).slice(0, limit); const asks = (book?.asks ?? []).slice(0, limit);
@@ -504,7 +571,17 @@ function capSortedBook<T extends RuntimeBook | SortedBook>(book: T, limit: numbe
   return { ...book, bids, asks, levelMetadata: { bids: retain('bids', bids), asks: retain('asks', asks) } };
 }
 function depthCoverageBounds(book: Pick<RuntimeBook, 'bids' | 'asks'>) {
-  const range = (rows: [number, number][]) => { const prices = (rows || []).map((row) => Number(Array.isArray(row) ? row[0] : (row as { price?: unknown } | null)?.price)).filter((value) => Number.isFinite(value) && value > 0); return prices.length ? { min: Math.min(...prices), max: Math.max(...prices) } : null; };
+  // One pass, no arrays: it runs for every book message, and the two arrays a side it used to build were a steady share of what filled the
+  // old generation (the server's allocation profile, Research_Findings.md 2026-12-05).
+  const range = (rows: [number, number][]) => {
+    let min = Infinity, max = -Infinity;
+    const list = rows || [];
+    for (let i = 0; i < list.length; i++) {
+      const row = list[i], value = Number(Array.isArray(row) ? row[0] : (row as { price?: unknown } | null)?.price);
+      if (Number.isFinite(value) && value > 0) { if (value < min) min = value; if (value > max) max = value; }
+    }
+    return min <= max ? { min, max } : null;
+  };
   return { bids: range(book?.bids), asks: range(book?.asks) };
 }
 function selectBookVariant(state: RuntimeState, instrumentId: string) {
@@ -896,9 +973,12 @@ export function attachStateStream({ req, res, state, quota, clients, bus, metric
   }
 }
 
+/** What `/api/health` says (the v2 data plane answers it with what it serves added: the page reads whether the door for AI apps is open). */
+export const healthBody = () => ({ ok: true, service: 'liquidity-mapper-fast-local', mode: process.env.ENABLE_LIVE_FEEDS === 'true' ? 'live-capable' : 'fixture', now: Date.now() });
+
 async function route(req: IncomingMessage, res: ServerResponse, state: RuntimeState, quota: QuotaLedger, clients: Set<ServerResponse>, bus: LocalEventBus<ServerStreamFrame>, history: HistoryStore, services: RouteServices = {}) {
   const url = new URL(req.url ?? '/', 'http://localhost');
-  if (req.method === 'GET' && url.pathname === '/api/health') return json(res, { ok: true, service: 'liquidity-mapper-fast-local', mode: process.env.ENABLE_LIVE_FEEDS === 'true' ? 'live-capable' : 'fixture', now: Date.now() });
+  if (req.method === 'GET' && url.pathname === '/api/health') return json(res, healthBody());
   if (req.method === 'GET' && url.pathname === '/api/markets') return json(res, state.markets);
   if (req.method === 'GET' && url.pathname === '/api/venues') return json(res, state.venueRegistry ?? venueRegistrySnapshot());
   if (req.method === 'GET' && url.pathname === '/api/orderbooks/venues') {
@@ -1570,7 +1650,7 @@ export function createLocalServer({
       } : message;
       const sourceBook = invalidated
         ? { bids: [], asks: [], levelMetadata: [] }
-        : sortedBookFromSortedSnapshot(message) ?? sortedBook(bookFromSnapshot(message), { includeMetadata: true });
+        : sortedBookFromSortedSnapshot(message, retainedVariant) ?? sortedBook(bookFromSnapshot(message), { includeMetadata: true });
       const book = invalidated ? sourceBook : capSortedBook(sourceBook, bookLevelLimit);
       const candidateBook = {
         complete: !invalidated && message.complete !== false, sequence: message.sequence,
@@ -1593,7 +1673,6 @@ export function createLocalServer({
           return Number.isFinite(contractValue) && contractValue > 0 ? { contractValue } : {};
         })(),
       };
-      const normalizedCandidate = normalizeBookVariant(instrumentId, invalidationMessage, candidateBook, bookLevelLimit).normalized;
       // An invalidation for a book that was never retained has nothing to
       // remove. Do not create a gap marker or venue status entry under a
       // removal-only budget bypass; still commit the compact manager session.
@@ -1602,15 +1681,14 @@ export function createLocalServer({
         publishState();
         return true;
       }
-      // Registering a new depth instrument also retains normalized market
-      // metadata. Probe that pure candidate before admission so the market
-      // copy is included in the reservation even when the instrument is new.
-      const marketProbe = invalidated ? null : { markets: (state.markets ?? []).map((market) => ({ ...market })), metadata: state.metadata };
-      const marketChanged = marketProbe ? registerDepthMarket(marketProbe, message, venue) : false;
+      // Whether the market list changed, and the variant as stored, come from the mutation itself: probing them first copied every market and
+      // normalised the book twice per message, for an admission estimate that no longer exists.
+      const applied: { marketChanged: boolean; variant: RuntimeBook | null } = { marketChanged: false, variant: null };
       const context = { kind: invalidated ? 'depth-invalidation' : 'depthSnapshot', venue, instrumentId, bookKey: incomingBookKey, sequence: message.sequence };
       const mutate = () => {
-        if (!invalidated) registerDepthMarket(state, message, venue);
+        if (!invalidated) applied.marketChanged = registerDepthMarket(state, message, venue);
         const stored = storeBookVariant(state, instrumentId, invalidationMessage, candidateBook, bookLevelLimit);
+        applied.variant = stored.normalized;
         if (!invalidated) recordProviderSource();
         state.statuses[venue] = invalidated
           ? { ...(state.statuses[venue] || {}), state: 'unavailable', lastError: candidateBook.invalidReason, gaps: (state.statuses[venue]?.gaps || 0) + 1, resyncRequired: true }
@@ -1623,7 +1701,7 @@ export function createLocalServer({
         : runRetainedAdmission(
           // The raw payload includes optional retained fields (for example
           // coverageBounds) that are not safe to reconstruct from the levels.
-          () => retainedAllocationBytes(message, normalizedCandidate, marketProbe?.markets, { instrumentId, bookKey: incomingBookKey, sourceTimestamp: message.sourceTimestamp, receivedAt }, retainedMutationCandidate),
+          () => retainedAllocationBytes(message, applied.variant, { instrumentId, bookKey: incomingBookKey, sourceTimestamp: message.sourceTimestamp, receivedAt }, retainedMutationCandidate),
           context,
           mutate,
           (reservation) => rejectRetainedMutation(venue, reservation, { sourceKey, previousSourceTimestamp }),
@@ -1631,7 +1709,7 @@ export function createLocalServer({
       if (!admission.admitted) return false;
       publishLiquidity(serverReceivedAt);
       publishState({ bookOnly: !invalidated && retainedVariant?.complete === true && retainedVariant.gap !== true
-        && normalizedCandidate.complete === true && normalizedCandidate.gap !== true && !marketChanged });
+        && applied.variant?.complete === true && applied.variant.gap !== true && !applied.marketChanged });
       return true;
     } else if (message.kind === 'depthDelta') {
       const instrumentId = String(message.instrumentId);
@@ -1729,7 +1807,7 @@ export function createLocalServer({
       // Series are start-ordered: the live bar is the last row, history appends or falls back to a keyed merge.
       const last = current[current.length - 1];
       const prior = last && candleKey(last) === candleKey(incoming) ? last : last && Number(incoming.start) > Number(last.start) ? undefined
-        : current.find((item) => candleKey(item) === candleKey(incoming));
+        : findCandle(current, incoming);
       if (!candleCanReplace(prior, incoming)) {
         state.statuses[venue] = { ...(state.statuses[venue] || {}), state: 'live', lastSuccess: receivedAt, lastError: null, gaps: state.statuses[venue]?.gaps || 0 };
         publishActivityMetadata(venue, serverReceivedAt);
@@ -1743,7 +1821,7 @@ export function createLocalServer({
       const nextCandles = last && Number(incoming.start) > Number(last.start)
         ? [...previousCandles, incoming].slice(-2_000)
         : last && candleKey(last) === candleKey(incoming) ? [...previousCandles.slice(0, -1), incoming]
-        : mergeCandleRows(previousCandles, [incoming]);
+        : mergeCandle(previousCandles, incoming);
       history.recordCandle(incoming, { receivedAt, source: incoming.source });
       state.candles[instrumentId] = nextCandles;
       if (candleOutsideNativeTail(nextCandles, incoming)

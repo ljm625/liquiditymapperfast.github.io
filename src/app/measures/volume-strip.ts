@@ -1,6 +1,6 @@
 import type { Palette } from '../theme.ts';
 import type { InfoLine } from '../infobox.ts';
-import type { CandleRow } from '../store.ts';
+import type { CandleRow } from '../types.ts';
 import { t } from '../i18n.ts';
 import { amount, inCoins, signedAmount } from '../units.ts';
 import { VOLUME_WORDS } from '../traded.ts';

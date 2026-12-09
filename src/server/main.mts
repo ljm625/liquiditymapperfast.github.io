@@ -13,7 +13,7 @@ import { hyperTrackerMode, MockHyperTrackerClient } from '../adapters/hypertrack
 import { createMockReferencePrice } from '../core/mock-provider-provenance.mts';
 import { DEFAULT_BINANCE_OI_POLL_MS, DEFAULT_REFRESH_MS } from '../core/constants.mts';
 import { normalizeHistoryPath, startupFailureRecord } from './startup-diagnostics.mts';
-import { installV2, type V2Handle } from './v2/api.mts';
+import { installV2Async, type V2Handle } from './v2/api.mts';
 import { restoreFeedSelection, saveFeedSelection } from './feed-selection-store.mts';
 import { ORDERBOOK_VENUE_MAX_SELECTED, orderbookVenueStatus } from '../core/orderbook-venue-controls.mts';
 import { FeedConfigurationRetired } from './live-feed-transport.mts';
@@ -80,6 +80,8 @@ async function cleanupStartup({ feeds: activeFeeds, app: activeApp }: { feeds: L
   return errors;
 }
 const publicDiscoveryAbort = new AbortController();
+/** A stop (Ctrl+C, a service stop) while the recordings are read: nothing has been taken yet, so the start ends there (v2/start.mts). */
+const startStop = new AbortController();
 let app: ServerApp | null = null;
 let feeds: LiveFeedManager | null = null;
 let v2: V2Handle | null = null;
@@ -153,7 +155,12 @@ try {
   const address = await runningApp.start();
   if (address === null || typeof address !== 'object' || typeof address.address !== 'string' || !Number.isInteger(address.port)) throw new Error('Local server did not return a valid TCP address');
   const memoryOnly = String(effectiveHistoryPath).trim() === ':memory:';
-  v2 = installV2(runningApp, { dataDir: memoryOnly ? '' : path.dirname(path.resolve(String(effectiveHistoryPath))), persist: !memoryOnly, oiSampling: live });
+  // The server answers while its recordings are read (a week of them took some 39 s): the data plane's questions wait until they are.
+  startupStage = 'recordings';
+  const stopReading = (): void => { startStop.abort(new Error('stopped while the recordings were read')); };
+  process.once('SIGINT', stopReading); process.once('SIGTERM', stopReading);
+  try { v2 = await installV2Async(runningApp, { dataDir: memoryOnly ? '' : path.dirname(path.resolve(String(effectiveHistoryPath))), persist: !memoryOnly, oiSampling: live }, startStop.signal); }
+  finally { process.off('SIGINT', stopReading); process.off('SIGTERM', stopReading); }
   startupStage = 'feed-start';
   failAtRequestedTestStage('feed-start');
   if (feeds) await feeds.start(liveFeedCoreConfig);
@@ -230,6 +237,8 @@ try {
   }
   if (providerMode === 'live') runningApp.startProviderPolling(undefined, 'liquidation', { initialDelayMs: Number(process.env.HYPERTRACKER_INITIAL_REFRESH_MS ?? 0) });
   console.log(`LiquidityMapperFast local server listening at http://${address.address}:${address.port}${live ? ' (live feeds enabled)' : ' (fixture feeds)'}`);
+  // The door for AI apps answers only this computer (v2/mcp.mts), so it is named by the loopback address whatever the server binds to.
+  if (v2?.mcpPath) console.log(`AI apps on this computer can read the recording at http://127.0.0.1:${address.port}${v2.mcpPath} (read-only; the page's Connect AI button says how)`);
   const shutdown = async () => {
     // Stop answering first: a request on a connection that outlived the close would reach the stores closed below.
     void app?.stopServing();
@@ -242,15 +251,26 @@ try {
   const testShutdownMs = Number(process.env.HLM_TEST_SHUTDOWN_AFTER_MS ?? 0);
   if (testShutdownMs > 0) setTimeout(shutdown, testShutdownMs);
 } catch (error) {
+  if (startStop.signal.aborted) {
+    // Stopped while the recordings were read: no failure, and nothing to save (installV2Async closed the stores).
+    console.log('LiquidityMapperFast local server stopped while it read its recordings');
+    void app?.stopServing();
+    const cleanupErrors = await cleanupStartup({ feeds, app });
+    for (const { component, error: cleanupError } of cleanupErrors) console.error(JSON.stringify({ event: 'shutdown-cleanup-failed', component, mode: live ? 'live' : 'fixture', message: failureFields(cleanupError).message ?? String(cleanupError), code: failureFields(cleanupError).code ?? null }));
+    process.exit(cleanupErrors.length ? 1 : 0);
+  }
   console.error(JSON.stringify(startupFailureRecord(error, { mode: live ? 'live' : 'fixture', historyPath: app?.history?.filePath ?? effectiveHistoryPath, stage: startupStage })));
   if (failureFields(error).code === 'EADDRINUSE') {
-    const port = Number(process.env.PORT ?? 8787);
+    // Read by people and by the AI assistants that set a copy up (run-local/prompt.ts): what is not ours is left running, never stopped.
+    const port = Number(process.env.PORT ?? 8787), windows = process.platform === 'win32';
     console.error(`
-Port ${port} is already in use, most likely by an earlier LiquidityMapperFast server.
+Port ${port} is already in use: another program holds it, or a LiquidityMapperFast server started earlier.
 `
-      + `  Find it:  netstat -ano | findstr :${port}   (the last column is the PID; Get-CimInstance Win32_Process -Filter "ProcessId=<PID>" shows its command line)
+      + `  An earlier LiquidityMapperFast server: open http://127.0.0.1:${port}, or stop that one with Ctrl+C in its window before starting this one.
 `
-      + `  Then stop it, or run this one elsewhere:  $env:PORT=8788; npm run dev
+      + `  Anything else: leave it running and start this one on a free port:  ${windows ? `$env:PORT=${port + 1}; npm run live   (PowerShell)` : `PORT=${port + 1} npm run live`}
+`
+      + `  What holds the port:  ${windows ? `netstat -ano | findstr :${port}   (the last column is its process ID)` : `lsof -i :${port}`}
 `);
   }
   // A start that failed after listening has pages connected and the v2 recorders running: stop both, or the process stays alive answering

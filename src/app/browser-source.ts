@@ -23,8 +23,9 @@ import { t } from './i18n.ts';
 import { BTC, EARLIER_BROWSER_VENUES, type Coin } from '../shared/coins.ts';
 import { recorderLockName, recordingsName } from './coin.ts';
 import { historyUrl } from './history-url.ts';
-import { DAY_HOURS } from './history-window.ts';
-import { ArchiveColumns, depthSinceOf, type ArchiveChange } from './archive/archive-source.ts';
+import { DAY_HOURS, type MemoryClass } from './history-window.ts';
+import { depthSinceOf, type ArchiveChange } from './archive/archive-source.ts';
+import { ArchiveClient } from './archive/archive-client.ts';
 import { track } from './quiet.ts';
 
 /** Where a person's venue choice is kept between visits, and the venues there were when it was made (so ones added since can start). */
@@ -119,7 +120,9 @@ export class BrowserSource implements DataSource, VenueControl {
   /** The worker has said its recorded history is in: handlers connected after that are told at once (what they asked before may predate it). */
   #historyIn = false;
   /** The long history before the page's day (app/archive/): the service's tiles, once the import has read where they are. */
-  #archive: ArchiveColumns | null = null;
+  #archive: ArchiveClient | null = null;
+  /** Where the long history will begin once it is in (the worker's word ahead of it), or null. */
+  #depthFrom: number | null = null;
   /** Per book, where the engine's newest run of minutes begins (`ColumnsFrame.since`, from its last answer). */
   #heldSince = new Map<string, number>();
   /** Whether the service's hours carry this coin's book minutes (the history message says; BTC's do, a tile-only coin's do not). */
@@ -131,11 +134,14 @@ export class BrowserSource implements DataSource, VenueControl {
    */
   #previewed = false;
 
-  /** `historyHours`: how many of the recorded history's latest hours the worker reads on opening (app/history-window.ts), a day by default. */
-  constructor(worker: Worker, { persist = true, coin = BTC, tier = 0, historyHours = DAY_HOURS }: { persist?: boolean; coin?: Coin; tier?: number; historyHours?: number } = {}) {
+  /**
+   * `historyHours`: how many of the recorded history's latest hours the worker reads on opening, a day by default; `memory`: the device's
+   * class, which bounds what it reads of them and of its own recordings (app/history-window.ts), a desktop's by default.
+   */
+  constructor(worker: Worker, { persist = true, coin = BTC, tier = 0, historyHours = DAY_HOURS, memory = 'desktop' }: { persist?: boolean; coin?: Coin; tier?: number; historyHours?: number; memory?: MemoryClass } = {}) {
     this.#coin = coin;
     const history = historyUrl(coin.coin);
-    if (history) this.#archive = new ArchiveColumns(history);
+    if (history) this.#archive = new ArchiveClient(history);
     this.#longShort = new LongShortCache(webGet, true, undefined, undefined, undefined, undefined, undefined, persist ? new IdbLsStore() : null);
     this.#worker = worker;
     let ready!: () => void, known!: () => void, failReady!: (error: Error) => void, failKnown!: (error: Error) => void;
@@ -153,6 +159,7 @@ export class BrowserSource implements DataSource, VenueControl {
         case 'ready': this.#started = true; ready(); break;
         case 'recordings': this.persisted = message.persisted; this.#openedAt = Date.now(); break;
         case 'history': this.#historyIn = true; this.#hourBooks = message.hourBooks ?? true; this.#archive?.setInfo(message.tiles ?? null); this.#handlers?.onHistory?.(message.columnsEarly === true); break;
+        case 'depthFrom': this.#depthFrom = message.first; this.#handlers?.onDepthFrom?.(); break;
         case 'failed': this.#fail(new Error(message.error)); break;
         case 'levels': this.#levels = message.frame; this.#handlers?.onLevels(message.frame); break;
         case 'tick': {
@@ -187,7 +194,7 @@ export class BrowserSource implements DataSource, VenueControl {
       // outstanding is failed either way (it may never be answered), and only the first case closes the door.
       if (this.#started) this.#rejectCalls(error); else this.#fail(error);
     };
-    this.#post({ type: 'init', selected: savedSelection(), known: savedKnown(), persist, coin, tier, database: recordingsName(coin.coin), lock: recorderLockName(coin.coin), history: historyUrl(coin.coin), historyHours });
+    this.#post({ type: 'init', selected: savedSelection(), known: savedKnown(), persist, coin, tier, database: recordingsName(coin.coin), lock: recorderLockName(coin.coin), history: historyUrl(coin.coin), historyHours, memory });
     // Recordings still queued are written as the page goes away.
     addEventListener('pagehide', () => this.#post({ type: 'flush' }));
     // The worker has no document: it is told whether the page is shown, so a hidden tab reads no far books (about 220 KB per OKX book every 15 s).
@@ -319,6 +326,8 @@ export class BrowserSource implements DataSource, VenueControl {
 
   /** Where the long history's depth begins, or null when there is none (yet). */
   archiveFirst(): number | null { return this.#archive?.first() ?? null; }
+  /** The same, or what it will be while the recorded history is still being read; none once that came without it. */
+  archiveAhead(): number | null { return this.archiveFirst() ?? (this.#historyIn ? null : this.#depthFrom); }
   /** The long history's finest window (ms), or null when there is none (yet). */
   archiveMinStep(): number | null { return this.#archive?.minStepMs() ?? null; }
   /** Whether a view that includes now draws the long history before the page's own depth: when the service's hours carry no book minutes for the coin (ETH, SOL), nothing else fills it. */

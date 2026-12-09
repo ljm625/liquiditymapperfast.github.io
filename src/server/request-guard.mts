@@ -11,7 +11,11 @@ import type { Duplex } from 'node:stream';
  *   which defeats DNS rebinding, since a rebound page still carries its own hostname;
  * - a browser's Origin, which it always sends on a WebSocket handshake or a POST, must be this server itself.
  *
- * Programs that are not browsers (curl, the test harnesses) send no Origin and are unaffected.
+ * A browser also says where a request comes from (`Sec-Fetch-Site`): a change (anything but a read) is refused from another site, and so
+ * is any request to the data routes (`/api/...`, `/mcp`), reads too. Only this server's own page reads them, and a page on another site
+ * that cannot read the answer can still make the recorder do the work (a script or an image pointed at a week of columns).
+ *
+ * Programs that are not browsers (curl, the test harnesses, AI apps) send neither header and are unaffected.
  */
 export type GuardVerdict = { ok: true } | { ok: false; reason: string };
 
@@ -28,7 +32,7 @@ export function extraHostsFromEnv(env: string | undefined = process.env.HLM_ALLO
   return (env ?? '').split(',').map(item => hostnameOf(item)).filter(Boolean);
 }
 
-export function checkRequest(req: Pick<IncomingMessage, 'headers' | 'method'>, extraHosts: readonly string[] = extraHostsFromEnv()): GuardVerdict {
+export function checkRequest(req: Pick<IncomingMessage, 'headers' | 'method'> & { url?: string }, extraHosts: readonly string[] = extraHostsFromEnv()): GuardVerdict {
   // A browser always sends a Host, and a rebound page sends its own name in it. A request without one (HTTP/1.0, a hand-built request) has
   // nothing a rebinding page could use, so it is served; the Origin rule below still applies to it.
   const hostHeader = typeof req.headers.host === 'string' ? req.headers.host.trim().toLowerCase() : '';
@@ -44,14 +48,17 @@ export function checkRequest(req: Pick<IncomingMessage, 'headers' | 'method'>, e
   }
   const method = (req.method ?? 'GET').toUpperCase();
   const site = req.headers['sec-fetch-site'];
-  if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS' && typeof site === 'string' && site !== 'same-origin' && site !== 'none') return { ok: false, reason: 'cross-site request' };
+  const path = (req.url ?? '/').split('?')[0]!, dataRoute = path.startsWith('/api/') || path === '/mcp';
+  const change = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
+  if ((change || dataRoute) && typeof site === 'string' && site !== 'same-origin' && site !== 'none') return { ok: false, reason: 'cross-site request' };
   return { ok: true };
 }
 
-/** Answer 403 and return false when the request must not be served. */
-export function guardRequest(req: IncomingMessage, res: ServerResponse, extraHosts?: readonly string[]): boolean {
+/** Answer 403 and return false when the request must not be served; `refused` hears the reason (the door for AI apps reports its own). */
+export function guardRequest(req: IncomingMessage, res: ServerResponse, extraHosts?: readonly string[], refused?: (reason: string) => void): boolean {
   const verdict = checkRequest(req, extraHosts);
   if (verdict.ok) return true;
+  refused?.(verdict.reason);
   const body = JSON.stringify({ ok: false, error: 'forbidden', reason: verdict.reason });
   res.writeHead(403, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'content-length': Buffer.byteLength(body) });
   res.end(body);

@@ -11,8 +11,8 @@ import type { CoverageAnswer, CoverageMetric } from '../shared/coverage.ts';
 import type { RecoveryReport, RecoveryRequest } from '../shared/engine.ts';
 import type { PriceHistoryAnswer } from '../shared/price-history.ts';
 import type { ColumnsFrame, LevelsFrame, LtFrame } from './wire.ts';
-import type { Bar } from './panes/footprint.ts';
-import type { CandleRow, LayerLevel, Market, OiBar } from './store.ts';
+import type { Bar } from './footprint/types.ts';
+import type { CandleRow, LayerLevel, Market, OiBar } from './types.ts';
 
 /** Everything the page needs once, before the first frame. */
 export interface BootstrapState {
@@ -54,12 +54,15 @@ export interface LiveHandlers {
    * answered meanwhile from the newest recordings alone, and are asked for whole again too.
    */
   onHistory?(columnsEarly?: boolean): void;
+  /** Where the long history will begin is known (`DataSource.archiveAhead`), before it is in. */
+  onDepthFrom?(): void;
 }
 
 /** Executions per candle for a window, as the footprint draws them. */
 /** `from`: where the answer starts when the source answered only the newest part of the window for a `budget` (absent from an older source: the whole window). */
 export interface FootprintResponse { step: number; fine: number; bars: Bar[]; from?: number; /** With `venues`: the markets each bar's `venueRows` name by place. */ venues?: string[];
-  /** A `sums` answer whose bars carry their bought and sold dollars (a source from before 2026-11-25 sent 0 there). */ totals?: boolean }
+  /** A `sums` answer whose bars carry their bought and sold dollars (a source from before 2026-11-25 sent 0 there). */ totals?: boolean;
+  /** A `sums` answer whose bars carry their bought and sold coins (`buyCoin`, `sellCoin`; none from a source from before 2026-11-30). */ coins?: boolean }
 
 /** One venue the person can switch on or off. */
 export interface VenueEntry {
@@ -150,6 +153,8 @@ export interface DataSource {
   archiveView?(stepMs: number, windows: readonly { from: number; to: number }[]): void;
   /** Where that long history's depth begins (ms), or null when there is none. */
   archiveFirst?(): number | null;
+  /** Where it begins, or will once the recorded history still being read is in. */
+  archiveAhead?(): number | null;
   /** That long history's finest window (ms, its first level: two minutes for BTC, eight for ETH and SOL), or null when there is none. */
   archiveMinStep?(): number | null;
   /** Whether a view that includes now is drawn from that long history before the source's own depth too (a coin whose hours carry no book minutes). */
@@ -166,8 +171,11 @@ export interface DataSource {
   flow(ids: string[], from: number, to: number): Promise<FlowFrame>;
   /** The same flow a minute at a time, for windows older than the seconds the page holds; a source that keeps no older flow (the browser keeps a day) has none. */
   flowMinutes?(ids: string[], from: number, to: number): Promise<FlowMinutesFrame>;
-  /** `cuts`: size lines (USD, from the print floor) whose orders each bar carries in `over` where the source has them (an older server leaves them out). */
-  footprint(inst: string, tf: string, from: number, to: number, rowStep: number, cuts?: readonly number[], budget?: number, venues?: boolean, sums?: boolean): Promise<FootprintResponse>;
+  /**
+   * `cuts`: size lines (USD, from the print floor) whose orders each bar carries in `over` where the source has them (an older server leaves them
+   * out). `priority`: where a source that queues requests puts this one (the server's: Fetch Priority among the browser's six connections).
+   */
+  footprint(inst: string, tf: string, from: number, to: number, rowStep: number, cuts?: readonly number[], budget?: number, venues?: boolean, sums?: boolean, priority?: 'high' | 'low'): Promise<FootprintResponse>;
   /**
    * The trades of `ids` added together by size over each of the last `windows` minutes (up to and including the open one), in one answer: the
    * minutes two answers saw cannot be added, so a long list is never asked in parts. Rejects when the source cannot say (an older server).

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { BinanceLiquidations, BybitConnector, BybitSpotConnector, DeribitConnector, OkxConnector, OkxSpotConnector } from '../src/shared/venues.ts';
-import { LiquidationStream, fromWire, toWire, type Liquidation, type LiquidationEvent, type LiquidationStore } from '../src/shared/liquidations.ts';
+import { LiquidationStream, fromWire, largestLiquidations, toWire, type Liquidation, type LiquidationEvent, type LiquidationStore } from '../src/shared/liquidations.ts';
 import { LiquidationStream as SqliteLiquidations } from '../src/server/v2/liquidations.mts';
 import { LiquidationBook, coverageLines, liquidationHidden, liquidationLines, readLiquidations, LIQUIDATION_DEFAULTS } from '../src/app/liquidations.ts';
 import { rangeLines, type RangeInput } from '../src/app/range/stats.ts';
@@ -172,4 +172,27 @@ test('the Range panel counts the liquidations in a selection as part of its mark
   assert.equal(rangeLines({ ...boxed, liquidations: [l('long', 5e6, 1)] }).find(x => x.key === 'liquidations')!.cells[1], '$5M longs · $0 shorts (from $1K)');
   // One Deribit fill that closed a long and a short (MT): in both totals, but its volume once in the share.
   assert.equal(line([l('long', 100_000, 3), l('short', 100_000, 3)])!.cells[1], '$100K longs · $100K shorts · 10% of all market volume in these minutes (from $1K)');
+});
+
+test('a window is found in memory by a binary search: the same answers as a walk of every liquidation, batches out of order and shared milliseconds', () => {
+  let seed = 5;
+  const rand = (): number => (seed = (seed * 1_103_515_245 + 12_345) % 2 ** 31) / 2 ** 31;
+  const stream = new LiquidationStream(null, () => 10_000_000);
+  const all: Liquidation[] = [];
+  for (let batch = 0; batch < 40; batch++) {
+    const events = Array.from({ length: 40 }, () => {
+      const t = all.length && rand() < 0.1 ? all[all.length - 1]!.t : Math.floor((batch * 5 + rand() * 60) * 1_000);
+      return event({ t, side: rand() < 0.5 ? 'long' : 'short', notionalUsd: 1_000 + Math.floor(rand() * 500_000) });
+    });
+    for (const l of stream.ingest(events)) all.push(l);
+  }
+  const ordered = [...all].sort((a, b) => a.t - b.t);
+  const key = (l: Liquidation): string => `${l.t}|${l.usd}|${l.side}`;
+  for (let k = 0; k < 400; k++) {
+    const edge = ordered[Math.floor(rand() * ordered.length)]!.t;
+    const from = rand() < 0.3 ? edge : Math.floor((rand() * 260 - 20) * 1_000), to = rand() < 0.3 ? from + 1 : from + Math.floor(rand() * 90_000);
+    const min = rand() < 0.5 ? 0 : Math.floor(rand() * 400_000), limit = rand() < 0.3 ? 1 + Math.floor(rand() * 20) : 5_000;
+    const walked = largestLiquidations(ordered.filter(l => l.t >= from && l.t < to && l.usd >= min), limit);
+    assert.deepEqual(stream.query(from, to, min, limit).map(key), walked.map(key), `[${from}, ${to}) from ${min}, ${limit}`);
+  }
 });

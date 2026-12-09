@@ -19,17 +19,19 @@ import { coinText, inCoins, unitName } from '../units.ts';
  *
  * In coins (`StatInput.coins`, the page's units: units.ts, issue 9) a size is each part's dollars over the price that part traded at, added up
  * after converting: vol, delta, cvd, buy and sell vol from the bar's price rows where it has them, each row at its middle (`low + step / 2`,
- * so to within half a row of where it traded), and from a bar without rows (the table's usual bar since 2026-11-25, `reads`) its dollars at
- * its candle's typical price; max buy and max sell the largest row in coins, each at its own price; candle delta, vol / bp and avg fill read the
- * exchange's candle natively (its volume and taker buys are in the coin); liq and liq Δ each liquidation's dollars over its reported price;
- * oi chg is the open interest's own change, in the coin whatever the OI change option. The size boxes keep only dollars, so avg order, avg buy,
- * avg sell and the retail and whale deltas (and cvds) are converted at the bar's volume-weighted price from its rows (where a bar has no rows,
- * its candle's typical price): an approximation, as close as the bar's orders are to its average price. delta % is the share of the coin amounts
- * it is written beside (so the two agree in sign); other shares, ratios, counts and prices stay as they are, and what decides (the imbalance
- * minimum, the retail and whale sizes, the order of the rows) keeps reading dollars. Nothing in coins is worked out in dollars mode. A bar
- * without rows whose candle the chart's market lacks takes the close of the one before (within two hours of its end, `barPrice`); one older than the
- * chart's candles (it holds its newest 500) has no figure in coins: a running sum from the view starts after such bars and is not known from
- * a later one, and with CVD from each day's start the running sums read rows in coins, as their bars reach back past the candles.
+ * so to within half a row of where it traded), and from a bar without rows (the table's usual bar since 2026-11-25, `reads`) its own coins
+ * (`Bar.buyCoin`, `sellCoin`: the source adds up each recorded row at its middle on the finest step, 2026-11-30); max buy and max sell the
+ * largest row in coins, each at its own price; candle delta, vol / bp and avg fill read the exchange's candle natively (its volume and taker
+ * buys are in the coin); liq and liq Δ each liquidation's dollars over its reported price; oi chg is the open interest's own change, in the coin
+ * whatever the OI change option. The size boxes keep only dollars, so avg order, avg buy, avg sell and the retail and whale deltas (and cvds)
+ * are converted at the bar's volume-weighted price (`barPrice`: from its rows, else its own coins): an approximation, as close as the bar's
+ * orders are to its average price. delta % is the share of the coin amounts it is written beside (so the two agree in sign); other shares,
+ * ratios, counts and prices stay as they are, and what decides (the imbalance minimum, the retail and whale sizes, the order of the rows) keeps
+ * reading dollars. Nothing in coins is worked out in dollars mode. From a source that sends no coins (before 2026-11-30, `FootprintData.coins`
+ * false) a bar without rows is priced by its candle's typical price; one whose candle the chart's market lacks takes the close of the one before
+ * (within two hours of its end, `barPrice`); one older than the chart's candles (it holds its newest 500) has no figure in coins: a running sum
+ * from the view starts after such bars and is not known from a later one, and with CVD from each day's start the running sums read rows in
+ * coins, as their bars reach back past the candles (`coinRunOf`).
  */
 export type { StatOptions } from '../stat-options.ts';
 export { DEFAULT_STAT_OPTIONS } from '../stat-options.ts';
@@ -112,8 +114,9 @@ export interface StatDef {
    * What of a bar it reads beyond its order statistics, minutes and size-line sums (2026-11-25): `rows`, its price rows; `parts`, each row's
    * markets; `totals`, its bought and sold dollars. The table reads the bars without rows (a week of many markets in one quick answer, as the
    * Flow history does) and the footprint's rows only for a statistic that reads rows or parts, and for `totals` from a source that sends no
-   * dollars without rows (an older server), so one such statistic never holds up the others. In coins a bar without rows is priced by its
-   * candle (`barPrice`), so a running sum from each day's start reads rows there (`readsRows`).
+   * dollars without rows (an older server), so one such statistic never holds up the others. In coins a bar without rows carries its own
+   * coins; from a source that sends none it is priced by its candle (`barPrice`), so a running sum from each day's start reads rows there
+   * (`readsRows`, `coinRunOf`).
    */
   reads?: 'rows' | 'parts' | 'totals';
   /** A running sum (cvd and its retail and whale kinds): with CVD from each day's start, its bars are read from the start of the day the view begins in. */
@@ -195,15 +198,20 @@ function closeBefore(candles: ReadonlyMap<number, CandleRow>, t: number, tfMs: n
   const close = candles.get(starts[at]!)![4];
   return close > 0 ? close : Number.NaN;
 }
+/** Whether a bar without rows carries its coins (`Bar.buyCoin`, `sellCoin`: a source from 2026-11-30 on). */
+const carriesCoins = (bar: Bar): boolean => bar.buyCoin !== undefined && bar.sellCoin !== undefined;
 /**
  * The price a bar's orders are valued at where only their dollars are known (the size boxes): the bar's volume-weighted price from its rows,
- * else its candle's typical price, else, where the chart's market has no candle for it (it traded nothing there: some venues send no empty
- * candles), the close of the candle before it, as the price stood, within `PRICE_CARRY_MS` (review 2026-11-27); NaN where none is known
- * (a bar older than the chart's candles: it holds its newest 500).
+ * else from its own coins (a bar without rows from a source that sends them), else its candle's typical price, else, where the chart's market
+ * has no candle for it (it traded nothing there: some venues send no empty candles), the close of the candle before it, as the price stood,
+ * within `PRICE_CARRY_MS` (review 2026-11-27); NaN where none is known (a bar without coins older than the chart's candles: it holds its
+ * newest 500).
  */
 export function barPrice(input: Pick<StatInput, 'step' | 'candles' | 'tfMs'>, bar: Bar): number {
   const c = barCoins(bar, input.step);
   if (c.buy + c.sell > 0) return c.usd / (c.buy + c.sell);
+  const coins = (bar.buyCoin ?? 0) + (bar.sellCoin ?? 0);
+  if (!bar.rows.length && carriesCoins(bar) && coins > 0 && total(bar) > 0) return total(bar) / coins;
   const k = input.candles.get(bar.t);
   return k && k[3] > 0 ? (k[2] + k[3] + k[4]) / 3 : closeBefore(input.candles, bar.t, input.tfMs ?? 0);
 }
@@ -213,10 +221,14 @@ function inBarUnits(input: StatInput, bar: Bar, usd: number): number | null {
   const p = barPrice(input, bar);
   return p > 0 ? usd / p : null;
 }
-/** A bar's market buys and sells in the input's units: its dollars, or in coins each price row at its middle (a bar without rows: at its candle's typical price). */
+/**
+ * A bar's market buys and sells in the input's units: its dollars, or in coins each price row at its middle (a bar without rows: its own coins,
+ * from a source that sends none its dollars at its candle's typical price).
+ */
 function sidesOf(input: StatInput, bar: Bar): { buy: number; sell: number } | null {
   if (!input.coins) return { buy: bar.buyUsd, sell: bar.sellUsd };
   if (bar.rows.length) { const c = barCoins(bar, input.step); return { buy: c.buy, sell: c.sell }; }
+  if (carriesCoins(bar)) return { buy: bar.buyCoin!, sell: bar.sellCoin! };
   if (!(total(bar) > 0)) return { buy: 0, sell: 0 };
   const p = barPrice(input, bar);
   return p > 0 ? { buy: bar.buyUsd / p, sell: bar.sellUsd / p } : null;
@@ -441,11 +453,11 @@ const running = (values: (number | null)[], restart?: readonly number[]): (numbe
   });
 };
 /**
- * Whether a bar can be written in the input's units: always in dollars; in coins where it has a price (`barPrice`). A running sum treats a
- * bar without one as not known even where its figure is 0 (no whale order that minute): counted as 0 it would start the sum from the view
- * among the bars older than the chart's candles, and the next of them would leave it unknown (review round 5).
+ * Whether a bar can be written in the input's units: always in dollars; in coins where it carries its coins or has a price (`barPrice`). A
+ * running sum treats a bar without one as not known even where its figure is 0 (no whale order that minute): counted as 0 it would start the
+ * sum from the view among the bars older than the chart's candles, and the next of them would leave it unknown (review round 5).
  */
-const priced = (input: StatInput, bar: Bar): boolean => !input.coins || barPrice(input, bar) > 0;
+const priced = (input: StatInput, bar: Bar): boolean => !input.coins || (!bar.rows.length && carriesCoins(bar)) || barPrice(input, bar) > 0;
 /** A bar's delta for a running sum: NaN in coins where it has no price (the sum is then not known). */
 const runDelta = (input: StatInput, bar: Bar): number => priced(input, bar) ? barDelta(input, bar) ?? Number.NaN : Number.NaN;
 /** `sizeDeltaIn` for a running sum: null without statistics (adds nothing), NaN in coins where the bar has no price. */
@@ -645,13 +657,16 @@ const byId = new Map(BAR_STATS.map(def => [def.id, def]));
 /**
  * Whether a statistic is read from the footprint's bars with rows rather than from the bars without (`StatDef.reads`): its rows or their
  * markets always; its bought and sold dollars only where the bars without rows do not carry them (`totals` false: an older source); and a
- * running sum in coins with CVD from each day's start (`coinRun`): its bars from the start of the day reach back past the chart's candles,
- * which price a bar without rows, where rows price each part where it traded (review 2026-11-27).
+ * running sum in coins with CVD from each day's start from a source whose bars without rows carry no coins (`coinRun`): its bars from the
+ * start of the day reach back past the chart's candles, which price such a bar, where rows price each part where it traded (review 2026-11-27).
  */
 export const readsRows = (def: Pick<StatDef, 'reads' | 'running'>, totals: boolean | null, coinRun = false): boolean =>
   def.reads === 'rows' || def.reads === 'parts' || (def.reads === 'totals' && totals === false) || (coinRun && def.running === true);
-/** Whether running sums read rows to be priced (`readsRows`): coins, with CVD from each day's start. */
-export const coinRunOf = (coins: boolean, options: { cvdFrom: string }): boolean => coins && options.cvdFrom === 'day';
+/**
+ * Whether running sums read rows to be priced (`readsRows`): coins, with CVD from each day's start, and bars without rows that carry no coins
+ * (`carried`, `FootprintData.coins`: false from a source before 2026-11-30; not before its first answer, as for `totals`).
+ */
+export const coinRunOf = (coins: boolean, options: { cvdFrom: string }, carried: boolean | null): boolean => coins && options.cvdFrom === 'day' && carried === false;
 export const statDef = (id: string): StatDef | undefined => byId.get(id);
 
 /** The enabled definitions in the configured order, ignoring unknown ids and duplicates. */

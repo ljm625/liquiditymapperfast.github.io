@@ -149,6 +149,9 @@ test('review: one-reading venues claim no change at the shared moments; no marke
   assert.equal(text(lines, 'ls-shared-accounts-binance:BTCUSDT'), 'Binance | one reading');
   assert.match(text(lines, 'ls-shared-accounts-bybit:BTCUSDT')!, /^Bybit \| \+/);
   assert.equal(text(new LsRangeSummary().lines(sel(0, 5), null, true, KEY, NOW, '', true), 'ls-none'), 'None of the open-interest markets is on an exchange that publishes a long/short ratio (Binance, Bybit, OKX, Bitget, Gate).');
+  // The exchanges switched off in the pane: said so, never "reading" or "no market" (nothing of theirs is read).
+  const off = new LsRangeSummary().lines(sel(0, 5), null, true, KEY, NOW, '', true, true);
+  assert.deepEqual(off.map(l => l.key), ['ls-title', 'ls-off']);
   // OKX not readable here: its period is not listed among the readings.
   const mixed = [series('binance:BTCUSDT', pts([0, 0.6], [15, 0.61]), { periodMs: 15 * M }), series('okx:BTC-USDT-SWAP', [], { status: 'serverOnly' })];
   assert.equal(text(new LsRangeSummary().lines(sel(0, 30), held(mixed), true, KEY, NOW), 'ls-status'), 'Long share by venue · readings of 15m');
@@ -204,4 +207,52 @@ test('the key names the market, timeframe, series and markets', () => {
   assert.equal(lsHeldKey({ marketId: 'binance:BTCUSDT', timeframe: '5m', lsMetric: 'accounts' }, ['binance:BTCUSDT', 'bybit:BTCUSDT']), KEY);
   const pop: LsPopulation = 'topPositions';
   assert.notEqual(lsHeldKey({ marketId: 'binance:BTCUSDT', timeframe: '5m', lsMetric: pop }, ['binance:BTCUSDT']), KEY);
+});
+
+/** Hyperliquid's lines as the pane hands them over: wallets unless said, half-hour snapshots. */
+const hlHeld = (lines: { key: string; name: string; points: LsPoint[] }[], o: Partial<NonNullable<LsPaneHeld['hl']>> = {}): NonNullable<LsPaneHeld['hl']> =>
+  ({ unit: 'wallets', fixedSince: null, reading: false, lines: lines.map(l => ({ ...l, periodMs: 30 * M })), ...o });
+const HL_KEY = `${KEY}|groups|wallets`;
+
+test('Hyperliquid\'s groups are summed up in a section of their own: alone with the exchanges off, or after the exchanges\'', () => {
+  const groups = [
+    { key: 'pos', name: '+PnL', points: pts([0, 0.40], [30, 0.44], [60, 0.46]) },
+    { key: 'all', name: 'Everyone', points: pts([0, 0.65], [30, 0.65], [60, 0.66]) },
+    { key: 'neg', name: '\u2212PnL', points: pts([0, 0.80], [30, 0.78], [60, 0.75]) },
+  ];
+  // The exchanges off: no market of theirs, Hyperliquid's lines alone (settled two periods after the selection).
+  const alone: LsPaneHeld = { key: HL_KEY, tf: '5m', tfMs: 5 * M, ids: [], series: [], asked: null, loading: false, replayAt: null, hl: hlHeld(groups) };
+  const lines = new LsRangeSummary().lines(sel(0, 90), alone, true, HL_KEY, T + 200 * M, '', true, true);
+  const keys = lines.map(l => l.key);
+  assert.ok(keys.includes('ls-off'), 'the exchanges are said to be off');
+  assert.ok(!keys.includes('ls-status'), 'no "long share by venue" with no venue');
+  assert.equal(text(lines, 'h-ls-hl'), 'Hyperliquid, by wallets');
+  assert.match(text(lines, 'ls-hl-rows')!, /each group's own snapshots.* · readings of 30m$/);
+  assert.equal(text(lines, 'ls-hl:pos'), '+PnL | +6.0 pp | 40.0% \u2192 46.0%');
+  assert.equal(text(lines, 'ls-hl:neg'), '\u2212PnL | \u22125.0 pp | 80.0% \u2192 75.0%');
+  assert.equal(lines.find(l => l.key === 'ls-hl:all')!.mark, 'hyperliquid:BTC');
+  assert.deepEqual(lines.find(l => l.key === 'ls-grid-hl')!.grid!.map(g => g.label), ['+PnL', 'Everyone', '\u2212PnL']);
+  assert.ok(!keys.includes('ls-accounts') && !keys.includes('ls-positions'), 'the exchanges\' notes only with exchanges');
+  // Settled with no exchange asked: worked out once the snapshots are out and nothing is being read.
+  assert.equal(lsStretch(alone, sel(0, 90), T + 200 * M).settled, true);
+  assert.equal(lsStretch({ ...alone, hl: hlHeld(groups, { reading: true }) }, sel(0, 90), T + 200 * M).settled, false, 'a file still being read');
+  // Being read is said; the fixed groups say when their wallets were fixed; dollars are said in the heading.
+  const reading = new LsRangeSummary().lines(sel(0, 90), { ...alone, hl: hlHeld(groups, { reading: true }) }, true, HL_KEY, T + 200 * M, '', true, true);
+  assert.equal(text(reading, 'ls-hl-reading'), 'Hyperliquid\'s snapshots are still being read.');
+  const fixed = new LsRangeSummary().lines(sel(0, 90), { ...alone, hl: hlHeld(groups, { fixedSince: T - 60 * M, unit: 'usd' }) }, true, HL_KEY, T + 200 * M, '', true, true);
+  assert.equal(text(fixed, 'h-ls-hl'), 'Hyperliquid, by dollars');
+  assert.match(text(fixed, 'ls-hl-fixed')!, /^Wallets fixed at /);
+  // Beside the exchanges: their sections first, then Hyperliquid's.
+  const two = [series('binance:BTCUSDT', pts([0, 0.6], [5, 0.62])), series('bybit:BTCUSDT', pts([0, 0.55], [5, 0.57]))];
+  const both = new LsRangeSummary().lines(sel(0, 10), { ...held(two), key: HL_KEY, hl: hlHeld(groups) }, true, HL_KEY, NOW);
+  const order = both.map(l => l.key);
+  assert.ok(order.indexOf('h-ls-accounts') >= 0 && order.indexOf('h-ls-accounts') < order.indexOf('h-ls-hl'));
+  assert.ok(!order.includes('ls-off'));
+  // Nothing of either family: the exchanges' reason alone.
+  assert.deepEqual(new LsRangeSummary().lines(sel(0, 5), null, true, KEY, NOW, '', true, true).map(l => l.key), ['ls-title', 'ls-off']);
+});
+
+test('the key names Hyperliquid\'s split and count where the state has them', () => {
+  assert.equal(lsHeldKey({ marketId: 'binance:BTCUSDT', timeframe: '5m', lsMetric: 'accounts', lsHl: 'groups', lsHlUnit: 'wallets' }, ['binance:BTCUSDT', 'bybit:BTCUSDT']), HL_KEY);
+  assert.notEqual(lsHeldKey({ marketId: 'binance:BTCUSDT', timeframe: '5m', lsMetric: 'accounts', lsHl: 'pnl', lsHlUnit: 'wallets' }, ['binance:BTCUSDT', 'bybit:BTCUSDT']), HL_KEY);
 });

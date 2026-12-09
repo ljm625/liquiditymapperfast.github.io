@@ -8,7 +8,7 @@ import { venueLabel } from '../venues.ts';
 import { clock, price as fmtPrice, spanClock, usd } from '../format.ts';
 import { t, tn } from '../i18n.ts';
 import { MINUTE, type RangeSelection } from './selection.ts';
-import type { CandleRow, OiBar } from '../store.ts';
+import type { CandleRow, OiBar } from '../types.ts';
 import { TIMEFRAMES } from '../../shared/series.ts';
 import { amount, coinsAt, inCoins, signedAmount } from '../units.ts';
 
@@ -94,8 +94,10 @@ export interface RangeLine {
    * -1..1 of the longest), and its value, with an optional note under it (`cells` label, value, note). `grid`: tiles two to a row (one
    * where the panel is narrow), each a label and its figure (`grid`).
    */
-  kind: 'title' | 'heading' | 'stat' | 'split' | 'row' | 'note' | 'profile' | 'stack' | 'signed' | 'grid';
+  kind: 'title' | 'heading' | 'stat' | 'split' | 'row' | 'note' | 'profile' | 'stack' | 'signed' | 'grid' | 'node';
   cells: string[];
+  /** A part of the panel that draws itself (`node`): its element, kept by whoever made it. */
+  node?: HTMLElement;
   /** A stack's parts. */
   parts?: StackPart[];
   /** A signed bar's length and side, -1..1; `null`: no bar (no change to draw), the zero line left out too. */

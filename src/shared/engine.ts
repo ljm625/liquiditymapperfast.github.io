@@ -69,7 +69,7 @@ export interface EngineTick {
   prices: Record<string, number>;
   candles: Record<string, LiveCandle>;
 }
-export interface FootprintAnswer { step: number; fine: number; bars: ReturnType<FootprintRecorder['query']>['bars']; from: number; venues?: string[]; /** A `sums` answer whose bars carry their bought and sold dollars. */ totals?: true }
+export interface FootprintAnswer { step: number; fine: number; bars: ReturnType<FootprintRecorder['query']>['bars']; from: number; venues?: string[]; /** A `sums` answer whose bars carry their bought and sold dollars. */ totals?: true; /** A `sums` answer whose bars carry their bought and sold coins too (`buyCoin`, `sellCoin`). */ coins?: true }
 
 /** One open-interest reading as it is kept: the venue's perpetual, when it was read, its coins and (an inverse market) its own USD. */
 /**
@@ -795,15 +795,30 @@ export class Engine {
 
   /**
    * Open interest bars: the venue's own history where it has one a page can read (`OI_PAGE_VENUES`: OKX's was asked on every refresh and
-   * refused by the browser every time), and the readings taken while the page was open.
+   * refused by the browser every time), and the readings taken while the page was open. Where the in-memory minute recordings already cover
+   * `[from, to]` continuously, skip external exchange pagination altogether (0 ms); where they cover the recent suffix, fetch only the
+   * missing older slice up to where recordings begin.
    */
   /** `usd`: an inverse market's own USD in place of its coins (the samples that have one; its history, in coins, is left out). */
   async oi(instrumentId: string, tfMs: number, from: number, to: number, usd = false): Promise<OiBar[]> {
-    const venue = venueOf(instrumentId), key = `${instrumentId}|${tfMs}|${from}|${to}`, cached = this.#oiCache.get(key), now = this.#now();
+    const venue = venueOf(instrumentId), now = this.#now();
+    const allLive = this.#oiLive.get(venue) ?? [];
+    const live = allLive.filter(sample => Number(sample.observationTimestamp) >= from);
+    const need = oiFetchRange(allLive, from, to, tfMs, now);
     let stored: Promise<OiRow[]>;
-    if (cached && now - cached.at < OI_CACHE_MS) stored = cached.rows;
-    else { const listing = this.#listing(instrumentId); stored = listing && OI_PAGE_VENUES.includes(venue) ? fetchOiHistory(instrumentId, tfMs, from, to, this.#get, listing).catch(() => []) : Promise.resolve([]); this.#oiCache.set(key, { at: now, rows: stored }); if (this.#oiCache.size > 20) this.#oiCache.delete(this.#oiCache.keys().next().value!); }
-    const live = (this.#oiLive.get(venue) ?? []).filter(sample => Number(sample.observationTimestamp) >= from);
+    if (!need) {
+      stored = Promise.resolve([]);
+    } else {
+      const q = Math.max(tfMs, 60_000), cacheTo = Math.ceil(need.to / q) * q;
+      const key = `${instrumentId}|${tfMs}|${need.from}|${cacheTo}`, cached = this.#oiCache.get(key);
+      if (cached && now - cached.at < OI_CACHE_MS) stored = cached.rows;
+      else {
+        const listing = this.#listing(instrumentId);
+        stored = listing && OI_PAGE_VENUES.includes(venue) ? fetchOiHistory(instrumentId, tfMs, need.from, need.to, this.#get, listing).catch(() => []) : Promise.resolve([]);
+        this.#oiCache.set(key, { at: now, rows: stored });
+        if (this.#oiCache.size > 20) this.#oiCache.delete(this.#oiCache.keys().next().value!);
+      }
+    }
     return usd ? oiBars(quoteRows(await stored), quoteRows(live), tfMs) : oiBars(await stored, live, tfMs);
   }
 
@@ -882,4 +897,32 @@ export class Engine {
       void this.#ping(ask.url, ask.init).then(ok => { probe.ok = ok; }, () => { probe.ok = false; }).finally(() => { probe.pending = false; this.#lastStatus = ''; });
     }
   }
+}
+
+/**
+ * The sub-range of `[from, to]` that external exchange OI history (`fetchOiHistory`) still needs to fetch, given the venue's in-memory
+ * minute recordings (`live`, sorted ascending). The histories hold a reading every five minutes at their finest, so a gap they could fill (over
+ * `maxGap`) is one. When `live` already covers `[from, min(to, now)]` without such a gap,
+ * returns `null` (0 ms, no HTTP call). When `live` covers a continuous suffix `[covFrom, min(to, now)]`, clamps `to` to `covFrom` plus
+ * one overlap step so exchange pagination only fetches the missing older slice.
+ */
+export function oiFetchRange(live: readonly OiRow[], from: number, to: number, tfMs: number, now: number): { from: number; to: number } | null {
+  if (!(to > from) || live.length < 2) return { from, to };
+  const maxGap = 6 * 60_000, targetTo = Math.min(to, now);
+  let last = live.length - 1;
+  while (last >= 0 && Number(live[last]!.observationTimestamp) > to + maxGap) last--;
+  if (last < 1) return { from, to };
+  let cur = Number(live[last]!.observationTimestamp);
+  if (cur < targetTo - maxGap) return { from, to };
+  let covFrom = cur, gap = false;
+  for (let i = last - 1; i >= 0; i--) {
+    const t = Number(live[i]!.observationTimestamp);
+    if (cur - t > maxGap) { gap = true; break; }
+    covFrom = cur = t;
+    if (covFrom <= from) break;
+  }
+  const slack = Math.max(tfMs, 5 * 60_000);
+  if (covFrom <= from + (gap ? 60_000 : slack)) return null;
+  const fetchTo = Math.min(to, covFrom + slack);
+  return fetchTo > from ? { from, to: fetchTo } : null;
 }

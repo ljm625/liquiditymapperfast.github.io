@@ -18,8 +18,7 @@ export function holdPanelControl<T extends Pick<LevelsControl, 'destroy'>>(contr
 export function releaseLiqLevelPanel(): void { held?.destroy(); held = null; }
 
 /**
- * The Liquidation levels panel: its first row switches them on and off, the second their own column beside the profile column; then the levels
- * control, the one the column's button opens (what they show: liquidations, stops, take profits, and whose); then why nothing shows where
+ * The Liquidation levels panel: its first row switches them on and off; then the levels control, the one the column's button opens (what they show: liquidations, stops, take profits, and whose); then why nothing shows where
  * they cannot, and which snapshot is on the map and whose it is.
  */
 export function buildLiqLevelPanel(store: Store, tools: HTMLElement, body: HTMLElement, rebuild: () => void, source: LiqLevelsSource | null): void {
@@ -32,7 +31,6 @@ export function buildLiqLevelPanel(store: Store, tools: HTMLElement, body: HTMLE
   control.root.classList.add('lv-in-panel');
   body.append(
     switchRow(t('Show liquidation levels'), HELP.liqLevels.tip, s.on, on => set({ on }, true)),
-    switchRow(t('Liquidation column'), t('A column of its own beside the profile column: in each row what still stands of the liquidation levels, and a curve of everything from the price out to each price, read where you point on a computer.'), s.column, column => set({ column })),
     switchRow(t('Fixed liquidation levels'), t('Keep the strongest price levels in the chart stripe at the same prices when zooming.'), s.fixed === true, fixed => set({ fixed })),
     control.root,
   );

@@ -32,7 +32,7 @@ function measuringCanvas(): { g: CanvasRenderingContext2D; texts: Written[] } {
   }) as unknown as CanvasRenderingContext2D;
   return { g, texts };
 }
-const theme = { bg: '#fff', panel: '#fff', text: '#000', muted: '#777', line: '#ddd', bid: '#00f', ask: '#f60', ui: '#26f', dark: false, lut: new Uint8Array(1024) };
+const theme = { bg: '#fff', panel: '#fff', text: '#000', muted: '#777', line: '#ddd', bid: '#00f', ask: '#f60', ui: '#26f', plus: '#8a3ffc', dark: false, lut: new Uint8Array(1024) };
 
 test('the Mirror picture says what the profile box says: the heavier side by its price side, about even, only one side', () => {
   const th = { ask: 'ask', bid: 'bid', text: 'text', muted: 'muted' };

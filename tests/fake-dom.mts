@@ -32,7 +32,7 @@ export class FakeElement {
   parent: FakeElement | null = null;
   attrs = new Map<string, string>();
   dataset: Record<string, string> = {};
-  style: Record<string, string> = {};
+  style: Record<string, string> = Object.defineProperty({}, 'setProperty', { value(this: Record<string, string>, name: string, value: string) { this[name] = value; } });
   className = '';
   hidden = false;
   disabled = false;

@@ -11,20 +11,24 @@ import { currentCoin, switchCoin } from '../coin.ts';
 import { BTC } from '../../shared/coins.ts';
 import { niceStep } from '../view.ts';
 import { measureInfoBox, paintInfoBox } from '../infobox.ts';
-import { binsIn, dollarPriceOf, levelsInCoins, liqProfile, partsSaid, standingBelow, standingSaid, TAKE_DASH, type LiqLevels, type LiqProfile, type LiqSet, type LiqStanding } from '../liq-levels.ts';
-import { curveOf, groupName, groupTitle, heldBack, kindName, kindTitle, liveAsk, narrowView, plusOn, takesBeside, viewKey, type LiqPair, type LiqView } from '../liq-view.ts';
-import { liqNote, liqRatioWords, liqWhy, narrowFor, narrowNote, ordersAbsent, sideTitle, snapshotGap, splitName } from '../liq-words.ts';
-import { LADDER_GAP, LADDER_STRIP_W, ladderColumns, ladderColumnsFit, stripAlpha } from '../liq-split.ts';
-import { probeBoxLines, probeColumnsLines, probeWrap, type ProbeFacts } from '../liq-box.ts';
+import { binsIn, dollarPriceOf, liqProfile, standingBelow, standingSaid, TAKE_DASH, type LiqLevels, type LiqProfile, type LiqSet, type LiqStanding } from '../liq-levels.ts';
+import { compareLocked, curveOf, groupName, groupTitle, heldBack, kindName, kindTitle, liveAsk, lockedNote, narrowView, pairOf, plusOn, takesBeside, viewKey, type LiqPair, type LiqView } from '../liq-view.ts';
+import { liqNote, liqRatioWords, liqWhy, narrowFor, narrowNote, ordersAbsent, sideTitle, snapshotGap, splitName, tpRatioWords } from '../liq-words.ts';
+import { LADDER_GAP, bandQuantiles, columnRatioBadge, gatedBandStyle, ladderColumns, ladderColumnsFit } from '../liq-split.ts';
+import { phoneProbeFacts, probeBoxLines, probeColumnsLines, probeWrap, type ProbeFacts } from '../liq-box.ts';
 import { groupStep, keptSplitNote, lastOnTip } from '../levels-control.ts';
 import { traderSplit, type LiqSplit } from '../liq-url.ts';
-import { chipState, paidCell, paidChip, phoneColumns, phoneSplit, pressWhat, pressWho, WHAT_CHIPS, WHO_CELLS, type ChipPress, type WhatChip, type WhoCell } from '../liq-chips.ts';
+import { chipState, isGroupCell, lockedCell, paidChip, phoneColumns, phoneSplit, pressWhat, pressWho, WHAT_CHIPS, WHO_CELLS, type ChipPress, type WhatChip, type WhoCell } from '../liq-chips.ts';
 import { togglePlus } from '../plus/panel.ts';
 import { PLUS_NAME } from '../plus/name.ts';
 import { pixelRatio, sharpens } from '../pixel-ratio.ts';
 
-/** How far either side of the price the ladder reaches: the chips under the summary. */
-const RANGES = [0.01, 0.025, 0.05, 0.1] as const;
+/**
+ * How far either side of the price the ladder reaches: the chips under the summary. The widest is as far as the levels service keeps (its
+ * bins run 25 % either side of the snapshot's mark; Karl, 2026-12-04: the ladder stopped at 10 % of the 25 % saved).
+ */
+const LEVELS_REACH = 0.25;
+const RANGES = [0.01, 0.025, 0.05, 0.1, LEVELS_REACH] as const;
 const RANGE_KEY = 'hlm-liq-range';
 /** The price axis on the right, the room above and below the outermost row, and the height a row aims for (px). */
 const AXIS = 60, PAD = 12, ROW_PX = 4;
@@ -39,7 +43,7 @@ const MIN_PAINT = 80;
 /** The fewest ms between two drawings: the price ticks many times a second, the levels change every half hour. */
 const PAINT_MS = 200;
 /** How far from the price the milestones are marked, as fractions: those that fit the range and stand apart. */
-const MILESTONES = [0.0025, 0.005, 0.01, 0.02, 0.03, 0.05, 0.075, 0.1];
+const MILESTONES = [0.0025, 0.005, 0.01, 0.02, 0.03, 0.05, 0.075, 0.1, 0.15, 0.2, 0.25];
 const NUM_FONT = '10.5px ui-monospace, SFMono-Regular, Menlo, monospace';
 const SANS = 'ui-sans-serif, system-ui, sans-serif';
 
@@ -59,6 +63,7 @@ function cellName(cell: WhoCell): string {
     case 'all': case 'profitable': case 'losing': return groupName(cell);
     case 'groups': return splitName('groups');
     case 'pnl': return splitName('pnl');
+    case 'groupsLosing': return splitName('groupsLosing');
     case 'cohorts': return t('All three');
   }
 }
@@ -68,7 +73,7 @@ function cellTip(cell: WhoCell): string {
     case 'all': return t('All traders');
     case 'profitable': return t('+PnL traders: the wallets in HyperTracker\'s four cohorts with a positive all-time perp profit.');
     case 'losing': return groupTitle('losing');
-    case 'groups': case 'pnl': case 'cohorts': return splitName(cell);
+    case 'groups': case 'pnl': case 'cohorts': case 'groupsLosing': return splitName(cell);
   }
 }
 /** What a button of the kinds' row says: short words (its tip has the long ones). */
@@ -113,6 +118,14 @@ export class LiqPane {
   /** Whose levels the verdict weighs where the columns under it are others (everyone's, over groups that add up to it). */
   #whose = el('span', { class: 'liq-whose' });
   #summary: HTMLElement;
+  /** Plus TP summary row: below-price buy TPs vs above-price sell TPs on a dashed bar with their own inline dominance multiplier. */
+  #tpLongUsd = el('b', { class: 'liq-tp-usd long' });
+  #tpShortUsd = el('b', { class: 'liq-tp-usd short' });
+  #tpBalanceLong = el('i', { class: 'long' });
+  #tpBalanceShort = el('i', { class: 'short' });
+  #tpRatio = el('span', { class: 'liq-ratio' });
+  #tpSummary: HTMLElement;
+  #sums: HTMLElement;
   #ranges = el('div', { class: 'seg liq-range', role: 'group', ariaLabel: t('Range') });
   #body = el('div', { class: 'liq-body' });
   #canvas = el('canvas');
@@ -125,6 +138,14 @@ export class LiqPane {
   #cells = new Map<WhoCell, HTMLButtonElement>();
   #chips = new Map<WhatChip, HTMLButtonElement>();
   #flash = el('p', { class: 'liq-flash', hidden: true });
+  /**
+   * Under the tiers' comparison lock one key stands in place of the four splits of traders (Karl, 2026-12-07: four locked buttons took the
+   * ladder's room and made the page look half locked): it opens what Plus adds, whose picture shows those four views.
+   */
+  #door = el('button', { type: 'button', class: 'liq-door', hidden: true }, el('span', { class: 'liq-btn-label', textContent: t('Trader groups side by side') }),
+    el('span', { class: 'plus-tag', textContent: PLUS_NAME }), el('i', { class: 'liq-door-go', ariaHidden: 'true' }));
+  /** Whose levels: the cells, and under the lock the key to the rest. */
+  #groups = el('div', { class: 'liq-groups' });
   /** The kinds: Liq, Stops and TP switches, the Liq | Stops chip and the help. */
   #what = el('div', { class: 'liq-what', role: 'group', ariaLabel: t('Levels') });
   /** The kinds' words, each measured against its button (`#fitWhat`). */
@@ -150,6 +171,8 @@ export class LiqPane {
   #probe: number | null = null;
   /** The price the ladder was last drawn around, and its scale, for the finger. */
   #frame: { price: number; span: number } | null = null;
+  /** Where the snapshot's levels end (its mark ± `LEVELS_REACH`), for the frame being drawn: past it nothing is known, not nothing there. */
+  #reach: { lo: number; hi: number } | null = null;
   /** The range chips and the summary's verdict, a row of their own: the range stays in reach while the summary waits for its set. */
   #meta: HTMLElement;
   /** What the columns fall back to where the ladder is too narrow for the choice, said by the buttons that chose it. */
@@ -173,17 +196,19 @@ export class LiqPane {
         el('span', { class: 'liq-btn-label', textContent: cellName(cell) }), el('span', { class: 'plus-tag locked liq-lock', textContent: PLUS_NAME, hidden: true }));
       button.dataset.cell = cell;
       button.addEventListener('click', () => this.#press(pressWho(this.store.state.liqLevels, cell, plusOn()), button));
-      // Arrow keys move the choice along the six (a radio group: one tab stop), round at either end, where it can be chosen.
+      // Arrow keys move the choice along the seven (a radio group: one tab stop), round at either end, where it can be chosen.
       button.addEventListener('keydown', event => {
-        const at = chipState(this.store.state.liqLevels, plusOn()).who, next = groupStep(WHO_CELLS as never, at as never, event.key) as WhoCell | null;
+        const at = chipState(this.store.state.liqLevels, plusOn()).who, next = groupStep(compareLocked() ? WHO_CELLS.filter(isGroupCell) : WHO_CELLS, at, event.key);
         if (next === null) return;
         event.preventDefault();
         const r = pressWho(this.store.state.liqLevels, next, plusOn());
+        // A Plus choice without Plus opens nothing from the keys.
         if (typeof r === 'object') this.#press(r, button);
         this.#cells.get(next)?.focus();
       });
       who.append(button); this.#cells.set(cell, button);
     }
+    this.#groups.append(who, this.#door);
     const what = this.#what;
     for (const chip of WHAT_CHIPS) {
       const label = el('span', { class: 'liq-btn-label', textContent: chipName(chip) });
@@ -198,12 +223,20 @@ export class LiqPane {
     this.#summary = el('div', { class: 'liq-sum' },
       el('div', { class: 'liq-side long' }, this.#longLabel, this.#longUsd),
       el('div', { class: 'liq-balance', ariaHidden: 'true' }, this.#balanceLong, this.#balanceShort),
-      el('div', { class: 'liq-side short' }, this.#shortLabel, this.#shortUsd));
-    this.#meta = el('div', { class: 'liq-meta' }, this.#ranges, el('span', { class: 'liq-verdict' }, this.#within, this.#whose, this.#ratio));
+      el('div', { class: 'liq-side short' }, this.#shortLabel, this.#shortUsd),
+      this.#ratio);
+    this.#tpSummary = el('div', { class: 'liq-sum liq-sum-tp takes', hidden: true },
+      el('div', { class: 'liq-side long' }, el('small', { textContent: `${t('TP')} ${t('Bids')}` }), this.#tpLongUsd),
+      el('div', { class: 'liq-balance', ariaHidden: 'true' }, this.#tpBalanceLong, this.#tpBalanceShort),
+      el('div', { class: 'liq-side short' }, el('small', { textContent: `${t('TP')} ${t('Asks')}` }), this.#tpShortUsd),
+      this.#tpRatio);
+    this.#sums = el('div', { class: 'liq-sums' }, this.#summary, this.#tpSummary);
+    this.#meta = el('div', { class: 'liq-meta' }, this.#ranges, el('span', { class: 'liq-verdict' }, this.#within, this.#whose));
     this.#body.append(this.#canvas, this.#pulse);
-    this.root.append(head, el('div', { class: 'liq-ctl' }, who, what, this.#note, this.#flash), this.#summary, this.#meta, this.#body, this.#foot, this.#other);
+    this.#door.addEventListener('click', () => { togglePlus(this.#door); });
+    this.root.append(head, el('div', { class: 'liq-ctl' }, this.#groups, what, this.#note, this.#flash), this.#sums, this.#meta, this.#body, this.#foot, this.#other);
     // Until the first drawing has numbers to put in them (a reason shows meanwhile).
-    this.#summary.hidden = true; this.#pulse.hidden = true;
+    this.#summary.hidden = true; this.#tpSummary.hidden = true; this.#pulse.hidden = true;
     // Another coin than BTC has no levels to choose among, so none of the buttons: the reason and the way to BTC's levels (Karl, 2026-11-30:
     // the buttons stood live-looking over "BTC only for now"). The coin is the page's for its whole life: choosing another loads it again.
     if (currentCoin().coin !== BTC.coin) {
@@ -225,7 +258,8 @@ export class LiqPane {
     document.addEventListener('visibilitychange', () => { if (!document.hidden && this.#shown) this.#tick(); });
   }
 
-  setPalette(name: string): void { this.#palette = paletteOf(name); this.invalidate(); }
+  /** Another theme may bring another frame, whose face and edges are wider: the kinds' words are measured again. */
+  setPalette(name: string): void { this.#palette = paletteOf(name); this.#fitWhat(true); this.#fitRow(); this.invalidate(); }
 
   /** The price the ladder was last drawn around (its axis's centre), or null while it draws nothing. */
   get framePrice(): number | null { return this.#frame?.price ?? null; }
@@ -248,7 +282,7 @@ export class LiqPane {
 
   /** A button pressed: its change applied and drawn in this frame (never after the price's pacing), the Plus panel, or why nothing changed. */
   #press(r: ChipPress, from: HTMLElement): void {
-    if (r === 'plus') { togglePlus(from); return; }
+    if (r === 'plus' || r === 'compare') { togglePlus(from); return; }
     if (r === 'last') { this.#say(lastOnTip()); return; }
     const member = plusOn(), before = chipState(this.store.state.liqLevels, member).kindsSplit;
     window.clearTimeout(this.#flashTimer); this.#flash.hidden = true;
@@ -267,12 +301,14 @@ export class LiqPane {
 
   /** The buttons as the choice and the membership are: the lit cell, each kind's switch, a split kept while a kind it needs is off, the locks. */
   #syncChips(): void {
-    const member = plusOn(), state = chipState(this.store.state.liqLevels, member);
-    const key = `${member}|${state.who}|${state.kinds.liq}${state.kinds.stops}${state.kinds.takes}|${state.kindsSplit}`;
+    const member = plusOn(), shut = compareLocked(), state = chipState(this.store.state.liqLevels, member, shut);
+    const key = `${member}|${shut}|${state.who}|${state.kinds.liq}${state.kinds.stops}${state.kinds.takes}|${state.kindsSplit}`;
     if (key === this.#chipKey) return;
     this.#chipKey = key;
+    this.#door.hidden = !shut; this.#groups.classList.toggle('gated', shut);
     for (const [cell, button] of this.#cells) {
-      const on = state.who === cell, locked = !member && paidCell(cell);
+      const on = state.who === cell, locked = lockedCell(cell, member, shut);
+      button.hidden = shut && !isGroupCell(cell);
       button.classList.toggle('on', on); button.classList.toggle('locked', locked);
       button.setAttribute('aria-checked', String(on)); button.tabIndex = on ? 0 : -1;
       button.setAttribute('aria-label', locked ? t('{name}, Plus required', { name: cellName(cell) }) : cellName(cell));
@@ -407,7 +443,7 @@ export class LiqPane {
     if (ladderColumnsFit(plotW, cols.length)) return { cols, note: '' };
     const pair: Pick<LiqPair, 'split'> = { split: split === 'none' ? 'groups' : split };
     if (cols.length === 3 && ladderColumnsFit(plotW, 2)) return { cols: cols.slice(1), note: narrowNote(splitName('pnl')) };
-    const first = cols[0]!, one: LiqView = split === 'kinds' ? narrowView({ split: 'kinds', left: first, right: cols[1]! }) : { liq: first.liq, stops: first.stops, takes: first.takes, group: 'all' };
+    const first = cols[0]!, one: LiqView = split === 'kinds' ? narrowView(pairOf('kinds', [first, cols[1]!])) : { liq: first.liq, stops: first.stops, takes: first.takes, group: 'all' };
     return { cols: [one], note: narrowFor(pair) };
   }
 
@@ -442,19 +478,21 @@ export class LiqPane {
     this.#syncChips();
     const split = phoneSplit(state.liqLevels, member), fit = this.#fit(phoneColumns(state.liqLevels, member), split, W - AXIS);
     this.#syncHead(fit.cols[0]!, split);
-    // What the view draws besides what the buttons say: a fallback where the columns do not fit, and take profits beside the levels, whose
-    // dashed profile stands on a scale of their own (wider than the levels' though smaller: −PnL's $26M of them beside its $24M of shorts).
-    const notes = [fit.note, ...(fit.cols.some(v => takesBeside(v)) ? [t('Take profits are dashed, on a scale of their own.')] : [])];
-    if (fit.cols.length > 1) { this.#paintColumns(ctx, p, fit.cols, split, asked.right, W, H, notes); return; }
-    this.#setNote(notes);
+    // What the view draws besides what the buttons say: a fallback where the columns do not fit, and take profits' own-scale note while the
+    // dedicated Plus TP summary bar is not already showing (once the dashed TP bar sits under the main bar, reclaiming the note's row keeps net
+    // header height flat on phones).
+    // A saved split of traders drawn as its left group (the tiers' comparison lock) says so, quietly, as a fallback does.
+    const lockSaid = lockedNote(state.liqLevels) ?? '';
+    const takeNote = fit.cols.some(v => takesBeside(v)) ? t('Take profits are dashed, on a scale of their own.') : '';
+    if (fit.cols.length > 1) { this.#paintColumns(ctx, p, fit.cols, split, asked.right, W, H, [fit.note, lockSaid], takeNote); return; }
     const view = fit.cols[0]!, one = this.#setOf(view, asked.right), levels = one.levels;
     const why = replaying() ? t('Liquidation levels show the live market only.') : src.state === 'other-coin' ? t('Liquidation levels are for BTC only for now.')
       : !levels || one.state !== 'ready' ? liqWhy(one, one.asOfs().liq) || t('Liquidation levels are loading.') : '';
     const s = why ? null : one.standing();
-    if (!s || !levels) { this.#empty(why || t('Liquidation levels are loading.')); return; }
+    if (!s || !levels) { this.#setNote([fit.note, lockSaid, takeNote]); this.#empty(why || t('Liquidation levels are loading.')); return; }
     // The price from the chart, else from the levels.
     const live = dollarPriceOf(state), price = live > 0 ? live : src.lastPriceOf(levels);
-    if (!(price > 0)) { this.#empty(t('Liquidation levels are loading.')); return; }
+    if (!(price > 0)) { this.#setNote([fit.note, lockSaid, takeNote]); this.#empty(t('Liquidation levels are loading.')); return; }
     this.#pulse.hidden = false;
 
     const span = price * this.#range, mid = H / 2, half = H / 2 - PAD, xR = W - AXIS, plotW = xR;
@@ -464,15 +502,20 @@ export class LiqPane {
     // The take profits, where shown beside the curve: a dashed line of their own, on their own scale (never added to the levels).
     const ts = src.takesStateOf(view) === 'ready' ? src.takesStandingOf(view) : null, tprof = ts ? liqProfile(ts, step, lo, hi, price) : null;
     this.#frame = { price, span };
-    const note = { src: this.#noteSrc(one, view), view };
-    this.#paintSummary(s, levels, price, lo, hi, view, note);
-    this.#paintGrid(ctx, p, price, lo, hi, span, yOf, xR, W);
     const alone = levels.kind === 'takes';
+    this.#setNote([fit.note, lockSaid, ...(member && !alone && ts ? [] : [takeNote])]);
+    const note = { src: this.#noteSrc(one, view), view };
+    const quant = bandQuantiles([prof]);
+    this.#paintSummary(s, levels, price, lo, hi, view, note, false, ts);
+    this.#paintGrid(ctx, p, price, lo, hi, span, yOf, xR, W);
+    this.#paintReach(ctx, p, levels.mark, lo, hi, yOf, 0, xR);
+    this.#paintStrip(ctx, p, prof, step, yOf, 0, xR, H, quant, alone, false);
     this.#paintMountains(ctx, p, prof, step, price, yOf, xR, plotW, mid, undefined, alone);
     if (tprof) this.#paintMountains(ctx, p, tprof, step, price, yOf, xR, plotW * 0.92, mid, undefined, true, true);
     const keep = tprof && ts ? this.#paintTakesTotals(ctx, p, ts, price, lo, hi, 0, xR, H) : [];
     const placed = this.#paintMilestones(ctx, p, s, price, yOf, plotW, 0, keep, alone);
-    this.#paintBars(ctx, p, prof, step, levels, yOf, xR, plotW, H, placed, undefined, 0, s, 3, 0.6, alone);
+    this.#paintBars(ctx, p, prof, step, levels, yOf, xR, plotW, H, placed, undefined, 0, s, 3, Math.min(0.28, 160 / Math.max(plotW, 1)), alone);
+    this.#paintAxisPeaks(ctx, p, [{ prof, alone }], step, yOf, xR, mid, H);
     this.#paintPrice(ctx, p, price, mid, xR, W);
     if (this.#probe !== null) {
       // The box on the side away from the finger's line, so the line and its bars stay in sight.
@@ -499,7 +542,7 @@ export class LiqPane {
     this.#note.hidden = !text;
   }
 
-  #paintColumns(ctx: CanvasRenderingContext2D, p: Palette, views: readonly LiqView[], split: LiqSplit, right: LiqView | null, W: number, H: number, notes: readonly string[] = []): void {
+  #paintColumns(ctx: CanvasRenderingContext2D, p: Palette, views: readonly LiqView[], split: LiqSplit, right: LiqView | null, W: number, H: number, notes: readonly string[] = [], takeNote = ''): void {
     const src = this.hub.liqLevels, state = this.store.state, xR = W - AXIS, mid = H / 2, half = H / 2 - PAD, n = views.length;
     const trader = traderSplit(split), names = views.map(v => split === 'kinds' ? kindName(v.liq ? 'liq' : 'stops') : groupName(v.group));
     const whyOf = (set: LiqSet): string => replaying() ? t('Liquidation levels show the live market only.') : src.state === 'other-coin' ? t('Liquidation levels are for BTC only for now.')
@@ -517,7 +560,7 @@ export class LiqPane {
     if (cols.every(c => !c.s) && !sumS) { this.#setNote(notes); this.#empty(cols[0]!.why || t('Liquidation levels are loading.')); return; }
     const standing = cols.find(c => c.s)?.set.levels ?? sum.levels;
     const live = dollarPriceOf(state), price = live > 0 ? live : src.lastPriceOf(standing);
-    if (!(price > 0)) { this.#empty(t('Liquidation levels are loading.')); return; }
+    if (!(price > 0)) { this.#setNote([...notes, takeNote]); this.#empty(t('Liquidation levels are loading.')); return; }
     this.#pulse.hidden = false;
     const span = price * this.#range, lo = price - span, hi = price + span, step = niceStep(2 * span, Math.max(24, (H - 2 * PAD) / ROW_PX));
     const yOf = (pr: number): number => mid - (pr - price) / span * half;
@@ -530,15 +573,15 @@ export class LiqPane {
     const drawn = [...new Map([...cols.map(c => c.set), ...(sumS ? [sum] : [])].map(set => [set, set] as const)).values()];
     const said = sum.ordersAbsent() ? sum.view.group : null, missing = [...new Set(drawn.filter(set => set.ordersAbsent()).map(set => set.view.group))].filter(group => group !== said);
     const gap = trader ? snapshotGap(drawn) : '';
-    // Said under the buttons (the fallback, the take profits' scale, the columns on older snapshots), never again in the foot, whose one line
-    // held sideways is the levels' time: the repeat pushed it out of sight.
+    // Said under the buttons (the fallback, the take profits' scale when its bar is absent, the columns on older snapshots), never again in the foot.
     const last = missing.map(group => ordersAbsent(group)).join(' · ');
-    this.#setNote([...notes, gap]);
+    const sumTs = sumS && sum.levels && plusOn() && takesBeside(sumView) && src.takesStateOf(sumView) === 'ready' ? src.takesStandingOf(sumView) : null;
+    this.#setNote([...notes, ...(sumTs ? [] : [takeNote]), gap]);
     // Liquidations beside stops: the note of both kinds only while both columns stand (a stops column loading is said as its own reason).
     const both: LiqView | null = split === 'kinds' && cols.every(c => c.s) ? { ...views[0]!, stops: true } : null;
     if (sumS && sum.levels) {
       const noteSet = both ? src.setOf(both) : sum, noteView = both ?? sumView;
-      this.#paintSummary(sumS, sum.levels, price, lo, hi, sumView, { src: this.#noteSrc(noteSet, noteView), view: noteView, last, who: trader ? groupName('all') : '' }, true);
+      this.#paintSummary(sumS, sum.levels, price, lo, hi, sumView, { src: this.#noteSrc(noteSet, noteView), view: noteView, last, who: trader ? groupName('all') : '' }, true, sumTs);
     } else {
       // The summary's set not there: the summary goes, and the foot says why beside the note of each column that stands.
       this.#summaryOff();
@@ -548,23 +591,28 @@ export class LiqPane {
       this.#fitFoot();
     }
 
-    // One dollar scale across the columns for the strip, the profile and, apart, the take profits.
+    // One dollar scale across the columns for the full-width bands, the profile and, apart, the take profits.
     const maxLevel = Math.max(1, ...cols.map(c => c.prof?.maxLevel ?? 0)), maxCum = Math.max(1, ...cols.map(c => c.prof?.maxCum ?? 0)), maxTake = Math.max(1, ...cols.map(c => c.tprof?.maxCum ?? 0));
+    const quant = bandQuantiles(cols.flatMap(c => c.prof ? [c.prof] : []));
     this.#paintGrid(ctx, p, price, lo, hi, span, yOf, xR, W);
+    if (standing) this.#paintReach(ctx, p, standing.mark, lo, hi, yOf, 0, xR);
     const heads = cols.map(c => this.#paintColumnHead(ctx, p, c, price, lo, hi, H));
     cols.forEach((c, i) => {
       if (!c.s || !c.prof || !c.set.levels) { this.#reason(ctx, p, c, H); return; }
-      const alone = c.set.levels.kind === 'takes', edge = c.x1 - LADDER_STRIP_W - 1, w = edge - c.x0;
-      this.#paintMountains(ctx, p, c.prof, step, price, yOf, edge, w, mid, maxCum, alone, false, true);
-      if (c.tprof) this.#paintMountains(ctx, p, c.tprof, step, price, yOf, edge, w * 0.94, mid, maxTake, true, true, true);
-      this.#paintStrip(ctx, p, c.prof, step, yOf, c.x1 - LADDER_STRIP_W, H, maxLevel, alone);
-      if (n === 2) this.#paintWalls(ctx, p, c, step, yOf, edge, H, heads[i]!, maxLevel, alone);
+      const alone = c.set.levels.kind === 'takes', w = c.x1 - c.x0;
+      this.#paintStrip(ctx, p, c.prof, step, yOf, c.x0, c.x1, H, quant, alone, true);
+      this.#paintMountains(ctx, p, c.prof, step, price, yOf, c.x1, w, mid, maxCum, alone, false, true);
+      if (c.tprof) this.#paintMountains(ctx, p, c.tprof, step, price, yOf, c.x1, w * 0.94, mid, maxTake, true, true, true);
+      if (n === 2) this.#paintWalls(ctx, p, c, step, yOf, c.x1 - 4, H, heads[i]!, maxLevel, alone);
     });
-    // The dividers, then each column's name and totals over its drawing.
+    // The dividers, then each column's name and totals over its drawing, and dominant-wall ticks on the shared price axis.
     ctx.save(); ctx.strokeStyle = p.line; ctx.lineWidth = 1;
     for (const c of cols.slice(1)) { const x = Math.round(c.x0 - LADDER_GAP / 2) + 0.5; ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
     ctx.restore();
     for (const c of cols) this.#paintColumnHead(ctx, p, c, price, lo, hi, H, true);
+    const ready = cols.filter(c => c.prof && c.set.levels);
+    const peakScan = ready.length ? (trader && ready[0]!.view.group === 'all' ? [ready[0]!] : ready).map(c => ({ prof: c.prof!, alone: c.set.levels!.kind === 'takes' })) : [];
+    this.#paintAxisPeaks(ctx, p, peakScan, step, yOf, xR, mid, H);
     this.#paintPrice(ctx, p, price, mid, xR, W);
     if (this.#probe !== null) this.#paintColumnsProbe(ctx, p, cols, step, price, yOf, xR, W, H, split === 'kinds');
   }
@@ -581,20 +629,67 @@ export class LiqPane {
   }
 
   /**
-   * A column's strip of levels: each row's dollars as the strength of its side's colour (`stripAlpha`, against the largest row of every column
-   * drawn), the longs below the price in the falling colour and the shorts above in the rising one (take profits alone the other way round),
-   * an empty row left blank.
+   * Full-width gated horizontal density bands (Fable + Astra, 2026-12-06): fills `[x0, x1]` for bins above the `p45` noise floor so real
+   * liquidity walls stand out cleanly without washing the canvas in haze, sharpens top walls (`peak`) with a crisp 1 px full-width laser
+   * line (dashed when TP alone), and optionally keeps a 3 px right-edge rail (`showAnchor`, multi-column views) so weak rows remain visible.
    */
-  #paintStrip(ctx: CanvasRenderingContext2D, p: Palette, prof: LiqProfile, step: number, yOf: (pr: number) => number, x: number, H: number, max: number, alone: boolean): void {
-    const below = this.#color(p, 'long', alone), above = this.#color(p, 'short', alone);
+  #paintStrip(ctx: CanvasRenderingContext2D, p: Palette, prof: LiqProfile, step: number, yOf: (pr: number) => number, x0: number, x1: number, H: number, quant: { floor: number; ceil: number }, alone: boolean, showAnchor: boolean): void {
+    const below = this.#color(p, 'long', alone), above = this.#color(p, 'short', alone), w = Math.max(0, x1 - x0), anchor = Math.min(3, w);
     ctx.save();
     for (let r = 0; r < prof.long.length; r++) {
       const a = (prof.row0 + r) * step, y0 = yOf(a + step), y1 = yOf(a);
       if (y1 < 0 || y0 > H) continue;
-      const long = prof.long[r]!, short = prof.short[r]!, level = Math.max(long, short), alpha = stripAlpha(level, max);
-      if (!(alpha > 0)) continue;
-      ctx.globalAlpha = alpha; ctx.fillStyle = long >= short ? below : above;
-      ctx.fillRect(x, y0, LADDER_STRIP_W, Math.max(1, y1 - y0 - 0.5));
+      const long = prof.long[r]!, short = prof.short[r]!, level = Math.max(long, short), band = gatedBandStyle(level, quant.floor, quant.ceil, p.dark);
+      if (!(band.fill > 0 || (showAnchor && band.edge > 0))) continue;
+      const color = long >= short ? below : above;
+      const py0 = Math.round(y0), h = Math.max(2, Math.round(y1) - py0);
+      ctx.fillStyle = color;
+      if (band.fill > 0) {
+        ctx.globalAlpha = band.fill;
+        ctx.fillRect(x0, py0, w, h);
+      }
+      if (band.peak) {
+        const ly = Math.round((y0 + y1) / 2);
+        if (alone) {
+          ctx.globalAlpha = p.dark ? 0.55 : 0.48; ctx.strokeStyle = color; ctx.lineWidth = 1; ctx.setLineDash(TAKE_DASH as number[]);
+          ctx.beginPath(); ctx.moveTo(x0, ly + 0.5); ctx.lineTo(x1, ly + 0.5); ctx.stroke(); ctx.setLineDash([]);
+        } else {
+          ctx.globalAlpha = p.dark ? 0.55 : 0.48;
+          ctx.fillRect(x0, ly, w, 1);
+        }
+      }
+      if (showAnchor && band.edge > 0) {
+        ctx.globalAlpha = band.edge;
+        ctx.fillRect(x1 - anchor, py0, anchor, Math.max(1, h - 0.5));
+      }
+    }
+    ctx.restore();
+  }
+
+  /**
+   * Dominant wall peak ticks on the shared price axis (single-screen and multi-column): marks the single heaviest cluster above and below
+   * price with a crisp coloured triangle right on the axis seam so the primary magnets jump out immediately.
+   */
+  #paintAxisPeaks(ctx: CanvasRenderingContext2D, p: Palette, scan: readonly { prof: LiqProfile; alone: boolean }[], step: number, yOf: (pr: number) => number, xR: number, mid: number, H: number): void {
+    if (!scan.length) return;
+    const alone = scan[0]!.alone;
+    ctx.save();
+    for (const side of ['short', 'long'] as const) {
+      let bestY = -1, bestV = 0;
+      for (const { prof } of scan) {
+        for (let r = 0; r < prof.long.length; r++) {
+          const v = side === 'long' ? prof.long[r]! : prof.short[r]!;
+          if (v <= bestV) continue;
+          const a = (prof.row0 + r) * step, y = (yOf(a) + yOf(a + step)) / 2;
+          if (y < 6 || y > H - 6) continue;
+          bestV = v; bestY = y;
+        }
+      }
+      if (!(bestV > 0) || Math.abs(bestY - mid) < 14) continue;
+      const color = this.#color(p, side, alone), y = Math.round(bestY) + 0.5;
+      ctx.fillStyle = color; ctx.globalAlpha = 0.92;
+      ctx.beginPath(); ctx.moveTo(xR + 1, y); ctx.lineTo(xR + 6, y - 3.5); ctx.lineTo(xR + 6, y + 3.5); ctx.closePath(); ctx.fill();
+      ctx.fillRect(xR - 4, Math.round(bestY), 4, 1);
     }
     ctx.restore();
   }
@@ -631,21 +726,51 @@ export class LiqPane {
    * painted after its drawing (`paint`), so nothing is drawn over a name.
    */
   #paintColumnHead(ctx: CanvasRenderingContext2D, p: Palette, c: Col, price: number, lo: number, hi: number, H: number, paint = false): Placed[] {
-    const x = c.x0 + 4, room = c.x1 - c.x0 - LADDER_STRIP_W - 8, keep: Placed[] = [];
+    const x = c.x0 + 4, colW = c.x1 - c.x0, room = colW - 8, keep: Placed[] = [];
     ctx.save(); ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
-    ctx.font = `700 12.5px ${SANS}`;
-    const nameW = Math.min(room, ctx.measureText(c.name).width + 12);
+    const alone = c.set.levels?.kind === 'takes', upColor = this.#color(p, 'short', alone), downColor = this.#color(p, 'long', alone);
+    let shorts = 0, longs = 0;
+    const said = c.s ? standingSaid(c.s, inCoins()) : null;
+    if (said) {
+      shorts = Math.max(0, standingBelow(said, 'short', hi) - standingBelow(said, 'short', price));
+      longs = Math.max(0, standingBelow(said, 'long', price) - standingBelow(said, 'long', lo));
+    }
+    const badge = c.s ? columnRatioBadge(longs, shorts) : null;
+    const barX = c.x0 + 3, barW = Math.max(20, colW - 6);
     if (paint) {
-      ctx.globalAlpha = 0.94; ctx.fillStyle = p.panel; this.#pill(ctx, x, 4, nameW, 20, 4); ctx.fill();
-      ctx.globalAlpha = 1; ctx.strokeStyle = p.line; ctx.lineWidth = 1; this.#pill(ctx, x + 0.5, 4.5, nameW - 1, 19, 4); ctx.stroke();
-      ctx.fillStyle = p.text; ctx.fillText(c.name, x + 6, 14.5, nameW - 12);
+      ctx.globalAlpha = 0.94; ctx.fillStyle = p.panel; this.#pill(ctx, barX, 4, barW, 20, 4); ctx.fill();
+      ctx.globalAlpha = 1; ctx.strokeStyle = p.line; ctx.lineWidth = 1; this.#pill(ctx, barX + 0.5, 4.5, barW - 1, 19, 4); ctx.stroke();
+      // 2 px proportional colour split along the header pill's foot so cohort divergence (+PnL vs −PnL) reads instantly.
+      if (badge && longs + shorts > 0) {
+        const innerW = Math.max(0, barW - 2), leftW = Math.round(innerW * badge.share);
+        ctx.fillStyle = downColor; ctx.globalAlpha = 0.85;
+        if (leftW > 0) ctx.fillRect(barX + 1, 22, leftW, 2);
+        ctx.fillStyle = upColor;
+        if (innerW - leftW > 0) ctx.fillRect(barX + 1 + leftW, 22, innerW - leftW, 2);
+        ctx.globalAlpha = 1;
+      }
+      ctx.font = `700 11.5px ${SANS}`;
+      const nameW = ctx.measureText(c.name).width;
+      let ratioW = 0, ratioStr = '';
+      if (badge?.text) {
+        ctx.font = `700 10px ${SANS}`;
+        const fullW = ctx.measureText(badge.text).width, shortW = ctx.measureText(badge.shortText).width;
+        if (nameW + fullW + 12 <= barW) { ratioStr = badge.text; ratioW = fullW; }
+        else if (shortW + 24 <= barW) { ratioStr = badge.shortText; ratioW = shortW; }
+      }
+      ctx.font = `700 11.5px ${SANS}`; ctx.fillStyle = p.text; ctx.textAlign = 'left';
+      const maxName = Math.max(12, barW - 10 - (ratioW > 0 ? ratioW + 4 : 0));
+      ctx.fillText(c.name, barX + 5, 13.5, maxName);
+      if (ratioStr) {
+        ctx.font = `700 10px ${SANS}`; ctx.textAlign = 'right';
+        ctx.fillStyle = badge!.side ? this.#color(p, badge!.side, alone) : p.muted;
+        ctx.fillText(ratioStr, barX + barW - 5, 13.5);
+        ctx.textAlign = 'left';
+      }
     }
     keep.push({ y0: 2, y1: 26, x1: c.x1 });
     let y = 36;
     if (c.s) {
-      const said = standingSaid(c.s, inCoins());
-      const shorts = Math.max(0, standingBelow(said, 'short', hi) - standingBelow(said, 'short', price)), longs = Math.max(0, standingBelow(said, 'long', price) - standingBelow(said, 'long', lo));
-      const alone = c.set.levels?.kind === 'takes', upColor = this.#color(p, 'short', alone), downColor = this.#color(p, 'long', alone);
       const tSaid = c.ts ? standingSaid(c.ts, inCoins()) : null;
       const tUp = tSaid ? Math.max(0, standingBelow(tSaid, 'short', hi) - standingBelow(tSaid, 'short', price)) : 0, tDown = tSaid ? Math.max(0, standingBelow(tSaid, 'long', price) - standingBelow(tSaid, 'long', lo)) : 0;
       const rows: { text: string; color: string; y: number; small: boolean }[] = [{ text: amount(shorts), color: upColor, y, small: false }];
@@ -724,7 +849,7 @@ export class LiqPane {
    * The summary: the longs that would go below and the shorts above within the range, weighed against each other. The figures and the verdict
    * in the page's units (app/units.ts: in coins each bin over its own price); the balance bar by the dollars, as the ladder's bars are.
    */
-  #paintSummary(s: LiqStanding, levels: LiqLevels, price: number, lo: number, hi: number, view: LiqView, note?: { src: Parameters<typeof liqNote>[0]; view: LiqView; last?: string; who?: string }, compact = false): void {
+  #paintSummary(s: LiqStanding, levels: LiqLevels, price: number, lo: number, hi: number, view: LiqView, note?: { src: Parameters<typeof liqNote>[0]; view: LiqView; last?: string; who?: string }, compact = false, ts: LiqStanding | null = null): void {
     this.#summary.hidden = false; this.#summary.classList.toggle('compact', compact);
     const within = (st: LiqStanding): [number, number] => [Math.max(0, standingBelow(st, 'long', price) - standingBelow(st, 'long', lo)), Math.max(0, standingBelow(st, 'short', hi) - standingBelow(st, 'short', price))];
     const [usdLongs, usdShorts] = within(s), [longs, shorts] = inCoins() ? within(standingSaid(s, true)) : [usdLongs, usdShorts];
@@ -745,6 +870,22 @@ export class LiqPane {
     const verdict = liqRatioWords(longs, shorts, alone);
     this.#ratio.textContent = verdict.text;
     this.#ratio.className = verdict.side ? `liq-ratio ${verdict.side}` : 'liq-ratio';
+    // Plus TP summary bar + inline multiplier right under the main bar whenever TP is shown beside Liq/Stops (Karl, 2026-12-06).
+    const showTp = plusOn() && !alone && !!ts;
+    this.#sums.classList.toggle('has-tp', showTp);
+    if (showTp && ts) {
+      const [usdTpLongs, usdTpShorts] = within(ts), [tpLongs, tpShorts] = inCoins() ? within(standingSaid(ts, true)) : [usdTpLongs, usdTpShorts];
+      const tpTotal = usdTpLongs + usdTpShorts, tpShare = tpTotal > 0 ? usdTpLongs / tpTotal : 0.5;
+      this.#tpSummary.hidden = false;
+      this.#tpLongUsd.textContent = amount(tpLongs); this.#tpShortUsd.textContent = amount(tpShorts);
+      this.#tpBalanceLong.style.flexGrow = String(tpShare); this.#tpBalanceShort.style.flexGrow = String(1 - tpShare);
+      const tpVerdict = tpRatioWords(tpLongs, tpShorts);
+      this.#tpRatio.textContent = tpVerdict.text;
+      this.#tpRatio.className = tpVerdict.side ? `liq-ratio ${tpVerdict.side}` : 'liq-ratio';
+    } else {
+      this.#tpSummary.hidden = true;
+      this.#tpRatio.textContent = '';
+    }
     const src = this.hub.liqLevels, late = src.candlesLate() ? ` · ${t('Hyperliquid\'s candles could not be read, so a level price has passed may still show.')}` : '';
     // The short note (`liqNote`'s `short`): the buttons above say whose levels and which kinds.
     const said = note ? liqNote(note.src, note.view, levels.asOf, undefined, true) : liqNote(src, view, levels.asOf, undefined, true);
@@ -759,10 +900,10 @@ export class LiqPane {
    * colours and places. A new size measures afresh; new figures only ever drop them, so they never blink as the amounts change.
    */
   #fitSummary(fresh: boolean): void {
-    const sum = this.#summary;
-    if (fresh) { sum.classList.toggle('tight', false); this.#sumKey = ''; }
+    const sum = this.#summary, tp = this.#tpSummary;
+    if (fresh) { sum.classList.toggle('tight', false); tp.classList.toggle('tight', false); this.#sumKey = ''; }
     else if (sum.classList.contains('tight')) return;
-    const key = `${this.#longUsd.textContent?.length}|${this.#shortUsd.textContent?.length}|${this.#longLabel.textContent}`;
+    const key = `${this.#longUsd.textContent?.length}|${this.#shortUsd.textContent?.length}|${this.#longLabel.textContent}|${this.#ratio.textContent?.length}|${tp.hidden ? 0 : 1}`;
     if (key === this.#sumKey || sum.hidden || !sum.clientWidth) return;
     this.#sumKey = key;
     // Each side, not the row (a side's box shrinks with the row and its words spill into the balance and the other side, inside the row),
@@ -773,7 +914,10 @@ export class LiqPane {
       const r = side.getBoundingClientRect();
       return [...side.children].some(word => { const b = word.getBoundingClientRect(); return b.left < r.left - 1 || b.right > r.right + 1; });
     };
-    if ([this.#longUsd.parentElement, this.#shortUsd.parentElement].some(spills)) sum.classList.toggle('tight', true);
+    const sides: (HTMLElement | null)[] = [this.#longUsd.parentElement, this.#shortUsd.parentElement, ...(tp.hidden ? [] : [this.#tpLongUsd.parentElement, this.#tpShortUsd.parentElement])];
+    if (this.#sums.scrollWidth > this.#sums.clientWidth + 1 || sum.scrollWidth > sum.clientWidth + 1 || sides.some(spills)) {
+      sum.classList.toggle('tight', true); tp.classList.toggle('tight', true);
+    }
   }
 
   /**
@@ -804,7 +948,7 @@ export class LiqPane {
   }
 
   /** The summary gone (its set not there): its figures and verdict, never the range chips. */
-  #summaryOff(): void { this.#summary.hidden = true; this.#within.textContent = ''; this.#whose.textContent = ''; this.#ratio.textContent = ''; }
+  #summaryOff(): void { this.#summary.hidden = true; this.#tpSummary.hidden = true; this.#within.textContent = ''; this.#whose.textContent = ''; this.#ratio.textContent = ''; this.#tpRatio.textContent = ''; }
 
   /** Nothing to draw: the reason, in the middle, and no summary. */
   #empty(why: string): void {
@@ -819,7 +963,7 @@ export class LiqPane {
     lines.forEach((text, i) => ctx.fillText(text, W / 2, H / 2 + (i - (lines.length - 1) / 2) * 18));
   }
 
-  /** The price axis: nice prices every so often, and faint lines across. */
+  /** The price axis: nice prices with short neutral seam ticks (no full-width gridlines competing with full-width density bands). */
   #paintGrid(ctx: CanvasRenderingContext2D, p: Palette, price: number, lo: number, hi: number, span: number, yOf: (pr: number) => number, xR: number, W: number): void {
     const labelStep = niceStep(2 * span, 8);
     ctx.font = NUM_FONT; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
@@ -828,9 +972,34 @@ export class LiqPane {
     for (let q = Math.ceil(lo / labelStep) * labelStep; q <= hi; q += labelStep) {
       const y = Math.round(yOf(q)) + 0.5;
       if (Math.abs(y - yOf(price)) < 14) continue;
-      ctx.globalAlpha = 0.35; ctx.strokeStyle = p.line; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(xR, y); ctx.stroke();
+      ctx.globalAlpha = 0.65; ctx.strokeStyle = p.line; ctx.beginPath(); ctx.moveTo(xR - 4, y); ctx.lineTo(xR, y); ctx.stroke();
       ctx.globalAlpha = 1; ctx.fillStyle = p.muted; ctx.fillText(fmtPrice(q), W - 6, y);
     }
+  }
+
+  /**
+   * Past where the snapshot's levels end (its mark ± `LEVELS_REACH`: the levels service keeps no further), a hatch: the price has moved
+   * since the snapshot, so on the widest range one end of the ladder can reach past the levels, and there nothing is known (not nothing
+   * there). The milestones keep off it (`#reach`).
+   */
+  #paintReach(ctx: CanvasRenderingContext2D, p: Palette, mark: number, lo: number, hi: number, yOf: (pr: number) => number, x0: number, x1: number): void {
+    const reach = { lo: mark * (1 - LEVELS_REACH), hi: mark * (1 + LEVELS_REACH) };
+    this.#reach = reach;
+    const bands: [number, number][] = [];
+    if (hi > reach.hi) bands.push([0, yOf(reach.hi)]);
+    if (lo < reach.lo) bands.push([yOf(reach.lo), this.#h]);
+    if (!bands.length) return;
+    ctx.save();
+    for (const [y0, y1] of bands) {
+      if (!(y1 - y0 > 0.5)) continue;
+      ctx.save(); ctx.beginPath(); ctx.rect(x0, y0, x1 - x0, y1 - y0); ctx.clip();
+      ctx.globalAlpha = p.dark ? 0.16 : 0.12; ctx.strokeStyle = p.muted; ctx.lineWidth = 1; ctx.beginPath();
+      for (let x = x0 - (y1 - y0); x < x1; x += 7) { ctx.moveTo(x, y1); ctx.lineTo(x + (y1 - y0), y0); }
+      ctx.stroke(); ctx.restore();
+      const edge = Math.round(y0 > 0 ? y0 : y1) + 0.5;
+      ctx.globalAlpha = 0.5; ctx.strokeStyle = p.muted; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(x0, edge); ctx.lineTo(x1, edge); ctx.stroke();
+    }
+    ctx.restore();
   }
 
   /**
@@ -850,22 +1019,20 @@ export class LiqPane {
         for (let r = n - 1; r >= 0; r--) { const bottom = (prof.row0 + r) * step; if (bottom < price && cum[r]! >= 0) points.push([xOf(cum[r]!), yOf(bottom)]); }
       }
       if (points.length < 2) continue;
-      const last = points[points.length - 1]!;
       ctx.save();
-      const fill = ctx.createLinearGradient(xR, 0, xR - plotW, 0);
-      fill.addColorStop(0, rgba(color, 0.03)); fill.addColorStop(0.55, rgba(color, p.dark ? 0.16 : 0.12)); fill.addColorStop(1, rgba(color, p.dark ? 0.34 : 0.26));
-      ctx.beginPath(); ctx.moveTo(xR, mid);
-      for (const [x, y] of points) ctx.lineTo(x, y);
-      ctx.lineTo(xR, last[1]); ctx.closePath();
-      // Take profits: their edge alone, dashed, never filled (the map's column draws them so too).
-      if (!alone) { ctx.fillStyle = fill; ctx.fill(); }
+      // Zero mountain fill (Fable + Astra, 2026-12-06): keeps full-width background density bands 100% honest from left edge to price axis.
+      // Draw a subtle background-colour halo under the foreground stroke so both solid Liq/Stops and dashed TP curves stay sharp across walls.
+      const trace = (): void => {
+        ctx.beginPath(); ctx.moveTo(points[0]![0], points[0]![1]);
+        for (const [x, y] of points) ctx.lineTo(x, y);
+      };
+      ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+      ctx.strokeStyle = rgba(p.bg, p.dark ? 0.72 : 0.78); ctx.lineWidth = beside ? 3.4 : 3.6;
+      trace(); ctx.stroke();
       if (alone) ctx.setLineDash(TAKE_DASH as number[]);
-      ctx.beginPath(); ctx.moveTo(points[0]![0], points[0]![1]);
-      for (const [x, y] of points) ctx.lineTo(x, y);
-      ctx.strokeStyle = rgba(color, 0.95); ctx.lineWidth = beside ? 1.8 : 1.6; ctx.lineJoin = 'round';
-      // No glow in a narrow column (Sol, review 2026-11-29): its edge is all it needs.
-      ctx.shadowColor = rgba(color, p.dark ? 0.75 : 0.45); ctx.shadowBlur = narrow ? 0 : beside ? 4 : 8;
-      ctx.stroke();
+      ctx.strokeStyle = rgba(color, 0.96); ctx.lineWidth = beside ? 1.7 : narrow ? 1.6 : 1.85;
+      ctx.shadowBlur = 0;
+      trace(); ctx.stroke();
       ctx.restore();
     }
   }
@@ -880,7 +1047,7 @@ export class LiqPane {
    * below, on the left where the mountains reach. Returns the boxes it took, for the level labels to keep clear of, after `keepOut`'s (the
    * take profits' totals): a milestone that would lie under one of those is left out.
    */
-  #paintMilestones(ctx: CanvasRenderingContext2D, p: Palette, usdStanding: LiqStanding, price: number, yOf: (pr: number) => number, plotW: number, x0 = 0, keepOut: Placed[] = [], alone = this.#takesAlone()): Placed[] {
+  #paintMilestones(ctx: CanvasRenderingContext2D, p: Palette, usdStanding: LiqStanding, price: number, yOf: (pr: number) => number, _plotW: number, x0 = 0, keepOut: Placed[] = [], alone = this.#takesAlone()): Placed[] {
     // What each milestone says, in the page's units (app/units.ts: in coins each bin over its own price).
     const s = standingSaid(usdStanding, inCoins());
     const placed: Placed[] = [...keepOut], used: number[] = [];
@@ -894,16 +1061,20 @@ export class LiqPane {
       used.push(yUp);
       for (const side of ['short', 'long'] as const) {
         const y = side === 'short' ? yUp : yDown, color = this.#color(p, side, alone);
+        // Past the snapshot's reach the total there is not known.
+        const r = this.#reach;
+        if (r && (side === 'short' ? price * (1 + d) > r.hi : price * (1 - d) < r.lo)) continue;
         if (keepOut.some(b => y - 9 < b.y1 && y + 9 > b.y0 && x0 + 6 < b.x1 + 4)) continue;
         const gone = side === 'short' ? standingBelow(s, 'short', price * (1 + d)) - standingBelow(s, 'short', price) : standingBelow(s, 'long', price) - standingBelow(s, 'long', price * (1 - d));
-        ctx.globalAlpha = 0.5; ctx.strokeStyle = color; ctx.setLineDash([2, 4]); ctx.lineWidth = 1;
-        ctx.beginPath(); ctx.moveTo(x0, Math.round(y) + 0.5); ctx.lineTo(plotW, Math.round(y) + 0.5); ctx.stroke(); ctx.setLineDash([]);
+        // Short left-edge leader tick only (no full-width dotted line clashing with full-width background liquidity bands).
+        ctx.globalAlpha = 0.75; ctx.strokeStyle = color; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.moveTo(x0, Math.round(y) + 0.5); ctx.lineTo(x0 + 6, Math.round(y) + 0.5); ctx.stroke();
         const tag = `${side === 'short' ? '+' : '−'}${pctText(d)}`, value = amount(Math.max(0, gone));
         ctx.font = `600 10.5px ${SANS}`; const wTag = ctx.measureText(tag).width;
         ctx.font = `700 11.5px ${SANS}`; const wVal = ctx.measureText(value).width;
-        const w = wTag + wVal + 18, x = x0 + 6, top = y - 9;
-        ctx.globalAlpha = p.dark ? 0.82 : 0.9; ctx.fillStyle = p.bg; this.#pill(ctx, x, top, w, 18, 9); ctx.fill();
-        ctx.globalAlpha = 0.9; ctx.strokeStyle = rgba(color, 0.55); ctx.lineWidth = 1; this.#pill(ctx, x + 0.5, top + 0.5, w - 1, 17, 8.5); ctx.stroke();
+        const w = wTag + wVal + 18, x = x0 + 8, top = y - 9;
+        ctx.globalAlpha = p.dark ? 0.86 : 0.92; ctx.fillStyle = p.bg; this.#pill(ctx, x, top, w, 18, 9); ctx.fill();
+        ctx.globalAlpha = 0.65; ctx.strokeStyle = rgba(color, 0.48); ctx.lineWidth = 1; this.#pill(ctx, x + 0.5, top + 0.5, w - 1, 17, 8.5); ctx.stroke();
         ctx.globalAlpha = 1; ctx.font = `600 10.5px ${SANS}`; ctx.fillStyle = p.muted; ctx.fillText(tag, x + 7, y);
         ctx.font = `700 11.5px ${SANS}`; ctx.fillStyle = color; ctx.fillText(value, x + 11 + wTag, y);
         placed.push({ y0: top, y1: top + 18, x1: x + w });
@@ -997,18 +1168,9 @@ export class LiqPane {
     set: Pick<LiqSet, 'partStandings'> = this.hub.liqLevels, decorate = true, ts: LiqStanding | null = null, alone = this.#takesAlone()): { facts: ProbeFacts; color: string; y: number } | null {
     const at = this.#probe!, y = yOf(at);
     if (y < 0 || y > H) return null;
-    const side = at >= price ? 'short' : 'long', color = this.#color(p, side, alone), d = Math.abs(at - price);
-    // What the box says, in the page's units (app/units.ts: in coins the standing, the levels and the parts each bin over its own price).
-    const coins = inCoins(), cs = standingSaid(s, coins);
-    const way = side === 'short' ? standingBelow(cs, 'short', at) - standingBelow(cs, 'short', price) : standingBelow(cs, 'long', price) - standingBelow(cs, 'long', at);
-    const other = side === 'short' ? standingBelow(cs, 'long', price) - standingBelow(cs, 'long', price - d) : standingBelow(cs, 'short', price + d) - standingBelow(cs, 'short', price);
-    const r = Math.floor(at / step) - prof.row0, a = (prof.row0 + r) * step;
-    const level = r < 0 || r >= prof.long.length ? 0 : !coins ? (side === 'long' ? prof.long[r]! : prof.short[r]!) : Math.max(0, standingBelow(cs, side, a + step) - standingBelow(cs, side, a));
-    // The take profits on the way there: above the price the sells of longs, below the buys of shorts (their sides held swapped, as drawn).
-    const tcs = ts ? standingSaid(ts, coins) : null;
-    const takes = tcs ? Math.max(0, side === 'short' ? standingBelow(tcs, 'short', at) - standingBelow(tcs, 'short', price) : standingBelow(tcs, 'long', price) - standingBelow(tcs, 'long', at)) : null;
-    // The largest one is the one with the most dollars, said in the page's units (`binsIn`'s `said`).
-    const { positions, top } = binsIn(levels, side, a, a + step, coins ? levelsInCoins(levels) : levels);
+    const side = at >= price ? 'short' : 'long', color = this.#color(p, side, alone);
+    const held = levels.kind === 'both' ? set.partStandings() : null;
+    const facts = phoneProbeFacts(s, levels, prof, step, at, price, inCoins(), held, ts);
     // The line across and the price's tag on the axis, once a frame (`decorate`: the first column that reads draws them).
     if (decorate) {
       ctx.save();
@@ -1018,9 +1180,7 @@ export class LiqPane {
       ctx.fillText(fmtPrice(at), xR + (W - xR) / 2, y + 0.5);
       ctx.restore();
     }
-    // What it says is `probeBoxLines`'s from these figures; Liq + stops gives each total with its two parts under it.
-    const held = levels.kind === 'both' ? set.partStandings() : null, parts = held ? partsSaid(held, coins) : null;
-    return { facts: { kind: levels.kind, side, at, price, way, other, level, lo: a, hi: a + step, positions, top, parts, takes }, color, y };
+    return { facts, color, y };
   }
 
   #pill(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {

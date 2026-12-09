@@ -17,7 +17,10 @@
 import { DUE_EVERY_MS, MAX_LEAD_MS, ON_TIME_MS, clockSetBack, nextAskAt, placeSnapshot } from './liq-schedule.ts';
 import { liqLevelsUrl, plusUrls, type LiqGroup } from './liq-url.ts';
 import { FREE_VIEW, curveOf, ordersFamilyOf, ordersShown, takesBeside, viewKey, type LiqView } from './liq-view.ts';
-import { dataLink, withLink } from './plus/link.ts';
+import { dataLink, isTrustedPlusTarget, markUnauthenticated, wasUnauthenticated, withLink } from './plus/link.ts';
+import { plusApi } from './plus/config.ts';
+import { readIndex, readHistRows, cumulate, addParts, subtractRows, readRollup, type LiqIndex, type LiqRow, type HistPart, type HistRow, type LiqFamily } from './liq-rows.ts';
+export { readIndex, readHistRows, cumulate, addParts, subtractParts, subtractRows, readDay, readRollup, bandIndex, bandOnEdge, type LiqIndex, type LiqRow, type HistPart, type HistRow, type LiqFamily } from './liq-rows.ts';
 
 /**
  * Who may read which days (Plus, `plus/config.ts`): the days from `freeFrom` on are everyone's; an older one is asked for only with a
@@ -31,6 +34,12 @@ export interface LiqAccess {
    * pass all the same); only the gate's refusal closes a day, and the days before it.
    */
   onSale?(): boolean;
+  /**
+   * Whether every family's days from `freeFrom` on are everyone's (absent: they are not, and the Plus families are asked for only with a
+   * pass). Under the tiers (Addendum A, 2026-12-02) only what is older is Plus: without a pass a Plus family's free days are asked for as the
+   * free family's are, its older ones closed with them.
+   */
+  windowed?(): boolean;
 }
 /** Everything open: a service with no paid part (and the tests of what does not depend on one). */
 const OPEN: LiqAccess = { freeFrom: () => -Infinity, pass: () => null, refused: () => {} };
@@ -50,7 +59,9 @@ export type LiqFetch = (url: string, pass?: string | null) => Promise<LiqAnswer>
 /** A read of the levels service or its gate is given up after this long (a rollup is the largest file, a few MB). */
 const READ_TIMEOUT_MS = 30_000;
 export const webFetch: LiqFetch = async (url, pass) => {
-  const answer = await fetch(url, { cache: 'no-cache', signal: AbortSignal.timeout(READ_TIMEOUT_MS), ...(pass ? { headers: { authorization: `Bearer ${pass}` } } : {}) });
+  const stripped = !!pass && !isTrustedPlusTarget(url, plusApi(), pass);
+  const auth = pass && !stripped ? pass : null;
+  const answer = await fetch(url, { cache: 'no-cache', signal: AbortSignal.timeout(READ_TIMEOUT_MS), ...(auth ? { headers: { authorization: `Bearer ${auth}` } } : {}) });
   const wait = retryAfterSeconds(answer.headers.get('retry-after'), Date.now());
   // The body is taken whole before it is read as JSON: a connection lost or given up while a file comes rejects, as no answer at all, never a
   // file with nothing in it (the data link then reads the file the old way, and a day is not held as empty). An answer that is not a file (an
@@ -59,7 +70,8 @@ export const webFetch: LiqFetch = async (url, pass) => {
   try { text = await answer.text(); } catch (error) { if (answer.ok) throw error; text = null; }
   let body: unknown = null;
   if (text !== null) try { body = JSON.parse(text); } catch { /* a body that is not JSON (a 503's plain text) says nothing more than its status */ }
-  return { status: answer.status, body, ...(wait !== undefined ? { retryAfter: wait } : {}) };
+  const result: LiqAnswer = { status: answer.status, body, ...(wait !== undefined ? { retryAfter: wait } : {}) };
+  return stripped && isRefusal(result) ? markUnauthenticated(result) : result;
 };
 /**
  * A `Retry-After` header as seconds from `now` (RFC 9110): delta-seconds, digits alone, or an HTTP date (IMF-fixdate, or the obsolete asctime
@@ -109,7 +121,9 @@ export type LiqGet = (url: string, pass?: string | null) => Promise<unknown>;
 const webRead: LiqGet = async (url, pass) => {
   const answer = await linkedWebFetch(url, pass);
   if (answer.status >= 200 && answer.status < 300) return answer.body;
-  throw Object.assign(new Error(isRefusal(answer) ? LIQ_REFUSED : String(answer.status)), answer.retryAfter !== undefined ? { retryAfter: answer.retryAfter } : {});
+  const refused = isRefusal(answer);
+  const error = Object.assign(new Error(refused ? LIQ_REFUSED : String(answer.status)), answer.retryAfter !== undefined ? { retryAfter: answer.retryAfter } : {});
+  throw refused && (!pass || wasUnauthenticated(answer)) ? markUnauthenticated(error) : error;
 };
 
 const DAY_MS_ = 86_400_000;
@@ -147,178 +161,16 @@ export const MAX_DAYS = 120;
 /** How long a snapshot stands for when no later one comes: about three of their periods (one comes every ~29 minutes); after that, a gap. */
 export const LIQ_HOLD_MS = 90 * 60_000;
 
-export interface LiqIndex { edges: readonly number[]; first: number | null; last: number | null }
-/**
- * One snapshot: `long[i]` and `short[i]` are the dollars within bucket `i`'s upper edge of the mark (each bucket holds the ones inside it),
- * `longCoin` / `shortCoin` the same in coins, each bucket's dollars over the price at its middle (below the mark for longs, above for shorts).
- */
-export interface LiqRow { asOf: number; createdAt: number; fetchedAt: number; mark: number; long: Float32Array; short: Float32Array; longCoin: Float32Array; shortCoin: Float32Array }
-
-/** One part of a history row as the service writes it: its dollars in each bucket (not added up), below the mark (long) and above (short). */
-export interface HistPart { long: Float64Array; short: Float64Array }
-/** A history row of any family: its snapshot's times and mark, and its parts (free: all positions; groups: the profitable traders; orders: stops, takes). */
-export interface HistRow { asOf: number; createdAt: number; fetchedAt: number; mark: number; parts: (HistPart | null)[] }
-/** The families of files: all positions (free days, paid before the free week), by group, and the stop and take-profit orders. */
-export type LiqFamily = 'free' | 'groups' | 'orders' | 'orderGroups';
-
 /** The history's two addresses beside the levels file's (`…/liquidations.json`), or null when there is no levels service. */
 export function historyUrls(levelsUrl: string): { index: string; day: (day: string) => string } | null {
-  if (!/\/liquidations\.json$/.test(levelsUrl)) return null;
-  const base = levelsUrl.replace(/\/liquidations\.json$/, '/liquidation-history');
+  const normalized = levelsUrl.replace(/\/+$/, '');
+  if (!/\/liquidations\.json$/.test(normalized)) return null;
+  const base = normalized.replace(/\/liquidations\.json$/, '/liquidation-history');
   return { index: `${base}.json`, day: (day: string) => `${base}/${day}.json` };
 }
 
 /** A UTC day as the service names it (YYYY-MM-DD). */
 export const dayText = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
-
-/** Edges ascending positive percentages (1 to 1,000 of them), or null. */
-function readEdges(edges: unknown): number[] | null {
-  if (!Array.isArray(edges) || edges.length < 1 || edges.length > 1_000) return null;
-  for (let i = 0; i < edges.length; i++) if (typeof edges[i] !== 'number' || !(edges[i] > (i ? edges[i - 1] : 0))) return null;
-  return edges as number[];
-}
-
-/** The index, checked: edges ascending positive percentages (1 to 1,000 of them), first and last times or null. */
-export function readIndex(raw: unknown): LiqIndex | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const o = raw as Record<string, unknown>, edges = readEdges(o.edges);
-  if (!edges) return null;
-  const time = (v: unknown): number | null => typeof v === 'number' && Number.isFinite(v) ? v : null;
-  return { edges, first: time(o.first), last: time(o.last) };
-}
-
-/** A part `[beyondLong, beyondShort, long[n], short[n]]` (or the free row's last two fields), checked: dollars finite and not negative. */
-function readPart(long: unknown, short: unknown, n: number): HistPart | null {
-  if (!Array.isArray(long) || !Array.isArray(short) || long.length !== n || short.length !== n) return null;
-  if (!long.every(v => typeof v === 'number' && Number.isFinite(v) && v >= 0) || !short.every(v => typeof v === 'number' && Number.isFinite(v) && v >= 0)) return null;
-  return { long: Float64Array.from(long as number[]), short: Float64Array.from(short as number[]) };
-}
-
-/**
- * A day's (or a rollup's) rows of a family, checked against the buckets (`n` of them): a row of the wrong shape is left out, never drawn.
- * Free: `[asOf, createdAt, fetchedAt, mark, beyondLong, beyondShort, long[n], short[n]]`. Orders: `[asOf, createdAt, fetchedAt, mark, stops,
- * takes]`, a part `[beyondLong, beyondShort, long[n], short[n]]` or null. Groups: the same times and mark, then a part a group, of which only
- * HyperTracker's profitable traders' is read, at its place among the file's `groups` names where it names them (none of them it: no rows),
- * else the first; whatever else a row holds is left unread and never kept. Their orders (`orderGroups`) are read strictly, refused whole as
- * null (`readOrderGroupRows`). Ordered by fetch time.
- */
-export function readHistRows(raw: unknown, n: number, family: Exclude<LiqFamily, 'orderGroups'>): HistRow[];
-export function readHistRows(raw: unknown, n: number, family: LiqFamily): HistRow[] | null;
-export function readHistRows(raw: unknown, n: number, family: LiqFamily): HistRow[] | null {
-  if (family === 'orderGroups') return readOrderGroupRows(raw, n);
-  const doc = raw && typeof raw === 'object' ? raw as { rows?: unknown; groups?: unknown } : null, rows = doc?.rows;
-  if (!Array.isArray(rows)) return [];
-  const names = family === 'groups' && Array.isArray(doc?.groups) ? doc.groups as unknown[] : null, named = names ? names.indexOf('profitable') : 0;
-  if (named < 0) return [];
-  const at = 4 + named;
-  const out: HistRow[] = [];
-  for (const row of rows) {
-    if (!Array.isArray(row) || row.length < (family === 'free' ? 8 : family === 'groups' ? at + 1 : 6)) continue;
-    const [asOf, createdAt, fetchedAt, mark] = row as unknown[];
-    if (![asOf, createdAt, fetchedAt, mark].every(v => typeof v === 'number' && Number.isFinite(v)) || !((mark as number) > 0)) continue;
-    let parts: (HistPart | null)[] | null;
-    if (family === 'free') { const p = readPart(row[6], row[7], n); parts = p ? [p] : null; }
-    else {
-      parts = [];
-      for (const raw of family === 'groups' ? [row[at]] : [row[4], row[5]]) {
-        if (raw === null) { parts.push(null); continue; }
-        const p = Array.isArray(raw) && raw.length === 4 ? readPart(raw[2], raw[3], n) : null;
-        if (!p) { parts = null; break; }
-        parts.push(p);
-      }
-    }
-    if (parts) out.push({ asOf: asOf as number, createdAt: createdAt as number, fetchedAt: fetchedAt as number, mark: mark as number, parts });
-  }
-  return out.sort((a, b) => a.fetchedAt - b.fetchedAt);
-}
-
-/** A part with its beyond figures (`[beyondLong, beyondShort, long[n], short[n]]`), every one of them checked. */
-function readWholePart(cell: unknown, n: number): HistPart | null {
-  if (!Array.isArray(cell) || cell.length !== 4 || !cell.slice(0, 2).every(v => typeof v === 'number' && Number.isFinite(v) && v >= 0)) return null;
-  return readPart(cell[2], cell[3], n);
-}
-
-/**
- * The profitable traders' stop and take-profit history (`trigger-history-groups`, its days and its rollup): after each row's times and mark
- * come its cells group by group as the file's `groups` names them and, within a group, kind by kind as its `kinds` does, which must be
- * exactly stops then take profits; theirs are read at their place, a cell `[beyondLong, beyondShort, long[n], short[n]]` or null. A file that
- * does not name them once (everyone's trigger history names no group), names other kinds, or holds a single malformed row is refused whole
- * (null): never read in part, never read as theirs (Sol, review 2026-11-19, round 2).
- */
-function readOrderGroupRows(raw: unknown, n: number): HistRow[] | null {
-  const doc = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as { rows?: unknown; groups?: unknown; kinds?: unknown } : null;
-  if (!doc || !Array.isArray(doc.rows) || !Array.isArray(doc.groups) || !Array.isArray(doc.kinds)) return null;
-  const groups = doc.groups as unknown[], kinds = doc.kinds as unknown[];
-  if (kinds.length !== 2 || kinds[0] !== 'stops' || kinds[1] !== 'takes') return null;
-  if (!groups.every(g => typeof g === 'string') || new Set(groups).size !== groups.length) return null;
-  const place = groups.indexOf('profitable');
-  if (place < 0) return null;
-  const at = 4 + place * kinds.length, length = 4 + groups.length * kinds.length, out: HistRow[] = [];
-  for (const row of doc.rows as unknown[]) {
-    if (!Array.isArray(row) || row.length !== length) return null;
-    const [asOf, createdAt, fetchedAt, mark] = row as unknown[];
-    if (![asOf, createdAt, fetchedAt, mark].every(v => typeof v === 'number' && Number.isFinite(v)) || !((mark as number) > 0)) return null;
-    const parts: (HistPart | null)[] = [];
-    for (const cell of [row[at], row[at + 1]]) {
-      if (cell === null) { parts.push(null); continue; }
-      const p = readWholePart(cell, n);
-      if (!p) return null;
-      parts.push(p);
-    }
-    out.push({ asOf: asOf as number, createdAt: createdAt as number, fetchedAt: fetchedAt as number, mark: mark as number, parts });
-  }
-  return out.sort((a, b) => a.fetchedAt - b.fetchedAt);
-}
-
-/**
- * A row's part added up from the mark outward, in dollars and in coins (each bucket's dollars over the price at its middle). `swap` reads
- * the part's sides the other way round, for take profits: the part's `long` (what closes longs: sells above the mark) becomes the row's
- * short side, above the mark, before the coins are worked out.
- */
-export function cumulate(row: Pick<HistRow, 'asOf' | 'createdAt' | 'fetchedAt' | 'mark'>, part: HistPart, edges: readonly number[], swap = false): LiqRow {
-  const n = edges.length, mark = row.mark, below = swap ? part.short : part.long, above = swap ? part.long : part.short;
-  const cumL = new Float32Array(n), cumS = new Float32Array(n), coinL = new Float32Array(n), coinS = new Float32Array(n);
-  let l = 0, s = 0, lc = 0, sc = 0;
-  for (let i = 0; i < n; i++) {
-    const mid = ((i ? edges[i - 1]! : 0) + edges[i]!) / 200;
-    l += below[i]!; s += above[i]!;
-    lc += below[i]! / (mark * Math.max(0.01, 1 - mid)); sc += above[i]! / (mark * (1 + mid));
-    cumL[i] = l; cumS[i] = s; coinL[i] = lc; coinS[i] = sc;
-  }
-  return { asOf: row.asOf, createdAt: row.createdAt, fetchedAt: row.fetchedAt, mark, long: cumL, short: cumS, longCoin: coinL, shortCoin: coinS };
-}
-
-/** Two parts added bucket by bucket (liquidations and stops: both lie below the mark for longs and above it for shorts). */
-export function addParts(a: HistPart, b: HistPart): HistPart {
-  const long = new Float64Array(a.long.length), short = new Float64Array(a.short.length);
-  for (let i = 0; i < long.length; i++) { long[i] = a.long[i]! + (b.long[i] ?? 0); short[i] = a.short[i]! + (b.short[i] ?? 0); }
-  return { long, short };
-}
-
-/** Everyone's part less a group's, bucket by bucket, never under nothing (the files round to whole dollars). */
-export function subtractParts(a: HistPart, b: HistPart): HistPart {
-  const long = new Float64Array(a.long.length), short = new Float64Array(a.short.length);
-  for (let i = 0; i < long.length; i++) { long[i] = Math.max(0, a.long[i]! - (b.long[i] ?? 0)); short[i] = Math.max(0, a.short[i]! - (b.short[i] ?? 0)); }
-  return { long, short };
-}
-
-/**
- * The −PnL traders' rows (`LiqGroup` 'losing'): for each snapshot both lists hold (by `createdAt`, with the same mark and as many parts),
- * everyone's row less the profitable traders', part by part; a part either lacks is null, so it draws nothing (never everyone's under their
- * name). A snapshot only one list holds has no row. A rollup's row is each family's last snapshot of its block, which may not be the same
- * one: such a block has no row here either. Placed where everyone's row is.
- */
-export function subtractRows(all: readonly HistRow[], group: readonly HistRow[]): HistRow[] {
-  const theirs = new Map<number, HistRow>();
-  for (const row of group) theirs.set(row.createdAt, row);
-  const out: HistRow[] = [];
-  for (const row of all) {
-    const g = theirs.get(row.createdAt);
-    if (!g || g.mark !== row.mark || g.parts.length !== row.parts.length) continue;
-    out.push({ asOf: row.asOf, createdAt: row.createdAt, fetchedAt: row.fetchedAt, mark: row.mark, parts: row.parts.map((p, i) => { const q = g.parts[i]; return p && q ? subtractParts(p, q) : null; }) });
-  }
-  return out;
-}
 
 /** The families a group's liquidations come from: everyone's, the profitable traders', or both for the −PnL traders (`subtractRows`), everyone's first. */
 export function liqFamiliesOf(group: LiqGroup): LiqFamily[] {
@@ -343,33 +195,6 @@ function groupRows(group: LiqGroup, all: readonly HistRow[] | undefined, profita
     case 'profitable': return profitable ?? [];
     case 'losing': return subtractRows(all ?? [], profitable ?? []);
   }
-}
-
-/** A day's rows of all positions, checked against the index's buckets: a row of the wrong shape is left out, never drawn. Ordered by fetch time. */
-export function readDay(raw: unknown, edges: readonly number[]): LiqRow[] {
-  return readHistRows(raw, edges.length, 'free').map(r => cumulate(r, r.parts[0]!, edges));
-}
-
-/** A rollup (`…-4h.json`): its 13 bucket edges, how many hours a row stands for, and its rows. Null when malformed (their orders' refused: `readOrderGroupRows`). */
-export function readRollup(raw: unknown, family: LiqFamily): { edges: readonly number[]; hours: number; rows: HistRow[] } | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const o = raw as Record<string, unknown>, edges = readEdges(o.edges), hours = o.hours;
-  if (!edges || typeof hours !== 'number' || !(hours > 0 && hours <= 24)) return null;
-  const rows = readHistRows(raw, edges.length, family);
-  return rows ? { edges, hours, rows } : null;
-}
-
-/** The bucket a band of `radius` (a fraction of the price) ends on: the last edge within it, or -1 when the band is narrower than the first bucket. */
-export function bandIndex(edges: readonly number[], radius: number): number {
-  const pct = radius * 100 * (1 + 1e-9);
-  let at = -1;
-  for (let i = 0; i < edges.length && edges[i]! <= pct; i++) at = i;
-  return at;
-}
-/** The bucket a band ends on exactly, or -1: a rollup's buckets are wide, so a band between two edges would read a narrower one. */
-export function bandOnEdge(edges: readonly number[], radius: number): number {
-  const i = bandIndex(edges, radius);
-  return i >= 0 && Math.abs(edges[i]! - radius * 100) <= 1e-6 * Math.max(1, radius * 100) ? i : -1;
 }
 
 /**
@@ -503,13 +328,16 @@ export class LiqHistory {
 
   /** Whether Plus is on sale: while it is not, the page closes nothing by itself, only what the gate refused. */
   #onSale(): boolean { return this.access.onSale?.() ?? true; }
+  /** Whether every family's free days are everyone's (the tiers: `LiqAccess.windowed`). */
+  #windowed(): boolean { return this.access.windowed?.() ?? false; }
   /** Whether the hold of the gate's last refusal is over (or the clock went back past it): the newest refused day is asked again. */
   #holdOver(now: number): boolean { return this.#refusedBefore > -Infinity && (now - this.#refusedAt > REFUSAL_HOLDS_MS || now < this.#refusedAt); }
 
   /**
    * Up to when the history is closed to this visitor, or null when all of it is open (a pass is held, or the service has no paid part):
    * the pane draws nothing before it and says why. On sale that is the page's own rule, or later where the gate refused a day the page called
-   * free; not on sale only what the gate refused. Only the free family has a free part: a Plus view is drawn only with a pass.
+   * free; not on sale only what the gate refused. Only the free family has a free part (under the tiers every family has: `windowed`): a Plus
+   * view is otherwise drawn only with a pass.
    */
   closedBefore(now: number): number | null {
     if (this.access.pass(now) !== null) return null;
@@ -596,16 +424,19 @@ export class LiqHistory {
     const lead = Math.min(lastDay, Math.floor((real - 1) / DAY_MS) * DAY_MS);
     const leadEntry = this.#days.get(`free|${lead}`);
     const waitLead = !onSale && pass === null && lead >= firstDay && lead >= refused && !((leadEntry?.at ?? -Infinity) > -Infinity || leadEntry?.missing === true);
+    // Under the tiers a Plus family's free days are everyone's (`windowed`): asked for without a pass, the older ones closed as the free family's.
+    const windowed = this.#windowed();
     for (const family of probeFirst(families)) {
-      if (family !== 'free' && (pass === null || !plusAt)) continue;
+      if (family !== 'free' && (!plusAt || (pass === null && !windowed))) continue;
       const dayUrl = family === 'free' ? urls.day : family === 'groups' ? plusAt!.groupsDay : family === 'orderGroups' ? plusAt!.triggersGroupsDay : plusAt!.triggersDay;
       for (let day = firstDay; day <= lastDay; day += DAY_MS) {
         if (!this.#dayDue(family, day, now)) continue;
         // Any day of a Plus family, and a free family's day before the boundary, goes with a pass when there is one. Without one: a day the
         // gate refused waits out its hold (then the newest of them is asked again, the rest staying closed); on sale a day before the
         // boundary is not asked for at all (the pane says it is closed, `closedBefore`); not on sale it is asked, and only the gate's
-        // refusal closes it.
-        const paid = family !== 'free' || day < real || day < refused;
+        // refusal closes it. Under the tiers (`windowed`) every family's days are told by the boundary and what the gate refused: a free day
+        // never waits in the paid queue nor goes with the pass or the link, a member's included (Sol, P2-6).
+        const paid = (family !== 'free' && !windowed) || day < real || day < refused;
         if (paid && pass !== null) { asks.push({ day, key: `day:${family}`, go: probe => this.#ensureDay(family, day, dayUrl, pass, index.edges, now, changed, probe) }); continue; }
         if (day < refused && day !== recheck) continue;
         if (day < real && onSale && day >= refused) continue;
@@ -686,7 +517,7 @@ export class LiqHistory {
       entry.rows = rows; entry.at = now; entry.missing = false; entry.absent = false; this.version++;
       // A day the gate had refused is open now (its rule or the page's clock changed): the days from it on are, and the ones before it are
       // asked again in turn.
-      if (pass === null && family === 'free' && day < this.#refusedBefore) this.#refusedBefore = this.#onSale() && day <= this.access.freeFrom(now) ? -Infinity : day;
+      if (pass === null && (family === 'free' || this.#windowed()) && day < this.#refusedBefore) this.#refusedBefore = this.#onSale() && day <= this.access.freeFrom(now) ? -Infinity : day;
       const top = entry.rows.reduce<HistRow | null>((best, row) => !best || row.createdAt > best.createdAt ? row : best, null);
       if (top && top.createdAt > entry.newest) {
         // Seen appear between this read and the one before: placed by when it was published, else by its age (`placeSnapshot`).
@@ -718,8 +549,11 @@ export class LiqHistory {
       // server calls the day a Plus one where the page called it free (a clock that is off, or Plus not on sale here), so it and the days
       // before it are closed for a while; believed for any day before the boundary and near it, since a clock is off by hours or a day. A
       // refusal not believed (a day far inside the free week: the server's fault) waits as long, so it is not asked each minute.
-      if (pass !== null) this.access.refused(pass);
-      else if (family === 'free' && day < this.access.freeFrom(now) + REFUSAL_REACH_MS) {
+      if (pass !== null) {
+        if (pass !== '' && !wasUnauthenticated(error)) this.access.refused(pass);
+        else if (pass !== '') entry.wait = Math.max(entry.wait, now + REFUSAL_HOLDS_MS);
+      }
+      else if ((family === 'free' || this.#windowed()) && day < this.access.freeFrom(now) + REFUSAL_REACH_MS) {
         this.#refusedBefore = Math.max(this.#refusedBefore, day + DAY_MS); this.#refusedAt = now;
         // A member's page asks again at once, now with the pass (the day counts as a Plus one from here on).
         if (this.access.pass(now) !== null) entry.failed = -Infinity;
@@ -764,7 +598,11 @@ export class LiqHistory {
       if (typeof wait === 'number' && wait >= 0) entry.wait = now + Math.min(WAIT_MAX_MS, Math.max(WAIT_MIN_MS, wait * 1_000));
       if (missing) entry.wait = Math.max(entry.wait, now + REFUSAL_HOLDS_MS);
       if (entry.at === -Infinity && !entry.unreadable) { entry.unreadable = true; this.version++; changed(); }
-      if (error instanceof Error && error.message === LIQ_REFUSED) { this.access.refused(pass); this.version++; changed(); }
+      if (error instanceof Error && error.message === LIQ_REFUSED) {
+        if (pass !== '' && !wasUnauthenticated(error)) this.access.refused(pass);
+        else if (pass !== '') entry.wait = Math.max(entry.wait, now + REFUSAL_HOLDS_MS);
+        this.version++; changed();
+      }
     }).finally(() => { entry.busy = false; });
   }
 
@@ -868,6 +706,19 @@ export class LiqHistory {
     const shown = inForce(rows, t0, t1), shownTakes = beside ? inForce(takes, t0, t1) : null;
     const standing = (list: readonly LiqRow[]): boolean => list.some((row, i) => missing.has(row) && row.fetchedAt <= t1 && Math.min(list[i + 1]?.fetchedAt ?? Infinity, row.fetchedAt + LIQ_HOLD_MS) > t0);
     return { rows: shown, takes: shownTakes, edges: index.edges, holdMs: LIQ_HOLD_MS, wide: false, ordersAbsent: this.ordersAbsent(view, t0, t1) || standing(shown) || standing(shownTakes ?? []) };
+  }
+
+  /**
+   * Whether every file `view` reads over [from, to] is held, each day read once it had ended or past `to`: rows missing there are missing on
+   * the server, not on their way (the Depth pane marks such a gap).
+   */
+  holds(view: LiqView, from: number, to: number): boolean {
+    const families = familiesFor(view);
+    if (this.#wide) return families.every(f => { const e = this.#rollups.get(f); return !!e && e.at > -Infinity && e.absent !== true; });
+    for (let day = Math.floor(from / DAY_MS) * DAY_MS; day <= to; day += DAY_MS) {
+      for (const f of families) { const e = this.#days.get(`${f}|${day}`); if (!e || e.absent || e.missing || !(e.at >= Math.min(day + DAY_MS, to))) return false; }
+    }
+    return true;
   }
 
   /** The rows held that are in force over [t0, t1] for `view`: every row fetched in it, and the last one before it. Ordered by fetch time. */

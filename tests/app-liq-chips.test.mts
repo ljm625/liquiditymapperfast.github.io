@@ -3,9 +3,13 @@ import assert from 'node:assert/strict';
 import { chipState, isGroupCell, paidCell, paidChip, phoneColumns, phoneDrawnViews, phoneSplit, phoneSummaryView, pressWhat, pressWho, WARM_VIEWS, WHAT_CHIPS, WHO_CELLS, type ChipPress } from '../src/app/liq-chips.ts';
 import { LIQ_GROUPS, LIQ_SPLITS, readLiqLevels, traderSplit, type LiqLevelSettings, type LiqSplit } from '../src/app/liq-url.ts';
 import { FREE_VIEW, liveAsk, ordersShown, setPhoneDrawn, viewKey, type LiqChoice } from '../src/app/liq-view.ts';
-import { LADDER_COL3_MIN, LADDER_GAP, LADDER_PAIR_MIN, ladderColumns, ladderColumnsFit, stripAlpha } from '../src/app/liq-split.ts';
+import { LADDER_COL3_MIN, LADDER_GAP, LADDER_PAIR_MIN, bandQuantiles, columnBandStyle, columnRatioBadge, gatedBandStyle, ladderColumns, ladderColumnsFit, stripAlpha } from '../src/app/liq-split.ts';
+import { setPlusTiersForTests } from '../src/app/plus/config.ts';
 
-/** Every saved choice: five splits, three groups, the seven sets of kinds with at least one on. */
+// The page as before the tiers (Plus free, no comparison lock): the lock under the tiers, on since the launch, is plus-tiers.test.mts.
+setPlusTiersForTests(false);
+
+/** Every saved choice: six splits, three groups, the seven sets of kinds with at least one on. */
 function* everyChoice(): Generator<LiqChoice & { split: LiqSplit }> {
   for (const split of LIQ_SPLITS) for (const group of LIQ_GROUPS) for (let bits = 1; bits < 8; bits++) {
     yield { liq: !!(bits & 1), stops: !!(bits & 2), takes: !!(bits & 4), group, split };
@@ -29,7 +33,7 @@ test('every saved choice lights exactly one cell, and the cell says what the pho
       // A split of traders stays drawn whatever kinds are on (take profits alone included): its cell is lit, its groups are the columns.
       assert.equal(st.who, s.split); assert.equal(split, s.split);
       const groups = cols.map(c => c.group);
-      assert.deepEqual(groups, s.split === 'groups' ? ['all', 'profitable'] : s.split === 'pnl' ? ['profitable', 'losing'] : ['all', 'profitable', 'losing']);
+      assert.deepEqual(groups, s.split === 'groups' ? ['all', 'profitable'] : s.split === 'groupsLosing' ? ['all', 'losing'] : s.split === 'pnl' ? ['profitable', 'losing'] : ['all', 'profitable', 'losing']);
       for (const c of cols) assert.deepEqual([c.liq, c.stops, c.takes], [s.liq, s.stops, s.takes], 'each column the kinds that are on, its own take profits');
     } else {
       assert.equal(st.who, s.group, 'a group\'s cell');
@@ -40,7 +44,7 @@ test('every saved choice lights exactly one cell, and the cell says what the pho
     }
     assert.deepEqual(st.kinds, { liq: s.liq, stops: s.stops, takes: s.takes });
   }
-  assert.equal(n, 5 * 3 * 7 * 2);
+  assert.equal(n, 6 * 3 * 7 * 2);
 });
 
 test('Karl\'s way through the tab (2026-11-29): land, +PnL | −PnL, take profits, liquidations off: two columns all the way', () => {
@@ -175,4 +179,51 @@ test('held sideways, the kinds and the range keep apart: measured, the kinds clo
   assert.ok(tab.includes('return [...side.children].some(word => { const b = word.getBoundingClientRect(); return b.left < r.left - 1 || b.right > r.right + 1; });'));
   assert.ok(!tab.includes('side.scrollWidth > side.clientWidth'));
   assert.ok(css.includes('.liq-sum.tight .liq-side small { position: absolute; width: 1px; height: 1px;'));
+});
+
+test('multi-column full-width density bands and per-column dominance ratio badges', () => {
+  assert.deepEqual(columnBandStyle(0, 100, false), { fill: 0, edge: 0, peak: false });
+  assert.deepEqual(columnBandStyle(10, 0, true), { fill: 0, edge: 0, peak: false });
+  const lightLow = columnBandStyle(5, 100, false), lightMid = columnBandStyle(35, 100, false), lightHigh = columnBandStyle(100, 100, false);
+  const darkHigh = columnBandStyle(100, 100, true);
+  assert.ok(lightLow.fill > 0 && lightLow.fill < lightMid.fill && lightMid.fill < lightHigh.fill, 'band alpha rises monotonically with cluster weight');
+  assert.ok(lightHigh.fill < 0.45 && darkHigh.fill < 0.45, 'full-width bands stay translucent so solid/dashed cumulative curves read cleanly');
+  assert.ok(lightHigh.edge > lightHigh.fill, 'right-edge anchor stays stronger than the full-column wash');
+  assert.equal(lightLow.peak, false);
+  assert.equal(lightHigh.peak, true, 'heaviest clusters get a crisp 1 px peak accent');
+  assert.equal(darkHigh.peak, true);
+
+  const longLead = columnRatioBadge(113, 100);
+  assert.equal(longLead.side, 'long');
+  assert.equal(longLead.text, '▼1.13x');
+  assert.equal(longLead.shortText, '1.13x');
+  assert.ok(Math.abs(longLead.share - 113 / 213) < 1e-9);
+
+  const shortLead = columnRatioBadge(100, 142);
+  assert.equal(shortLead.side, 'short');
+  assert.equal(shortLead.text, '▲1.42x');
+  assert.equal(shortLead.shortText, '1.42x');
+
+  const even = columnRatioBadge(101, 100);
+  assert.equal(even.side, null);
+  assert.equal(even.text, '≈');
+
+  const oneSided = columnRatioBadge(50, 0);
+  assert.equal(oneSided.side, 'long');
+  assert.equal(oneSided.text, '▼∞');
+  assert.equal(oneSided.share, 1);
+
+  assert.deepEqual(columnRatioBadge(0, 0), { text: '', shortText: '', side: null, share: 0.5 });
+
+  // Gated quantile band ramp (Fable + Astra, 2026-12-06): suppresses weak haze below p45 and sharpens top clusters at p97.
+  const q = bandQuantiles([{ long: [5, 10, 20, 30, 40, 80, 150, 300, 600, 1000], short: [8, 12, 25, 35, 50, 90, 200, 400, 700, 1200] }]);
+  assert.ok(q.floor > 0 && q.ceil > q.floor, `p45=${q.floor}, p97=${q.ceil}`);
+  assert.equal(gatedBandStyle(q.floor, q.floor, q.ceil, true).fill, 0, 'sub-floor noise gets zero background haze');
+  assert.ok(gatedBandStyle(q.floor, q.floor, q.ceil, true).edge > 0, 'sub-floor bins still show on right-edge anchor');
+  const mid = gatedBandStyle((q.floor + q.ceil) / 2, q.floor, q.ceil, true);
+  const top = gatedBandStyle(q.ceil, q.floor, q.ceil, true);
+  const topLight = gatedBandStyle(q.ceil, q.floor, q.ceil, false);
+  assert.ok(mid.fill > 0 && mid.fill < top.fill && Math.abs(top.fill - 0.24) < 1e-9 && Math.abs(topLight.fill - 0.18) < 1e-9);
+  assert.equal(mid.peak, false);
+  assert.equal(top.peak, true);
 });

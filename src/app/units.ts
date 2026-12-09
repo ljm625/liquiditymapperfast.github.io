@@ -21,8 +21,8 @@ let current: Units = 'usd';
 export function setUnits(next: Units): void { current = next === 'coin' ? 'coin' : 'usd'; }
 export const units = (): Units => current;
 export const inCoins = (): boolean => current === 'coin';
-/** A saved value as the setting holds it: anything but 'coin' is dollars. */
-export const readUnits = (raw: unknown): Units => raw === 'coin' ? 'coin' : 'usd';
+/** A saved value as the setting holds it: dollars where it says so, else the coin (the default since 2026-12-05, store.ts revision 10). */
+export const readUnits = (raw: unknown): Units => raw === 'usd' ? 'usd' : 'coin';
 /** The unit's name for a heading or beside a figure: USD, or the coin's ticker (BTC). */
 export const unitName = (): string => current === 'coin' ? currentCoin().coin : 'USD';
 /**

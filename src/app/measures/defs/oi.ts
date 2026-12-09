@@ -1,5 +1,5 @@
 import { t } from '../../i18n.ts';
-import type { OiBar } from '../../store.ts';
+import type { OiBar } from '../../types.ts';
 import { figure, inCoins, signedAmount } from '../../units.ts';
 import { saidMax, saidSides } from '../../traded.ts';
 import type { OiPart } from '../../oi-change.ts';

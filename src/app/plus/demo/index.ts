@@ -14,4 +14,5 @@ import './demo.css';
 
 export { mountDemo, type DemoControl, type DemoHandle, type DemoOptions } from './demo.ts';
 export { mountVisuals, type VisualHosts } from './visuals.ts';
+export { mountSide } from './side.ts';
 export { createDemoStore, DEMO_KINDS, DEMO_START, kindsOn, lastOn, type DemoKind, type DemoLevels, type DemoStore, type DemoTraders } from './store.ts';

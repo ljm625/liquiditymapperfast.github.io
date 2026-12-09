@@ -1,9 +1,11 @@
 import { BinanceDiffDepthConnector, BookConnector, type Market } from './connector.ts';
 import { BTC, EARLIER_BROWSER_VENUES, type Coin, type MarketVenue } from './coins.ts';
 import { farSource } from './far-book.ts';
-import { FullBook, fullSnapshotUrl, fullTopic, parseFullDelta, parseFullSnapshot, type FullAction, type SnapshotResult } from './bybit-full-book.ts';
+import { FullBook, fullSnapshotUrl, fullTopic, nextCoverage, parseFullDelta, parseFullSnapshot, type FullAction, type SnapshotResult } from './bybit-full-book.ts';
 import { BookSide } from './book-side.ts';
-import { hyperliquidBookStep, hyperliquidLevelBounds } from '../analytics/hyperliquid-bounds.mts';
+import { hyperliquidBookStep, hyperliquidLevelBounds } from './hyperliquid-bounds.ts';
+import { BINANCE_ROUTES, PERP_SOCKET_API, Route, SPOT_REST, SPOT_STREAM, answeredBy, onRoute, spotHostOf } from './binance-routes.ts';
+import { socketRequest } from './history.ts';
 
 /**
  * The venues the browser connects to itself: public order-book and trade feeds for one coin (BTC unless the page was opened on another).
@@ -44,11 +46,18 @@ abstract class BinanceTrades extends TradeFeed {
     this.touch();
   }
 }
+/** What a Binance spot socket says of its host: one that opened serves this visitor, one that ended before it opened refused it (shared/binance-routes.ts). */
+const spotStreamOpened = (url: string): void => { BINANCE_ROUTES.spotStream.answered(spotHostOf(url)); };
+const spotStreamEnded = (url: string, opened: boolean): void => { if (!opened) BINANCE_ROUTES.spotStream.refused(spotHostOf(url)); };
+
 export class BinanceSpotTrades extends BinanceTrades {
   readonly id = 'binancespot'; readonly name = 'Binance spot'; readonly quote = 'USDT'; readonly marketType = 'spot' as const;
   constructor(market: Market = btc('binancespot')) { super(market); }
-  protected url() { return `wss://stream.binance.com:9443/ws/${this.symbol.toLowerCase()}@aggTrade`; }
+  /** On the host the spot streams' route picks as each connection starts. */
+  protected url() { return `${SPOT_STREAM[BINANCE_ROUTES.spotStream.pick()]}/ws/${this.symbol.toLowerCase()}@aggTrade`; }
   protected open() { /* the stream is chosen by the address */ }
+  protected override socketOpened(url: string) { spotStreamOpened(url); }
+  protected override socketEnded(url: string, opened: boolean) { spotStreamEnded(url, opened); }
 }
 export class BinancePerpTrades extends BinanceTrades {
   readonly id = 'binance'; readonly name = 'Binance'; readonly quote = 'USDT'; readonly marketType = 'perpetual' as const;
@@ -79,33 +88,99 @@ export class BinanceLiquidations extends TradeFeed {
   }
 }
 
-/** Binance USD-M perpetual: the diff-depth stream chained on the previous update id (\`pu\`), synchronised with a REST snapshot. */
+/**
+ * The futures WebSocket API in this realm (`BinancePerpConnector`, where fapi.binance.com refuses the visitor): the earliest a request may
+ * open a socket to it, and the spacing kept between two. Binance allows an address 300 connection attempts in 5 minutes and 2,400 request
+ * weight a minute (a snapshot costs 25 with its connection), so a connection that keeps failing at once stays far from both; after a rate
+ * limit (429) or a ban (418) the API is left alone for as long as its answer says. Exported for tests.
+ */
+export const PERP_SOCKET_TURN = { at: 0, spacingMs: 5_000 };
+/** How long the futures WebSocket API is left alone after a 429, or a 418 (a ban of 2 minutes at least), that does not say; and at most. */
+const REST_AFTER_429_MS = 60_000, REST_AFTER_418_MS = 120_000, REST_AFTER_MOST_MS = 3 * 86_400_000;
+
+/** A pause of `ms` that ends at once, with the signal's reason, when `signal` aborts. */
+function pause(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) { reject(signal.reason); return; }
+    const stop = (): void => { clearTimeout(timer); reject(signal.reason); };
+    const timer = setTimeout(() => { signal.removeEventListener('abort', stop); resolve(); }, ms);
+    (timer as { unref?: () => void }).unref?.();
+    signal.addEventListener('abort', stop, { once: true });
+  });
+}
+
+/**
+ * Binance USD-M perpetual: the diff-depth stream chained on the previous update id (\`pu\`), synchronised with a REST snapshot, or with the same
+ * snapshot from the futures WebSocket API where fapi.binance.com refuses the visitor (its streams serve them: shared/binance-routes.ts).
+ */
 export class BinancePerpConnector extends MarketBook {
   readonly id = 'binance'; readonly name = 'Binance'; readonly quote = 'USDT'; readonly marketType = 'perpetual' as const;
   constructor(market: Market = btc('binance')) { super(market); }
   #lastUpdateId = 0; #prevU = 0; #synced = false; #buffer: Record<string, unknown>[] = [];
   /** The connection a snapshot request is in flight for (-1: none), so one connection asks once and a retired one's answer is not taken for the next one's (as in the spot connector). */
   #loadingFor = -1;
+  /** Ends the futures WebSocket API request of the connection that asked for it when that connection ends (`reset`): its socket and its timer with it. */
+  #asking: AbortController | null = null;
   protected url() { return `wss://fstream.binance.com/public/ws/${this.symbol.toLowerCase()}@depth@100ms`; }
   protected open() { void this.#snapshot(); }
   async #snapshot(): Promise<void> {
     const generation = this.generation;
     if (this.#loadingFor === generation) return; this.#loadingFor = generation;
+    const asking = new AbortController(); this.#asking = asking;
     try {
-      const response = await fetch(`https://fapi.binance.com/fapi/v1/depth?symbol=${this.symbol}&limit=1000`, { signal: AbortSignal.timeout(10_000) });
-      if (!response.ok) throw new Error(`snapshot HTTP ${response.status}`);
-      const body = this.record(await response.json()); if (!body) throw new Error('snapshot not an object');
+      const body = await onRoute(BINANCE_ROUTES.perpSnapshot, host => host === 'usual' ? this.#restSnapshot() : this.#socketSnapshot(generation, asking.signal));
       // An answer for a connection that has since ended or been replaced would put the new one on a book from another moment and call it live.
       if (generation !== this.generation) return;
       this.seed(num(body.lastUpdateId), this.rows(body.bids), this.rows(body.asks));
     } catch (error) { if (generation === this.generation) this.fail(`snapshot failed: ${error instanceof Error ? error.message : String(error)}`.slice(0, 160)); }
-    finally { if (this.#loadingFor === generation) this.#loadingFor = -1; }
+    finally { if (this.#loadingFor === generation) this.#loadingFor = -1; if (this.#asking === asking) this.#asking = null; }
+  }
+  /** The snapshot from fapi.binance.com's REST; a refused answer is an error that carries its `status`, any answer read one marked as answered. */
+  async #restSnapshot(): Promise<Record<string, unknown>> {
+    const response = await fetch(`https://fapi.binance.com/fapi/v1/depth?symbol=${this.symbol}&limit=1000`, { signal: AbortSignal.timeout(10_000) });
+    if (!response.ok) throw Object.assign(new Error(`snapshot HTTP ${response.status}`), { status: response.status });
+    let answer: unknown;
+    try { answer = await response.json(); } catch (error) { throw answeredBy(error, response.status); }
+    const body = this.record(answer); if (!body) throw answeredBy(new Error('snapshot not an object'), response.status);
+    return body;
+  }
+  /**
+   * The same snapshot from the futures WebSocket API: one request on a socket of its own, its reply checked before the book takes it. At
+   * most one socket every `PERP_SOCKET_TURN.spacingMs` in this realm, none while a rate limit rests, and none for a connection that has
+   * ended (its request ends with it: `reset`). Any reply marks the API as serving this visitor (shared/binance-routes.ts `hostAnswered`).
+   */
+  async #socketSnapshot(generation: number, signal: AbortSignal): Promise<Record<string, unknown>> {
+    const wait = PERP_SOCKET_TURN.at - Date.now();
+    if (wait > PERP_SOCKET_TURN.spacingMs) throw new Error(`the futures WebSocket API is rate-limited: resting ${Math.ceil(wait / 1000)} s`);
+    if (wait > 0) await pause(wait, signal);
+    if (generation !== this.generation || signal.aborted) throw new DOMException('the connection ended', 'AbortError');
+    PERP_SOCKET_TURN.at = Date.now() + PERP_SOCKET_TURN.spacingMs;
+    const id = `depth${generation}`;
+    const reply = this.record(await socketRequest(PERP_SOCKET_API, JSON.stringify({ id, method: 'depth', params: { symbol: this.symbol, limit: 1000 } }), 10_000, signal));
+    const fault = (message: string, status?: unknown): Error => Object.assign(new Error(message), typeof status === 'number' ? { status } : { answered: 200 });
+    if (!reply || reply.id !== id) throw fault('socket snapshot: not its reply');
+    if (reply.status === 429 || reply.status === 418) PERP_SOCKET_TURN.at = Math.max(PERP_SOCKET_TURN.at, Date.now() + this.#restAfter(reply));
+    if (reply.status !== 200) throw fault(`socket snapshot status ${String(reply.status)} ${JSON.stringify(reply.error ?? null)}`, reply.status);
+    const body = this.record(reply.result), last = num(body?.lastUpdateId);
+    if (!body || !Number.isSafeInteger(last) || last <= 0 || !Array.isArray(body.bids) || !Array.isArray(body.asks)) throw fault('socket snapshot: not a book');
+    return body;
+  }
+  /**
+   * How long a rate-limited reply of the WebSocket API asks to be left alone: its ban's end less its own clock (`error.data.retryAfter` and
+   * `serverTime`, both in ms, as Binance's WebSocket APIs send them), never less than the least such a status means.
+   */
+  #restAfter(reply: Record<string, unknown>): number {
+    const data = this.record(this.record(reply.error)?.data), until = num(data?.retryAfter), at = num(data?.serverTime);
+    const least = reply.status === 418 ? REST_AFTER_418_MS : REST_AFTER_429_MS;
+    return Number.isFinite(until) && Number.isFinite(at) && until > at ? Math.min(REST_AFTER_MOST_MS, Math.max(least, until - at)) : least;
   }
   /** Install the REST snapshot and replay the diff events buffered while it loaded. */
   seed(lastUpdateId: number, bids: [number, number][], asks: [number, number][]): void {
     this.#lastUpdateId = lastUpdateId; this.replace(this.bids, bids); this.replace(this.asks, asks);
     this.#synced = false; this.#prevU = 0;
-    for (const event of this.#buffer.splice(0)) this.#event(event);
+    // An event that fails the connection ends the replay: the rest would each fail it again against the emptied book, counting a failure apiece.
+    const generation = this.generation;
+    for (const event of this.#buffer.splice(0)) { this.#event(event); if (generation !== this.generation) return; }
     this.touch();
   }
   onMessage(text: string) {
@@ -123,7 +198,7 @@ export class BinancePerpConnector extends MarketBook {
     } else if (pu !== this.#prevU) { this.fail(`sequence gap ${this.#prevU} -> ${pu}`); return; }
     this.#prevU = u; this.apply(this.bids, this.rows(e.b)); this.apply(this.asks, this.rows(e.a)); this.touch();
   }
-  protected override reset() { super.reset(); this.#lastUpdateId = 0; this.#prevU = 0; this.#synced = false; this.#buffer = []; }
+  protected override reset() { super.reset(); this.#lastUpdateId = 0; this.#prevU = 0; this.#synced = false; this.#buffer = []; this.#asking?.abort(); this.#asking = null; }
 }
 
 // ---- Bybit --------------------------------------------------------------------------------------------------------------------------
@@ -144,6 +219,44 @@ const BYBIT_ANCHOR_WAIT_MS = 10_000;
  * same socket do: it is no longer drawn, and the socket is dropped and connected again.
  */
 const BYBIT_BOOK_STALL_MS = 30_000;
+/**
+ * The socket's own book, read where Bybit's REST refuses the visitor (`BYBIT_REST`): a snapshot on subscribing, then deltas whose `u`
+ * follows the last by one; a new snapshot replaces the book. 1000 levels a side on both markets, the most the socket sends: measured from
+ * the United States on 2026-12-04, the BTC perpetual's reached 0.8 % under its mid and 0.6 % over it, spot's 2.4 % and 2.1 %. Only a
+ * book's top level sends a heartbeat, so a quiet book of 1000 levels may send nothing for a while.
+ */
+const socketTopic = (symbol: string): string => `orderbook.1000.${symbol}`;
+/** Bybit's clock: the small request a moved route asks to learn whether the REST serves this visitor again (the venue registry's probe too). */
+const BYBIT_TIME_URL = 'https://api.bybit.com/v5/market/time';
+const BYBIT_RECHECK_TIMEOUT_MS = 10_000;
+/** Snapshot requests refused in a row, with no answer from the REST before them in this realm, that move Bybit's markets to the socket's book. */
+export const BYBIT_REFUSALS_TO_MOVE = 3;
+/**
+ * Which book Bybit's markets read in this realm: the full book while Bybit's REST serves this visitor, else the socket's own.
+ *
+ * The full book is seeded from REST (`full_orderbook`), and Bybit refuses some countries there: from the United States (measured
+ * 2026-12-04) api.bybit.com and api.bytick.com answer every market-data path with CloudFront's 403 ("configured to block access from your
+ * country") and no CORS headers, so a page sees a network failure, while stream.bybit.com serves the visitor. The route (a `Route` of
+ * shared/binance-routes.ts, which only the page and its worker turn on: the server always reads the full book) moves to the socket's book
+ * once `BYBIT_REFUSALS_TO_MOVE` snapshot requests in a row have been refused before the REST ever answered. A refusal is a request
+ * rejected with no answer at all while the market's socket is live (so the network is up and Bybit's socket serves the visitor), or a
+ * 403 a page can read (the same refusal, should CloudFront ever send CORS headers with it); any other answer, an error status included,
+ * shows that the REST serves the visitor and starts the count again; a timeout shows nothing. One refusal is not enough: a blip at the
+ * wrong moment looks the same, and the socket's book is shallower, so a visitor Bybit serves should not be moved by one. Both markets read the same REST and follow the one route. A moved route asks Bybit's clock again now and
+ * then (`Route.pick`: 5 minutes after the move, then twice as long each time, up to an hour), and an answer brings both markets back to
+ * the full book.
+ */
+export const BYBIT_REST = {
+  route: new Route(),
+  /** Refusals in a row since the REST last answered. */
+  refusals: 0,
+  /** A snapshot request was refused (see above). */
+  refused(): void { if (++this.refusals >= BYBIT_REFUSALS_TO_MOVE) this.route.refused('usual'); },
+  /** The REST answered: the route stays on the full book, or comes back to it. */
+  answered(): void { this.refusals = 0; this.route.answered('usual'); },
+  /** Back to the full book with nothing learnt (tests). */
+  reset(): void { this.refusals = 0; this.route.reset(); },
+};
 
 /**
  * Bybit: the full-depth book (`orderbook.full.<symbol>` deltas synchronised with the `full_orderbook` snapshot, shared/bybit-full-book.ts),
@@ -155,6 +268,10 @@ const BYBIT_BOOK_STALL_MS = 30_000;
  * book loads or re-synchronises), and the book is drawn only while it is synchronised. A snapshot that fails is asked for again on the same
  * socket; only a book whose numbering breaks over and over drops the socket. A connector run for its trades alone (`bookRead = false`)
  * subscribes no book and reads no snapshot; spot's then subscribes its ticker, so a quiet market still shows the socket is alive.
+ *
+ * Where Bybit's REST refuses the visitor (`BYBIT_REST`) there is no snapshot to seed the full book with: a market then reads the socket's
+ * own book (`orderbook.1000.<symbol>`, 1000 levels a side) instead, switching topics on the socket it has, so its trades never stop, and
+ * goes back to the full book the same way once the REST serves the visitor again.
  */
 abstract class BybitBook extends MarketBook {
   readonly quote = 'USDT';
@@ -171,30 +288,60 @@ abstract class BybitBook extends MarketBook {
    * channel's own deadline, which holds whether the book is live, loading or withdrawn after a gap.
    */
   #bookFrameAt = 0;
+  /**
+   * Which book this connection reads (`BYBIT_REST`): the full book or the socket's own. Its send, to switch topics on the socket it has
+   * (null between connections). The socket book's last `u` (0: no snapshot yet) and coverage epoch (one counter with the full book's,
+   * shared/bybit-full-book.ts `nextCoverage`). Whether a recheck of the REST is out.
+   */
+  #mode: 'full' | 'socket' = 'full';
+  #send: ((p: unknown) => void) | null = null;
+  #u = 0; #socketEpoch = 0; #rechecking = false;
   protected url() { return `wss://stream.bybit.com/v5/public/${this.category}`; }
   /** Topics this market subscribes that carry open interest: the perpetual's ticker (spot has none). */
   protected oiTopics(): string[] { return []; }
   protected open(send: (p: unknown) => void) {
     const s = this.symbol;
+    // The book the route is on as the connection starts (never `pick`: a recheck asks Bybit's clock, `check`).
+    this.#send = send; this.#mode = this.bookRead && BYBIT_REST.route.on === 'other' ? 'socket' : 'full';
+    if (this.#mode === 'socket') this.#socketBook();
+    const book = this.bookRead ? [this.#mode === 'socket' ? socketTopic(s) : fullTopic(s)] : [];
     const liveness = this.category === 'spot' && !this.bookRead ? [`tickers.${s}`] : [];
-    send({ op: 'subscribe', args: [...(this.bookRead ? [fullTopic(s)] : []), `publicTrade.${s}`, ...(this.category === 'linear' ? [`allLiquidation.${s}`] : []), ...this.oiTopics(), ...liveness] });
+    send({ op: 'subscribe', args: [...book, `publicTrade.${s}`, ...(this.category === 'linear' ? [`allLiquidation.${s}`] : []), ...this.oiTopics(), ...liveness] });
     this.#bookFrameAt = Date.now();
-    if (this.bookRead) this.#later(BYBIT_SNAPSHOT_FIRST_MS);
+    if (this.bookRead && this.#mode === 'full') this.#later(BYBIT_SNAPSHOT_FIRST_MS);
   }
   override keepalive() { return { everyMs: 20_000, frame: () => ({ op: 'ping' }) }; }
-  /** Drawn only while synchronised and fresh by its own deltas (a quiet book's empty ones included): trades say nothing about the book. */
-  protected override bookReady(now: number): boolean { return this.#full.live && now - this.#full.appliedAt <= BYBIT_BOOK_STALL_MS; }
-  protected override bookEpoch(): number { return this.#full.coverageEpoch; }
+  /**
+   * Drawn only while synchronised and fresh by its own deltas (a quiet book's empty ones included): trades say nothing about the book. The
+   * socket's book is drawn once its snapshot came, with no freshness of its own (`socketTopic`: a quiet one may send nothing).
+   */
+  protected override bookReady(now: number): boolean {
+    if (this.#mode === 'socket') return this.#u > 0;
+    return this.#full.live && now - this.#full.appliedAt <= BYBIT_BOOK_STALL_MS;
+  }
+  protected override bookEpoch(): number { return this.#mode === 'socket' ? this.#socketEpoch : this.#full.coverageEpoch; }
   /**
    * The book channel has stopped: no frame of its topic (not even a quiet book's empty one) for `BYBIT_BOOK_STALL_MS`, while the book
    * was live, loading or withdrawn: other topics keeping the socket alive do not hide it. The socket is dropped and connected again.
+   * The socket's book has no such deadline (`socketTopic`). Also where a live market follows its route (`BYBIT_REST`): to the socket's
+   * book when the other market's refusals moved it, back to the full book once the REST answers, and where a due recheck asks Bybit's clock.
    */
   override check(now: number = Date.now()): void {
     super.check(now);
-    if (this.bookRead && this.state === 'live' && now - this.#bookFrameAt > BYBIT_BOOK_STALL_MS) this.fail(`book silent ${Math.round(BYBIT_BOOK_STALL_MS / 1000)} s`);
+    if (!this.bookRead || this.state !== 'live') return;
+    if (this.#mode === 'full') {
+      if (now - this.#bookFrameAt > BYBIT_BOOK_STALL_MS) this.fail(`book silent ${Math.round(BYBIT_BOOK_STALL_MS / 1000)} s`);
+      else if (BYBIT_REST.route.on === 'other' && !this.#full.live) this.#toSocket();
+      return;
+    }
+    if (BYBIT_REST.route.on === 'usual') this.#toFull();
+    else if (!this.#rechecking && BYBIT_REST.route.pick() === 'usual') void this.#recheck();
   }
   override bookDetail(): string | null {
-    if (!this.bookRead || this.#full.live) return null;
+    if (!this.bookRead) return null;
+    // The socket's book has nothing to re-synchronise: its snapshot comes on subscribing.
+    if (this.#mode === 'socket') return this.#u > 0 ? null : 'loading the full book';
+    if (this.#full.live) return null;
     return this.#full.lastFault ? `book re-synchronising (${this.#full.lastFault})` : 'loading the full book';
   }
   onMessage(text: string) {
@@ -202,8 +349,10 @@ abstract class BybitBook extends MarketBook {
     // A refused subscription is a broken connection (an unknown symbol, a topic the venue no longer serves): retried with backoff.
     if (m.op === 'subscribe') { if (m.success === false) this.fail(`subscription refused: ${String(m.ret_msg ?? '')}`.slice(0, 160)); return; }
     const topic = String(m.topic ?? '');
+    if (topic === socketTopic(this.symbol)) { if (this.bookRead && this.#mode === 'socket') this.#socketFrame(m); return; }
     if (topic === fullTopic(this.symbol)) {
-      if (!this.bookRead) return;
+      // The full book's frames still in flight after a move to the socket's book are not this book's (nor the socket book's after a move back).
+      if (!this.bookRead || this.#mode !== 'full') return;
       const delta = parseFullDelta(m, this.symbol), now = Date.now();
       const progress = this.#full.progressAt, action = delta === 'bad' ? this.#full.fault('unreadable book frame', now) : delta ? this.#full.delta(delta, now) : 'none';
       // Only a frame that moved the book on (applied, or held for a snapshot) keeps the book channel's deadline: one that repeats a `u`
@@ -248,13 +397,14 @@ abstract class BybitBook extends MarketBook {
     }
   }
   protected override reset() {
-    super.reset(); this.#full.reset(); this.#sides();
+    // A connection ends: the next one reads the book its route is on as it opens (`open`).
+    super.reset(); this.#full.reset(); this.#mode = 'full'; this.#send = null; this.#u = 0; this.#sides();
     this.#asking = null; this.#pause = 0; this.#lastPrice = 0; this.#lastPriceAt = 0; this.#lookedAt = 0; this.#bookFrameAt = Date.now();
     if (this.#retry) clearTimeout(this.#retry); this.#retry = null;
   }
 
-  /** The book's sides are the full book's (replaced whole when a snapshot seeds or a refresh swaps in). */
-  #sides(): void { if (this.bids !== this.#full.bids || this.asks !== this.#full.asks) { this.bids = this.#full.bids; this.asks = this.#full.asks; } }
+  /** While it reads the full book, the book's sides are the full book's (replaced whole when a snapshot seeds or a refresh swaps in); the socket's book keeps its own. */
+  #sides(): void { if (this.#mode === 'full' && (this.bids !== this.#full.bids || this.asks !== this.#full.asks)) { this.bids = this.#full.bids; this.asks = this.#full.asks; } }
   #act(action: FullAction): void {
     if (action === 'snapshot') this.#ask();
     else if (action === 'reconnect') this.fail(`book: ${this.#full.lastFault ?? 'numbering broken'} (three times in a minute)`.slice(0, 160));
@@ -270,7 +420,9 @@ abstract class BybitBook extends MarketBook {
   #nextPause(): number { this.#pause = Math.min(BYBIT_SNAPSHOT_MAX_PAUSE_MS, this.#pause ? this.#pause * 2 : 500); return this.#pause * (1 + Math.random() / 4); }
   /** Seed the book from a snapshot (one request out at a time per connection and epoch). */
   #ask(): void {
-    if (!this.bookRead || this.#full.live || this.state === 'stopped') return;
+    if (!this.bookRead || this.#mode !== 'full' || this.#full.live || this.state === 'stopped') return;
+    // The other market's refusals moved the route (`BYBIT_REST`): no snapshot is asked of a REST that refuses this visitor.
+    if (BYBIT_REST.route.on === 'other') { this.#toSocket(); return; }
     const generation = this.generation, epoch = this.#full.epoch;
     if (this.#asking && this.#asking.generation === generation && this.#asking.epoch === epoch) return;
     if (this.#retry) { clearTimeout(this.#retry); this.#retry = null; }
@@ -279,7 +431,7 @@ abstract class BybitBook extends MarketBook {
   /** At most every few seconds, on a trade or a book frame: whether the seed's audit is due or the price has come near enough a frontier, and if so read a snapshot. */
   #look(): void {
     const now = Date.now();
-    if (!this.bookRead || !this.#full.live || this.#asking || now - this.#lookedAt < BYBIT_REFRESH_LOOK_MS) return;
+    if (!this.bookRead || this.#mode !== 'full' || !this.#full.live || this.#asking || now - this.#lookedAt < BYBIT_REFRESH_LOOK_MS) return;
     this.#lookedAt = now;
     // Judged at the last trade while one came in the last minute, else at the book's own mid (a quiet book trades seldom).
     const mid = this.#lastPrice > 0 && now - this.#lastPriceAt <= 60_000 ? this.#lastPrice : this.#full.mid();
@@ -292,7 +444,14 @@ abstract class BybitBook extends MarketBook {
     let result: SnapshotResult | 'failed' = 'failed';
     try {
       // A plain GET without credentials: the answer is public, and a credentialed request would need more of the venue's CORS answer.
-      const response = await fetch(fullSnapshotUrl(this.category, this.symbol), { credentials: 'omit', signal: AbortSignal.timeout(BYBIT_SNAPSHOT_TIMEOUT_MS) });
+      const response = await fetch(fullSnapshotUrl(this.category, this.symbol), { credentials: 'omit', signal: AbortSignal.timeout(BYBIT_SNAPSHOT_TIMEOUT_MS) }).catch((error: unknown) => {
+        // No answer at all: how Bybit's refusal of a country reaches a page (`BYBIT_REST`), as a network that is down does; counted only
+        // while this connection's socket is live, which shows the network up and Bybit serving the visitor there.
+        if (error instanceof TypeError && generation === this.generation && this.state === 'live') BYBIT_REST.refused();
+        throw error;
+      });
+      // Any answer shows that the REST serves this visitor, except the 403 of that refusal (should a page ever be let read it).
+      if (response.status === 403) BYBIT_REST.refused(); else BYBIT_REST.answered();
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const body: unknown = await response.json();
       if (generation !== this.generation) return;
@@ -304,7 +463,8 @@ abstract class BybitBook extends MarketBook {
     } finally {
       if (this.#asking?.generation === generation && this.#asking.epoch === epoch) this.#asking = null;
     }
-    if (generation !== this.generation || this.state === 'stopped') return;
+    // A connection that ended, or that moved to the socket's book meanwhile, takes nothing from this answer.
+    if (generation !== this.generation || this.state === 'stopped' || this.#mode !== 'full') return;
     if (refresh) {
       // 'rejected' and 'unchanged' already paused the next refresh; 'wait' finishes once the book reaches the snapshot.
       if (result === 'failed') this.#full.failRefresh(Date.now(), epoch);
@@ -314,10 +474,62 @@ abstract class BybitBook extends MarketBook {
     if (result === 'seeded') { this.#pause = 0; this.#bookFrameAt = Date.now(); this.#sides(); this.touch(); return; }
     // An answer to an earlier epoch's request schedules nothing: the current epoch asks for its own.
     if (epoch !== this.#full.epoch) return;
+    // Refused often enough that the route moved (`BYBIT_REST`): the socket's own book, on this socket.
+    if (BYBIT_REST.route.on === 'other') { this.#toSocket(); return; }
     // 'wait': the book seeds itself once the stream reaches the snapshot's anchor; one the stream never brings is read again after a
     // while. 'stale': a newer epoch has asked (or will) for its own.
     if (result === 'wait') this.#later(BYBIT_ANCHOR_WAIT_MS);
     else if (result === 'retry' || result === 'failed') this.#later(this.#nextPause());
+  }
+
+  /** The socket's book starts empty, on sides of its own (never the full book's, which its synchronisation replaces whole). */
+  #socketBook(): void { this.bids = new BookSide(); this.asks = new BookSide(); this.#u = 0; this.#socketEpoch = nextCoverage(); }
+  /** One frame of the socket's own book: a snapshot replaces it whole, and each delta must follow the last `u` by one (a gap drops the socket). */
+  #socketFrame(m: Record<string, unknown>): void {
+    const d = this.record(m.data); if (!d) return;
+    const u = num(d.u);
+    if (!Number.isSafeInteger(u) || u <= 0) { this.fail('book: unreadable frame'); return; }
+    this.#bookFrameAt = Date.now();
+    if (m.type === 'snapshot') {
+      this.replace(this.bids, this.rows(d.b)); this.replace(this.asks, this.rows(d.a));
+      this.#u = u; this.#socketEpoch = nextCoverage(); this.touch();
+      return;
+    }
+    if (!this.#u) return; // deltas before the first snapshot
+    if (u !== this.#u + 1) { this.fail(`book: sequence gap ${this.#u} -> ${u}`); return; }
+    this.#u = u; this.apply(this.bids, this.rows(d.b)); this.apply(this.asks, this.rows(d.a)); this.touch();
+  }
+  /**
+   * The socket's own book from now on, on this connection (the REST refused this visitor: `BYBIT_REST`): the full book's topic is left and
+   * the socket book's subscribed, and nothing of the full book's synchronisation goes on. Trades keep coming on the same socket.
+   */
+  #toSocket(): void {
+    const send = this.#send;
+    if (this.#mode === 'socket' || !send || !this.bookRead || this.state === 'stopped') return;
+    if (this.#retry) clearTimeout(this.#retry); this.#retry = null;
+    this.#asking = null; this.#pause = 0; this.#full.reset();
+    this.#mode = 'socket'; this.#socketBook(); this.#bookFrameAt = Date.now();
+    try { send({ op: 'unsubscribe', args: [fullTopic(this.symbol)] }); send({ op: 'subscribe', args: [socketTopic(this.symbol)] }); }
+    catch { this.fail('book: could not move to the socket\'s book'); }
+  }
+  /** Back to the full book on this connection (the REST serves this visitor again: `BYBIT_REST`), its snapshot asked for as on connecting. */
+  #toFull(): void {
+    const send = this.#send;
+    if (this.#mode === 'full' || !send || this.state === 'stopped') return;
+    this.#mode = 'full'; this.#u = 0; this.#full.reset(); this.#sides(); this.#pause = 0; this.#bookFrameAt = Date.now();
+    try { send({ op: 'unsubscribe', args: [socketTopic(this.symbol)] }); send({ op: 'subscribe', args: [fullTopic(this.symbol)] }); }
+    catch { this.fail('book: could not move back to the full book'); return; }
+    this.#later(BYBIT_SNAPSHOT_FIRST_MS);
+  }
+  /** A due recheck (`check`): asks Bybit's clock whether the REST serves this visitor now; an answer brings both markets back to the full book. */
+  async #recheck(): Promise<void> {
+    this.#rechecking = true;
+    try {
+      const response = await fetch(BYBIT_TIME_URL, { credentials: 'omit', signal: AbortSignal.timeout(BYBIT_RECHECK_TIMEOUT_MS) });
+      if (response.status !== 403) BYBIT_REST.answered();
+    } catch { /* refused again, or no network: the next recheck is due after twice the pause */ }
+    finally { this.#rechecking = false; }
+    if (BYBIT_REST.route.on === 'usual') this.#toFull();
   }
 }
 export class BybitConnector extends BybitBook {
@@ -662,14 +874,27 @@ export class MexcConnector extends MarketBook {
 
 // ---- Binance spot ---------------------------------------------------------------------------------------------------------------------
 
-/** Binance spot's book: the server's diff-depth connector (shared/connector.ts), for any coin; the deepest spot book (5000 levels a snapshot). */
+/**
+ * Binance spot's book: the server's diff-depth connector (shared/connector.ts), for any coin; the deepest spot book (5000 levels a snapshot).
+ * Its stream and its snapshot each go by their route (shared/binance-routes.ts): Binance's market-data hosts where the usual ones refuse the
+ * visitor, the snapshot given longer there (it answered 4 to 7 times slower from here) while still inside the connection's 30 s to go live.
+ */
 export class BinanceSpotBook extends BinanceDiffDepthConnector {
   readonly id = 'binancespot'; readonly name = 'Binance spot'; readonly quote = 'USDT';
   declare protected readonly market: Market;
   constructor(market: Market = btc('binancespot')) { super(market); }
   get symbol(): string { return this.market.symbol; }
-  protected readonly wsBase = 'wss://stream.binance.com:9443'; protected readonly restBase = 'https://api.binance.com';
+  /** Read once as each connection starts (`url`): the host the spot streams' route picks then. */
+  protected get wsBase(): string { return SPOT_STREAM[BINANCE_ROUTES.spotStream.pick()]; }
+  protected readonly restBase = SPOT_REST.usual;
   protected override readonly snapshotLimit = 5000;
+  protected override snapshotBody(): Promise<unknown> {
+    return onRoute(BINANCE_ROUTES.spotRest, host => this.restSnapshot(SPOT_REST[host], host === 'usual' ? 10_000 : 20_000));
+  }
+  /** On the market-data host the snapshot may take its 20 s after a slow refusal of the usual one: there a connection has longer to go live. */
+  protected override startupMs(): number { return super.startupMs() + (BINANCE_ROUTES.spotRest.on === 'other' ? 15_000 : 0); }
+  protected override socketOpened(url: string) { spotStreamOpened(url); }
+  protected override socketEnded(url: string, opened: boolean) { spotStreamEnded(url, opened); }
 }
 
 // ---- The set ------------------------------------------------------------------------------------------------------------------------
@@ -699,14 +924,14 @@ const POST_JSON = { method: 'POST', headers: { 'content-type': 'application/json
 /** Each market: its name, kind, reachability request and connectors for one coin's listing there. */
 const VENUE_SPECS: readonly (Omit<BrowserVenue, 'listed' | 'make'> & { id: MarketVenue; make(market: Market): Made })[] = [
   { id: 'binance', name: 'Binance', kind: 'perp', recommended: true, probe: { url: 'https://fapi.binance.com/fapi/v1/ping' }, make: m => ({ book: new BinancePerpConnector(m), feeds: [new BinancePerpTrades(m)], liquidations: [new BinanceLiquidations(m)] }) },
-  { id: 'bybit', name: 'Bybit', kind: 'perp', recommended: true, probe: { url: 'https://api.bybit.com/v5/market/time' }, make: m => ({ book: new BybitConnector(m), feeds: [] }) },
+  { id: 'bybit', name: 'Bybit', kind: 'perp', recommended: true, probe: { url: BYBIT_TIME_URL }, make: m => ({ book: new BybitConnector(m), feeds: [] }) },
   { id: 'okx', name: 'OKX', kind: 'perp', recommended: true, probe: { url: 'https://www.okx.com/api/v5/public/time' }, make: m => ({ book: new OkxConnector(m), feeds: [] }) },
   { id: 'bitget', name: 'Bitget', kind: 'perp', recommended: true, probe: { url: 'https://api.bitget.com/api/v2/public/time' }, make: m => ({ book: new BitgetConnector(m), feeds: [] }) },
   { id: 'hyperliquid', name: 'Hyperliquid', kind: 'perp', recommended: true, probe: { url: 'https://api.hyperliquid.xyz/info', init: { ...POST_JSON, body: JSON.stringify({ type: 'l2Book', coin: 'BTC' }) } }, make: m => ({ book: new HyperliquidConnector(m), feeds: [] }) },
   { id: 'deribit', name: 'Deribit', kind: 'perp', recommended: true, probe: { url: 'https://www.deribit.com/api/v2/public/get_time' }, make: m => ({ book: new DeribitConnector(m), feeds: [] }) },
   { id: 'binancespot', name: 'Binance spot', kind: 'spot', recommended: true, probe: { url: 'https://api.binance.com/api/v3/ping' }, make: m => ({ book: new BinanceSpotBook(m), feeds: [new BinanceSpotTrades(m)] }) },
   { id: 'coinbase', name: 'Coinbase', kind: 'spot', recommended: true, probe: { url: 'https://api.exchange.coinbase.com/time' }, make: m => ({ book: new CoinbaseConnector(m), feeds: [] }) },
-  { id: 'bybitspot', name: 'Bybit spot', kind: 'spot', recommended: true, probe: { url: 'https://api.bybit.com/v5/market/time' }, make: m => ({ book: new BybitSpotConnector(m), feeds: [] }) },
+  { id: 'bybitspot', name: 'Bybit spot', kind: 'spot', recommended: true, probe: { url: BYBIT_TIME_URL }, make: m => ({ book: new BybitSpotConnector(m), feeds: [] }) },
   { id: 'okxspot', name: 'OKX spot', kind: 'spot', recommended: true, probe: { url: 'https://www.okx.com/api/v5/public/time' }, make: m => ({ book: new OkxSpotConnector(m), feeds: [] }) },
   { id: 'bitgetspot', name: 'Bitget spot', kind: 'spot', recommended: true, probe: { url: 'https://api.bitget.com/api/v2/public/time' }, make: m => ({ book: new BitgetSpotConnector(m), feeds: [] }) },
   // Optional (Research_Findings.md, 2026-10-08): large by volume and open interest, but a page gets only its best 20

@@ -28,11 +28,13 @@ test('the free days are today and the seven UTC days before it, whatever the hou
 });
 
 test('a local stand-in may answer for the Plus server while testing, and nothing else may', () => {
-  assert.equal(plusApi(''), PLUS_API);
-  assert.equal(plusApi('?plus=http://127.0.0.1:8799/v1'), 'http://127.0.0.1:8799/v1');
-  assert.equal(plusApi('?plus=http://localhost:8799/v1/'), 'http://localhost:8799/v1', 'no slash at its end');
-  assert.equal(plusApi('?plus=https://evil.example/v1'), PLUS_API, 'another host is not taken');
-  assert.equal(plusApi('?plus=javascript:alert(1)'), PLUS_API);
+  // On a page served from this computer (under the tiers the only page that takes a stand-in: plus-tiers.test.mts).
+  const page = '127.0.0.1';
+  assert.equal(plusApi('', page), PLUS_API);
+  assert.equal(plusApi('?plus=http://127.0.0.1:8799/v1', page), 'http://127.0.0.1:8799/v1');
+  assert.equal(plusApi('?plus=http://localhost:8799/v1/', page), 'http://localhost:8799/v1', 'no slash at its end');
+  assert.equal(plusApi('?plus=https://evil.example/v1', page), PLUS_API, 'another host is not taken');
+  assert.equal(plusApi('?plus=javascript:alert(1)', page), PLUS_API);
 });
 
 test('a pass says whose it is and when it runs out; anything else is no pass', () => {

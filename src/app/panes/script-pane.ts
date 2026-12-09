@@ -164,6 +164,9 @@ export class ScriptPane extends TimePane {
   readonly #ui: ScriptsPanelState = { editing: null, draft: null, message: null, armed: null };
   #button: HTMLButtonElement;
 
+  /** The source has more than it answered (a membership's older history): the scripts read again. */
+  olderChanged(): void { this.#data.olderChanged(); }
+
   constructor(host: HTMLElement, store: Store, view: View, private hub: Hub) {
     super(host, store, view, 'script');
     this.#data = new ScriptData(hub, () => this.refresh());

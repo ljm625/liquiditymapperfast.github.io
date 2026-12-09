@@ -6,7 +6,7 @@ import { Ranker } from '../src/app/cvd/rank.ts';
 import { buildModel } from '../src/app/cvd/model.ts';
 import { CVD_DEFAULTS } from '../src/app/cvd/settings.ts';
 import { laneNet, laneRange, sharedRange } from '../src/app/cvd/hero.ts';
-import { aggregateLabel, divergence, rowHover, rowLabel } from '../src/app/cvd/text.ts';
+import { aggregateLabel, divergence, flowWindows, rowHover, rowLabel } from '../src/app/cvd/text.ts';
 import { buildStrip, pulseRows, rowLines, sizeBands, sizeRows, windowCoins } from '../src/app/cvd/strip.ts';
 import { BLOCK, TapeRing } from '../src/app/tape/ring.ts';
 import type { TapeBatch } from '../src/shared/tape.ts';
@@ -56,15 +56,20 @@ test('the flow column in coins: lines and labels from the coin series, ranking a
   assert.deepEqual(coins.rows.map(r => [r.key, r.share]), usd.rows.map(r => [r.key, r.share]), 'ranked and shared by the dollars');
   // The note is judged on the dollars: 36K sold against 60K bought passes a 10K line though neither side has 10K coins.
   assert.ok(divergence(coins, 10_000));
+  const w = (bare = false) => flowWindows({ t0: NOW - 60_000, t1: NOW + 1_000, live: true, chip: null, rankSec: 3_600, rankEnd: NOW, rankLive: true, rebase: true, bare, now: NOW, merge: true });
   inCoinMode(() => {
-    const label = aggregateLabel(coins, 120).map(l => l.text).join(' | ');
-    assert.match(label, /\+450 BTC/); assert.match(label, /−270 BTC/); assert.match(label, /\+180 BTC/);
-    const row = rowLabel(coins.rows[0]!, '1H', 120, false).map(l => l.text).join(' | ');
-    assert.match(row, /720 BTC/); assert.doesNotMatch(row, /\$/);
-    const hover = rowHover(coins.rows[0]!, 60, NOW, '1H');
+    const label = aggregateLabel(coins, w(), 200).map(l => l.text).join(' | ');
+    assert.match(label, /\+450 BTC/); assert.match(label, /−270 BTC/);
+    const row = rowLabel(coins.rows[0]!, w(), 120, false).map(l => l.text).join(' | ');
+    assert.match(row, /\+450 BTC/); assert.doesNotMatch(row, /\$/);
+    const hover = rowHover(coins.rows[0]!, w(), { column: 60, time: NOW });
     assert.ok(hover.some(l => l.label === 'Perp buys / sells' && l.text === '450 BTC / 0 BTC'));
+    assert.ok(hover.some(l => l.label === 'Share / traded' && /720 BTC$/.test(l.text)), 'what the row traded, in the box');
+    // A narrow gutter writes its figures bare and the top row names the coin once.
+    const bare = aggregateLabel(coins, w(true), 200).map(l => l.text);
+    assert.ok(bare.includes('BTC') && bare.includes('P +450') && bare.includes('S −270'), bare.join(' | '));
   });
-  assert.match(aggregateLabel(usd, 120).map(l => l.text).join(' | '), /\+\$60K/, 'dollars as they were');
+  assert.match(aggregateLabel(usd, w(), 120).map(l => l.text).join(' | '), /\+\$60K/, 'dollars as they were');
 });
 
 test('a nearly flat line is padded by a dollar in its own units: the same picture in coins as in dollars', () => {

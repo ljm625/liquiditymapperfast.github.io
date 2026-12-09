@@ -1,4 +1,4 @@
-import type { CandleRow } from '../store.ts';
+import type { CandleRow } from '../types.ts';
 import type { CandleFlow, DeltaCandle, ResetMode } from '../delta/candles.ts';
 import type { NlnsCandle } from '../delta/nlns.ts';
 import { clock, price as fmtPrice, usd } from '../format.ts';

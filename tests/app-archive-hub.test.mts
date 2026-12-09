@@ -28,6 +28,9 @@ class ArchiveSource {
   rangeGrid = 10;
   /** A whole question for this book fails (a source that went away halfway through a load). */
   failFor: string | null = null;
+  /** Whole answers say files are still coming (`partial`), and so do an arrival's. */
+  partial = false;
+  rangePartial = false;
   async bootstrap(): Promise<BootstrapState> {
     return { asOf: 0, now: 0, dataMode: 'server', markPrice: 100, markInstrumentId: 'a:BTC', markets: [{ instrumentId: 'a:BTC' }], layers: {}, steps: {}, recorded: {}, columnMs: MIN, timeframes: [], oiReferences: [] };
   }
@@ -43,12 +46,12 @@ class ArchiveSource {
   async columns(ids: string[], from: number, to: number, stepMs: number): Promise<ColumnsFrame> {
     this.asked.push({ from, to, stepMs });
     if (this.failFor && ids.includes(this.failFor)) throw new Error('source gone');
-    return this.#frame(ids, from, to, stepMs, this.grid);
+    return { ...this.#frame(ids, from, to, stepMs, this.grid), ...(this.partial ? { partial: true } : {}) };
   }
   setArchiveListener(listener: (change: { level: number; from: number; to: number } | null) => void): void { this.listener = listener; }
   async archiveRange(ids: string[], from: number, to: number, stepMs: number, grids?: Readonly<Record<string, number>>): Promise<ColumnsFrame> {
     this.ranges.push({ ids, from, to, stepMs, ...(grids ? { grids } : {}) });
-    return this.#frame(ids, from, to, stepMs, this.rangeGrid);
+    return { ...this.#frame(ids, from, to, stepMs, this.rangeGrid), ...(this.rangePartial ? { partial: true } : {}) };
   }
   archiveView(stepMs: number, windows: readonly { from: number; to: number }[]): void { this.views.push({ stepMs, windows: windows.map(w => ({ ...w })) }); }
   archiveFirst(): number { return T0 - 30 * DAY; }
@@ -96,6 +99,91 @@ test('an arrival is spliced in only inside what is held, on its grid; one on ano
     await hub.loadColumns(view, 180);
     assert.equal(source.asked.length, count + 1);
     assert.deepEqual([source.asked.at(-1)!.from, source.asked.at(-1)!.to], [whole.from, whole.to], 'asked for whole again');
+  } finally { Date.now = realNow; }
+});
+
+test('a step whose files are still coming is not drawn over the one on screen until they are in, or a few seconds have passed', async () => {
+  const realNow = Date.now, realTimeout = globalThis.setTimeout;
+  Date.now = () => T0;
+  try {
+    const store = new Store(initialState()), source = new ArchiveSource();
+    const hub = new Hub(store, source as unknown as DataSource), worker = hub.worker as unknown as FakeWorker;
+    worker.onmessage!({ data: { type: 'ready' } });
+    await hub.start();
+    store.set({ levels: { asOf: T0, books: [{ id: 'a:BTC' }, { id: 'b:BTC' }] } as never });
+    const drawn = (): number[] => worker.posted.filter(m => m.type === 'columnsUse').map(m => (m as unknown as { stepMs: number }).stepMs / MIN);
+    const day = (n: number): { t0: number; t1: number; p0: number; p1: number } => ({ t0: T0 - 3 * DAY, t1: T0 - 3 * DAY + n * 6 * HOUR, p0: 0, p1: 1 });
+    // Nothing is on screen yet: drawn at once, whatever is still to come.
+    source.partial = true;
+    await hub.loadColumns(day(1), 180);
+    assert.deepEqual(drawn(), [4]);
+    // Zoomed out, its files on their way: the step on screen stays.
+    await hub.loadColumns(day(2), 180); await hub.loadColumns(day(2), 180);
+    assert.deepEqual(drawn(), [4], 'the new step waits');
+    const asked = source.asked.length;
+    // Some of them come, others are still out; then the last.
+    let frames = 0;
+    hub.onColumns = () => { frames++; };
+    const held = source.asked.at(-1)!;
+    source.rangePartial = true;
+    source.listener!({ level: 8, from: held.from, to: held.to }); await settle();
+    await hub.loadColumns(day(2), 180);
+    assert.deepEqual(drawn(), [4], 'and goes on waiting for the rest');
+    source.rangePartial = false;
+    source.listener!({ level: 8, from: held.from, to: held.to }); await settle();
+    assert.ok(frames > 0, 'the frame that draws it is asked for');
+    await hub.loadColumns(day(2), 180);
+    assert.deepEqual(drawn(), [4, 8], 'all in: drawn');
+    assert.equal(source.asked.length, asked, 'and nothing asked again for it');
+    // Files that never come hold the next step up for a few seconds, no longer.
+    const late: (() => void)[] = [];
+    globalThis.setTimeout = ((run: () => void, ms?: number, ...rest: unknown[]) => { if ((ms ?? 0) >= 3_000) { late.push(run); return 0; } return (realTimeout as unknown as (...a: unknown[]) => unknown)(run, ms, ...rest); }) as unknown as typeof setTimeout;
+    await hub.loadColumns(day(4), 180); await hub.loadColumns(day(4), 180);
+    assert.deepEqual(drawn(), [4, 8]);
+    for (const run of late) run();
+    await hub.loadColumns(day(4), 180);
+    assert.deepEqual(drawn(), [4, 8, 16], 'what is in is drawn');
+    // A step drawn before comes back at once.
+    await hub.loadColumns(day(2), 180);
+    assert.deepEqual(drawn(), [4, 8, 16, 8]);
+  } finally { Date.now = realNow; globalThis.setTimeout = realTimeout; }
+});
+
+test('a zoom far out draws the overview of the long history, asked for once, until its own columns are in', async () => {
+  const realNow = Date.now;
+  Date.now = () => T0;
+  try {
+    const store = new Store(initialState()), source = new ArchiveSource();
+    const hub = new Hub(store, source as unknown as DataSource), worker = hub.worker as unknown as FakeWorker;
+    worker.onmessage!({ data: { type: 'ready' } });
+    await hub.start();
+    store.set({ levels: { asOf: T0, books: [{ id: 'a:BTC' }, { id: 'b:BTC' }] } as never });
+    const drawn = (): number[] => worker.posted.filter(m => m.type === 'columnsUse').map(m => (m as unknown as { stepMs: number }).stepMs / MIN);
+    const days = (n: number): { t0: number; t1: number; p0: number; p1: number } => ({ t0: T0 - n * DAY, t1: T0, p0: 0, p1: 1 });
+    await hub.loadColumns(days(2), 1_500);
+    assert.deepEqual(drawn(), [4]);
+    // Ten times as much: the strip drawn covers a fifth of it, so thirty days at 512 minutes are asked for beside the view's own columns.
+    source.partial = true;
+    await hub.loadColumns(days(20), 1_500); await settle();
+    const overview = source.asked.filter(q => q.stepMs === 512 * MIN);
+    assert.equal(overview.length, 1);
+    assert.ok(overview[0]!.from <= T0 - 30 * DAY && overview[0]!.to > T0, 'the whole of it');
+    assert.deepEqual(drawn(), [4], 'its files are still coming');
+    source.listener!({ level: 512, from: T0 - 40 * DAY, to: T0 + DAY }); await settle();
+    await hub.loadColumns(days(20), 1_500);
+    assert.deepEqual(drawn(), [4, 512], 'in, and drawn while the own columns of the view are on their way');
+    source.listener!({ level: 32, from: T0 - 40 * DAY, to: T0 + DAY }); await settle();
+    await hub.loadColumns(days(20), 1_500);
+    assert.deepEqual(drawn(), [4, 512, 32]);
+    // In and out again: held, so never asked for again.
+    source.partial = false;
+    for (const n of [2, 8, 16, 2, 20]) { await hub.loadColumns(days(n), 1_500); await settle(); }
+    assert.equal(source.asked.filter(q => q.stepMs === 512 * MIN).length, 1);
+    assert.ok(hub.heldColumns().some(h => h.stepMs === 512 * MIN), 'and kept whatever steps the zoom passed');
+    // A book that joins is not in the overview: no reason to ask for all of it at every turn of the wheel.
+    store.set({ levels: { asOf: T0, books: [{ id: 'a:BTC' }, { id: 'b:BTC' }, { id: 'c:BTC' }] } as never });
+    for (const n of [2, 25, 2, 28]) { await hub.loadColumns(days(n), 1_500); await settle(); }
+    assert.equal(source.asked.filter(q => q.stepMs === 512 * MIN).length, 1);
   } finally { Date.now = realNow; }
 });
 
@@ -175,7 +263,7 @@ test('an arrival whose answer comes after a pan is not spliced into the new wind
     source.archiveRange = async (...args) => { await gate; return answer(...args); };
     source.listener!({ level: 4, from: whole.from, to: whole.to }); await settle();
     await hub.loadColumns({ ...view, t0: view.t0 + DAY, t1: view.t1 + DAY }, 180);
-    assert.equal(source.asked.length, 2, 'the panned view asked for its own window');
+    assert.equal(source.asked.filter(q => q.stepMs === whole.stepMs).length, 2, 'the panned view asked for its own window');
     release(); await settle();
     assert.equal(worker.posted.filter(m => m.type === 'columnsRange').length, 0, 'the old range is not taken into the new window');
   } finally { Date.now = realNow; }

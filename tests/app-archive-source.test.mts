@@ -65,10 +65,11 @@ test('the engine answer goes out at once; the packs come meanwhile, and then eac
   // The engine's own minutes begin 3 minutes into window 100: that window is the archive's, the next ones the engine's.
   const W0 = P + 100 * step, engine = frame(step, P, P + len, [engineSet('a', 20, [W0, W0 + step, W0 + 2 * step])], { a: W0 + 3 * MIN });
   const come = changed(archive);
-  assert.equal(archive.extend(engine, P, P + len, step), engine, 'nothing held yet: the engine answer as it was');
+  assert.deepEqual(archive.extend(engine, P, P + len, step), { ...engine, partial: true }, 'nothing held yet: the engine answer as it was, said to be short of its files');
   const change = await come;
   assert.deepEqual(change, { level: L, from: P, to: P + len }, 'the arrival names its range');
   assert.deepEqual(asked, [packUrl(BASE, L, P)]);
+  assert.equal(archive.extend(engine, P, P + len, step).partial, undefined, 'its files are in');
   const out = archive.extend(engine, P, P + len, step).instruments[0]!;
   assert.equal(out.step, 20);
   assert.equal(out.times.length, 101 + 2, 'windows 0-100 from the pack (100 replaces the engine part-window), then the engine from E');
@@ -166,6 +167,39 @@ test('a head from a later pack says this one is complete; one from an earlier pa
   await changed(stale);
   stale.extend(engine, P, P + len, step); await settle(50);
   assert.equal(stale.extend(engine, P, P + len, step).instruments[0]!.times.length, 0);
+});
+
+/** How `rebin` shared a window's bins until 2026-12-07, in maps and a sort: what one pass must still answer. */
+function rebinInMaps(c: { bins: Int32Array; bid: Float32Array; ask: Float32Array; step: number }, step: number): { bins: Int32Array; bid: Float32Array; ask: Float32Array } {
+  const bid = new Map<number, number>(), ask = new Map<number, number>(), s0 = c.step;
+  for (let i = 0; i < c.bins.length; i++) {
+    const lo = c.bins[i]! * s0, hi = lo + s0;
+    for (let k = Math.floor(lo / step); k <= Math.ceil(hi / step) - 1; k++) {
+      const share = (Math.min(hi, (k + 1) * step) - Math.max(lo, k * step)) / s0;
+      if (!(share > 1e-12)) continue;
+      bid.set(k, (bid.get(k) ?? 0) + c.bid[i]! * share);
+      ask.set(k, (ask.get(k) ?? 0) + c.ask[i]! * share);
+    }
+  }
+  const keys = [...bid.keys()].sort((a, b) => a - b);
+  return { bins: Int32Array.from(keys), bid: Float32Array.from(keys, k => bid.get(k)!), ask: Float32Array.from(keys, k => ask.get(k)!) };
+}
+
+test('rebin in one pass answers what it did in maps, finer, coarser and between steps that do not divide', () => {
+  let seed = 7;
+  const random = (): number => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  for (const [s0, s1] of [[0.5, 0.2], [0.2, 0.5], [0.5, 0.1], [20, 10], [10, 20], [0.02, 0.05], [0.05, 0.02], [2, 5], [0.0001, 0.00005], [50, 20]] as const) {
+    for (let round = 0; round < 20; round++) {
+      const n = 400, bins = new Int32Array(n), bid = new Float32Array(n), ask = new Float32Array(n);
+      let bin = Math.floor(random() * 90_000);
+      for (let i = 0; i < n; i++) { bins[i] = bin; bin += random() < 0.7 ? 1 : 1 + Math.floor(random() * 40); bid[i] = random() * 1e6; ask[i] = random() * 1e6; }
+      const was = rebinInMaps({ bins, bid, ask, step: s0 }, s1), is = rebin({ bins, bid, ask, step: s0 }, s1);
+      // A sliver of rounding at a bin's edge may make a bin of nothing in one and not in the other: every bin that holds anything is the same.
+      const real = (r: typeof was): [number, number, number][] => [...r.bins].flatMap((b, i) => (r.bid[i]! + r.ask[i]! > 1e-3 ? [[b, r.bid[i]!, r.ask[i]!] as [number, number, number]] : []));
+      assert.deepEqual(real(is), real(was), `${s0} on ${s1}`);
+      assert.ok(is.bins.every((b, i) => i === 0 || b > is.bins[i - 1]!), 'ascending');
+    }
+  }
 });
 
 test('rebin keeps the dollars, and ends for any grids, giving nothing for grids too far apart', () => {
@@ -376,7 +410,7 @@ test('a coin kept as tiles from eight minutes: its finest step is eight, its old
   const from = start, to = start + 4 * step;
   const empty = frame(step, from, to, [engineSet('a', 0.5, [])], { a: Infinity });
   const came = changed(archive);
-  assert.equal(archive.extend(empty, from, to, step), empty, 'the pack is not here yet');
+  assert.deepEqual(archive.extend(empty, from, to, step), { ...empty, partial: true }, 'the pack is not here yet');
   await came;
   assert.deepEqual(asked, [packUrl(BASE, 8, start)]);
   const drawn = archive.extend(empty, from, to, step).instruments[0]!;

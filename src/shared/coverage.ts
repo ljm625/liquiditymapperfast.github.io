@@ -15,6 +15,8 @@
  * has ended, so a stored stretch never claims a part of a minute whose trades were not stored with it (a page killed in the background).
  */
 
+import { Loading } from './loading.ts';
+
 const MINUTE = 60_000;
 export type CoverageMetric = 'trades' | 'depth';
 export const COVERAGE_METRICS: readonly CoverageMetric[] = ['trades', 'depth'];
@@ -47,13 +49,19 @@ export class TradeCoverage {
   readonly #store: CoverageStore | null;
   readonly #retentionMs: number;
 
-  constructor(store: CoverageStore | null = null, protected now: () => number = Date.now, retentionMs = 24 * 3_600_000) {
+  /**
+   * What is left of the store's stretches to read at the start: null without a store; done once the constructor has read them, unless it was
+   * told to `defer` (the server reads them in turns, `server/v2/start.mts`). Nothing is recorded until they are read.
+   */
+  readonly loading: Loading<CoverageRow> | null;
+
+  constructor(store: CoverageStore | null = null, protected now: () => number = Date.now, retentionMs = 24 * 3_600_000, defer = false) {
     this.#store = store; this.#retentionMs = retentionMs;
-    if (store) for (const row of store.load(now() - retentionMs)) {
-      if (row.metric !== 'trades' || !(row.to > row.from)) continue;
+    this.loading = store ? new Loading(store.load(now() - retentionMs), row => {
+      if (row.metric !== 'trades' || !(row.to > row.from)) return;
       this.#list(row.inst).push({ from: row.from, to: row.to, kind: row.kind, ...(row.first ? { first: row.first } : {}), ...(row.last ? { last: row.last } : {}) });
-    }
-    for (const list of this.#spans.values()) list.sort((a, b) => a.from - b.from);
+    }, () => { for (const list of this.#spans.values()) list.sort((a, b) => a.from - b.from); }) : null;
+    if (!defer) this.loading?.finish();
   }
 
   #list(id: string): Held[] { let list = this.#spans.get(id); if (!list) { list = []; this.#spans.set(id, list); } return list; }

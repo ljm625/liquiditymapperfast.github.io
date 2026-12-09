@@ -43,7 +43,7 @@ test('panning moves the live edge and the lanes; pinned plates stay where they a
 
 test('the map pins its plates on a phone or a narrow plot, and the corner tools follow only the lanes there', () => {
   const pane = fs.readFileSync('src/app/panes/heat-pane.ts', 'utf8');
-  assert.match(pane, /this\.#liqPinned = narrow \|\| isPhone\(\);/);
+  assert.match(pane, /this\.#liqPinned = narrow \|\| isPhone\(\) \|\| /);
   assert.match(pane, /const spots = pinnedCaptions\(\[\.\.\.plates\.map\(pl => \(\{ w: pl\.w \}\)\), \.\.\.warns\.map\(\(wn, i\) => \(\{ w: wn\.w, row: i === 0 \}\)\)\]/);
   assert.match(pane, /\(this\.#liqPinned \? \[\] : this\.#liqPlates \?\? \[\]\)\.map\(pl => pl\.x\)/);
   assert.match(pane, /\} else ys = placeCaptions\(\[\.\.\.plates, \.\.\.warns\], keep, plateTop\(look\), PLATE_H, this\.plotH\);/, 'the desktop keeps its rows');

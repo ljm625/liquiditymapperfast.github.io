@@ -1,4 +1,7 @@
 // Deterministic offline entrypoint used for demos and browser acceptance.
+import { NODE_TOO_OLD, loadsSqlite } from '../src/server/node-support.mts';
+
+if (!loadsSqlite(process.versions.node)) { console.error(NODE_TOO_OLD(process.version)); process.exit(1); }
 process.env.ENABLE_LIVE_FEEDS = 'false';
 process.env.ENABLE_HYPERTRACKER = 'false';
 process.env.FIXTURE_TICK_MS ??= '1500';

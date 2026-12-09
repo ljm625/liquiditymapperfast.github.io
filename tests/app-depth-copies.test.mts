@@ -125,7 +125,7 @@ test('the first pane\'s setup is the page\'s own keys, and a new copy starts as 
   await settle();
   assert.equal(store.state.depthSource, 'liq'); assert.equal(store.state.depthBands.preset, 'wide');
   // Its levels are the page's choice, as with no split (`depthView`).
-  store.set({ liqLevels: { ...store.state.liqLevels, liq: true, stops: true, group: 'losing', split: 'none' } });
+  store.set({ liqLevels: { ...store.state.liqLevels, liq: true, stops: true, takes: false, group: 'losing', split: 'none' } });
   await settle();
   assert.equal(first.view().group, 'losing'); assert.ok(first.view().stops);
   const made = first.record(2);

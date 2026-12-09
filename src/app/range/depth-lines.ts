@@ -64,7 +64,13 @@ export interface DepthPaneHeld {
 }
 
 /** What a Depth snapshot stands for: its source, the venues (the order book's) or what the liquidation levels show (`viewKey`), and the bands. */
-export const depthHeldKey = (source: 'book' | 'liq', ids: readonly string[], radii: readonly number[], view = ''): string => `${source}|${source === 'book' ? ids.join(',') : view}|${radii.join(',')}`;
+/**
+ * What a Depth snapshot stands for: its source, its books or its view, its bands, and under the tiers where its history is closed (`cutoff`,
+ * `LiqHistory.closedBefore`): a snapshot drawn before Plus went, or before UTC midnight moved the free days, no longer matches the pane's key,
+ * so its closed rows are never summed (Sol, P2-7). No cutoff, no part: every key off the tiers is what it was.
+ */
+export const depthHeldKey = (source: 'book' | 'liq', ids: readonly string[], radii: readonly number[], view = '', cutoff: number | null = null): string =>
+  `${source}|${source === 'book' ? ids.join(',') : view}|${radii.join(',')}${cutoff === null ? '' : `|${cutoff}`}`;
 
 /** One band over the selection: time-weighted means of bids and asks, first and last measured column, and the mean of the columns' imbalances. */
 export interface DepthBand { r: number; bid: number; ask: number; firstBid: number; firstAsk: number; lastBid: number; lastAsk: number; imbalance: number | null }

@@ -5,6 +5,8 @@ import { helpButton } from '../help.ts';
 import { setTip } from '../tip.ts';
 import { t, tn } from '../i18n.ts';
 import { addTune } from '../pane-tune.ts';
+import { FADED_ALPHA, FADED_MARK_ALPHA, boxedRows, frontLast, hiddenAmong, hoverLine, lineLook, linesCount, showAllLines, toggleLine } from './line-isolate.ts';
+import { LineMenu } from './line-menu.ts';
 import { clock } from '../format.ts';
 import { HoverCard } from '../hovercard.ts';
 import type { InfoLine } from '../infobox.ts';
@@ -170,7 +172,9 @@ const key = (color: string, thin = false): string => `<i class="key${thin ? ' th
  * it, each hour's share of new positions that buyers opened at market (NL/NS on minute pieces, the model the OI and Delta panes read), set
  * under the funding that hour paid: the link Research OIF-1 measured. Context, not a signal. With every venue picked, each venue's funding as a
  * thin line in its colour and their median as the thick one (no premium, band or who opened: those are one venue's). The table beside it
- * reads every venue that lists the coin at one moment (pane-table.ts), and a click on a row shows that venue.
+ * reads every venue that lists the coin at one moment (pane-table.ts). With every venue its rows are the lines (line-isolate.ts): pointing at one
+ * brings that venue's line forward, a click hides it or shows it again (the scale fits the lines drawn, the median still counts every venue), and
+ * the header's Lines menu lists them; with one venue a click on a row shows that venue.
  */
 export class FundingPane extends TimePane {
   #card = new HoverCard();
@@ -181,7 +185,30 @@ export class FundingPane extends TimePane {
   readonly #tableBox = document.createElement('input');
   /** The venues the table's rows were drawn for. */
   #tableVenues: readonly FundingVenue[] = [];
-  readonly #table = new PaneTable({ canvas: this.canvas, left: () => leftGutter(this.store.state), rangeGesture: () => this.rangeGesture, invalidate: () => this.invalidate(), defer: fn => this.deferOverlay(fn) }, row => { const venue = this.#tableVenues[row]; if (venue) this.store.set({ fundingVenue: venue }); });
+  readonly #table = new PaneTable({ canvas: this.canvas, left: () => leftGutter(this.store.state), rangeGesture: () => this.rangeGesture, invalidate: () => this.invalidate(), defer: fn => this.deferOverlay(fn) }, row => {
+    // A row with a box shows or hides its line (every venue); one without chooses (one venue: that venue is shown). The median's row does neither.
+    const venue = this.#tableVenues[row];
+    if (!venue) return;
+    if (this.#every) this.#toggle(venue); else this.store.set({ fundingVenue: venue });
+  });
+  /** Whether the table last drawn was every venue's (its rows show or hide lines). */
+  #every = false;
+  /** The venues with a line to draw, and those hidden among the venues listed, from the last drawing of every venue. */
+  #drawable: FundingVenue[] = [];
+  #hidden: ReadonlySet<string> = new Set();
+  /** The line a pointer is on in the Lines menu, brought forward. */
+  #menuHover: string | null = null;
+  readonly #lineMenu = new LineMenu({
+    lines: () => FUNDING_VENUES.filter(x => currentCoin().markets[x]).map(x => ({ key: x, label: venueLabel(x), color: VENUE_LINE[x] ?? this.palette.text })),
+    hidden: () => hiddenAmong(this.store.state.hiddenLines.funding, FUNDING_VENUES.filter(x => currentCoin().markets[x]), this.#drawable),
+    toggle: key => this.#toggle(key),
+    showAll: () => this.store.set({ hiddenLines: showAllLines(this.store.state.hiddenLines, 'funding') }),
+    preview: key => { if (key !== this.#menuHover) { this.#menuHover = key; this.invalidate(); } },
+  });
+  #toggle(key: string): void {
+    const state = this.store.state, next = toggleLine(state.hiddenLines, 'funding', key, this.#drawable);
+    if (next !== state.hiddenLines) this.store.set({ hiddenLines: next });
+  }
 
   /** `nlns`: the NL/NS model the OI and Delta panes read too (delta/nlns-source.ts). */
   constructor(host: HTMLElement, store: Store, view: View, private readonly nlns: NlnsSource) {
@@ -193,11 +220,11 @@ export class FundingPane extends TimePane {
     const wrap = document.createElement('label'); wrap.className = 'ctl'; setTip(wrap, t('Whose funding: every venue with their median, or one of the venues that list a perpetual of the chart\'s coin.')); wrap.append(t('Venue'));
     this.#venue.onchange = () => { const v = this.#venue.value; if (v === 'all' || (FUNDING_VENUES as readonly string[]).includes(v)) store.set({ fundingVenue: v as FundingVenue | 'all' }); };
     wrap.append(this.#venue);
-    const table = document.createElement('label'); table.className = 'ctl'; setTip(table, t('Every venue\'s funding in a table on the pane, at the pointer\'s time or the newest. Click a row to show that venue.'));
+    const table = document.createElement('label'); table.className = 'ctl'; setTip(table, t('Every venue\'s funding in a table on the pane, at the pointer\'s time or the newest. With every venue, click a row to hide or show its line; with one, click a row to show that venue.'));
     this.#tableBox.type = 'checkbox'; this.#tableBox.checked = store.state.fundingTable; this.#tableBox.onchange = () => store.set({ fundingTable: this.#tableBox.checked });
     table.append(this.#tableBox, t('Table'));
-    const group = document.createElement('span'); group.className = 'ctl ctl-group'; group.append(wrap, table); this.head.append(group);
-    addTune(this.head, [wrap, table], t('Funding'), { fold: true });
+    const group = document.createElement('span'); group.className = 'ctl ctl-group'; group.append(wrap, this.#lineMenu.button, table); this.head.append(group);
+    addTune(this.head, [wrap, this.#lineMenu.button, table], t('Funding'), { fold: true });
     this.#syncVenues();
   }
 
@@ -208,6 +235,8 @@ export class FundingPane extends TimePane {
     if (key !== this.#listed) { this.#listed = key; this.#venue.replaceChildren(...(listed.length >= 2 ? [new Option(t('Every venue'), 'all')] : []), ...listed.map(v => new Option(venueLabel(v), v))); }
     const shown = showsEvery(this.store.state.fundingVenue, listed.length) ? 'all' : fundingVenueOf(this.store.state.fundingVenue, v => !!markets[v]);
     if (shown && this.#venue.value !== shown) this.#venue.value = shown;
+    const every = shown === 'all';
+    if (this.#lineMenu.button.hidden === every) this.#lineMenu.button.hidden = !every;
   }
 
   /** Reflect the settings in the header's controls and draw again. */
@@ -280,11 +309,12 @@ export class FundingPane extends TimePane {
       return { name: venueLabel(x), per8h: (every ? read?.per8h : row?.per8h) ?? null, premium: premiumRead(held.forming, accruing, held.premium, data.premiumMs, at), forming: accruing, ...(all ? { ink: mixHex(VENUE_LINE[x] ?? p.text, p.text, 0.35) } : {}) };
     });
     if (all) readings.push({ name: t('Median'), per8h: all.median?.per8h ?? null, premium: null, ink: p.text });
-    this.#tableVenues = listed;
+    this.#tableVenues = listed; this.#every = !!all;
     // A rate still accruing says so, as the card does: beside it where some rates have settled, once in the foot where none has (at rest the foot's
     // "newest" says it).
     const foot = pointed ? `${clock(at, true)}${fundingAllNow(readings) ? ` ${t('(now)')}` : ''}` : `${t('newest')} ${clock(at)}`;
-    return this.#table.draw(ctx, p, room, { heads, minCols, focus: all ? readings.length - 1 : listed.indexOf(venue!), foot, rows: fundingTableRows(readings, p), lines, restKey });
+    const rows = fundingTableRows(readings, p);
+    return this.#table.draw(ctx, p, room, { heads, minCols, focus: all ? readings.length - 1 : listed.indexOf(venue!), foot, rows: all ? boxedRows(rows, listed, listed.map(x => VENUE_LINE[x] ?? p.text), this.#hidden, p.muted) : rows, lines, restKey });
   }
 
   /**
@@ -343,6 +373,11 @@ export class FundingPane extends TimePane {
     const listed = FUNDING_VENUES.filter(x => coin.markets[x]), views = new Map<FundingVenue, FundingView>();
     // Each venue's settlements and the rate accruing now, without its premium candles (the costly read); a venue that fails costs its own line only.
     const shown = listed.map(x => { const data = this.#funding.view(x, coin.markets[x]!, tf, v.t0, v.t1, Date.now(), false); views.set(x, data); return { id: x, data, ...fundingShownAt(data, now, replaying()) }; });
+    // Hidden lines (line-isolate.ts): not drawn and out of the scale; the median, the table and the readout still count every venue.
+    this.#drawable = shown.filter(s => s.rows.length > 0 || s.forming).map(s => s.id);
+    const hidden = hiddenAmong(state.hiddenLines.funding, listed, this.#drawable);
+    this.#hidden = hidden; this.#every = true;
+    this.#lineMenu.sync(linesCount(hidden, listed));
     const need = medianNeeds(listed.length), venues = shown.map(s => ({ rows: s.rows, forming: s.forming })), median = this.#medianOf(venues, shown.map(x => x.data.rows), v.t0, v.t1, now, need);
     const hover = state.hover, at = hover ? Math.min(hover.t, now) : now, cut = this.#medianMemo?.clock ?? now;
     // Scale: zero, the base rate, and every venue's steps in view: its settlements, then its rate under way (`fundingTail`: the rate now, or in a replay the newest record carried to the clock), dashed.
@@ -355,9 +390,11 @@ export class FundingPane extends TimePane {
       // settlement the exchanges' ran hours past them. One that starts after that (a clock behind the venue's) is drawn whole, as before.
       const tail = fundingTail(s.rows, s.forming, now), tailEnd = tail ? (tail.start >= cut ? tail.end : Math.min(tail.end, cut)) : 0;
       if (tail && tail.end > tail.start && tailEnd >= v.t0 && tail.start <= v.t1) steps.push({ x0: v.xOf(tail.start, pw), x1: v.xOf(tailEnd, pw), per8h: tail.per8h, forming: true, t0: tail.start, t1: tailEnd });
-      for (const st of steps) { lo = Math.min(lo, st.per8h); hi = Math.max(hi, st.per8h); any = true; }
+      if (!hidden.has(s.id)) for (const st of steps) { lo = Math.min(lo, st.per8h); hi = Math.max(hi, st.per8h); any = true; }
       return { id: s.id, steps };
-    });
+    }).filter(d => !hidden.has(d.id));
+    // The median is drawn whatever is hidden: the scale holds it too.
+    if (hidden.size) for (const st of median) if (st.t1 >= v.t0 && st.t0 <= v.t1) { lo = Math.min(lo, st.per8h); hi = Math.max(hi, st.per8h); }
     if (!any) {
       const placed = state.fundingTable ? this.#drawTable(null, null, tf, at, now, !!hover, { views, venues, median: medianIn(venues, at, now, need) }) : null;
       if (placed?.plate && placed.left < 80) { setHtml(readout, ''); return; }
@@ -376,20 +413,30 @@ export class FundingPane extends TimePane {
     const medianSteps = median.map(s => ({ x0: v.xOf(s.t0, pw), x1: v.xOf(s.t1, pw), per8h: s.per8h, forming: s.forming }));
     this.#signFill(y, medianSteps);
     // Each venue thin in its colour, the rate under way dashed; its mark where it ends (at the plot's edge where it ends beyond it), kept apart from the others.
-    const ends: { id: string; x: number; y: number }[] = [];
-    for (const d of drawn) {
+    // The line a pointer is on (its table row, or its row in the Lines menu) drawn last and thicker over the others, faded, and the median faded too.
+    const pointed = this.#table.hovered, focus = hoverLine(pointed >= 0 ? listed[pointed] ?? null : null, this.#menuHover, drawn.filter(d => d.steps.length).map(d => d.id));
+    const ends: { id: string; x: number; y: number; faded: boolean }[] = [];
+    for (const d of frontLast(drawn, d => d.id, focus)) {
       if (!d.steps.length) continue;
-      ctx.strokeStyle = VENUE_LINE[d.id] ?? p.muted; ctx.lineWidth = 1.25; ctx.globalAlpha = 0.85;
+      const { front, faded } = lineLook(d.id, focus);
+      ctx.strokeStyle = VENUE_LINE[d.id] ?? p.muted; ctx.lineWidth = front ? 2.4 : 1.25; ctx.globalAlpha = faded ? FADED_ALPHA : 0.85;
       this.#strokeSteps(d.steps, y, pw, [4, 3]);
       ctx.globalAlpha = 1; ctx.lineWidth = 1;
       const last = d.steps[d.steps.length - 1]!;
       // In a replay a carried line ends at the moment shown, and right of it the mask covers the plot: the mark stays left of it (review round 2).
-      if (last.x1 > -8) ends.push({ id: d.id, x: Math.min(pw - 8, last.x1 + 8, replaying() ? v.xOf(now, pw) - 8 : Infinity), y: y(last.per8h) });
+      if (last.x1 > -8) ends.push({ id: d.id, x: Math.min(pw - 8, last.x1 + 8, replaying() ? v.xOf(now, pw) - 8 : Infinity), y: y(last.per8h), faded });
     }
-    // The median, thick in the text colour over them: joined where one step follows the next, dashed where a rate under way counts.
+    // The median, thick in the text colour over them (under a venue a pointer brought forward): joined where one step follows the next, dashed where a
+    // rate under way counts.
+    if (focus !== null) ctx.globalAlpha = 0.35;
     ctx.strokeStyle = p.text; ctx.lineWidth = 2.5;
     this.#strokeSteps(median, y, pw, [5, 3]);
-    ctx.lineWidth = 1;
+    ctx.lineWidth = 1; ctx.globalAlpha = 1;
+    if (focus !== null) {
+      // Over the median, so the line pointed at reads whole.
+      const d = drawn.find(x => x.id === focus)!;
+      ctx.strokeStyle = VENUE_LINE[d.id] ?? p.muted; ctx.lineWidth = 2.4; this.#strokeSteps(d.steps, y, pw, [4, 3]); ctx.lineWidth = 1;
+    }
     ends.sort((a, b) => a.y - b.y);
     const near = (a: { x: number }, b: { x: number }): boolean => Math.abs(a.x - b.x) < 14;
     // Down, then pushed past the bottom pulled back up from it, so the marks do not pile on one row there; again until nothing moves ("near" is
@@ -400,7 +447,8 @@ export class FundingPane extends TimePane {
       for (let i = ends.length - 1; i >= 0; i--) { const e = ends[i]!; e.y = Math.min(e.y, bottom - 6); for (let j = ends.length - 1; j > i; j--) { const o = ends[j]!; if (near(e, o) && Math.abs(o.y - e.y) < 14) e.y = o.y - 14; } }
       if (ends.map(e => e.y).join() === before) break;
     }
-    for (const e of ends) drawVenueMark(ctx, e.id, e.x, Math.max(top + 6, Math.min(bottom - 6, e.y)), 12);
+    for (const e of ends) { ctx.globalAlpha = e.faded ? FADED_MARK_ALPHA : 1; drawVenueMark(ctx, e.id, e.x, Math.max(top + 6, Math.min(bottom - 6, e.y)), 12); }
+    ctx.globalAlpha = 1;
     // The median at the time read, from the venues there (not from the line drawn for the view, which ends where the view does).
     const medianNow = medianIn(venues, at, now, need);
     // On the line: at now it ends at the minute the median was worked out (`cut`).
@@ -413,7 +461,7 @@ export class FundingPane extends TimePane {
     const card = fundingAllCardLines({ time: at, median: medianNow, need, venues: shown.map(s => { const r = fundingIn(s.rows, s.forming, at, now); return { id: s.id, name: venueLabel(s.id), per8h: r?.per8h ?? null, forming: r?.forming ?? false }; }) });
     const placed = state.fundingTable ? this.#drawTable(null, null, tf, at, now, !!hover, { views, venues, median: medianNow }, tableLines(card)) : null;
     this.leftTag = !(placed?.plate && placed.left < 64);
-    if (hover && this.pointer && !placed?.complete) this.#lines = card;
+    if (hover && this.pointer && !placed) this.#lines = card;
     const tone = (x: number): string => x > 0 ? 'bid' : x < 0 ? 'ask' : '';
     setHtml(readout, medianNow
       ? `${key(p.text)}${t('Median')} <b class="${tone(medianNow.per8h)}">${rateText(medianNow.per8h)}</b> / 8 h · APR ${rateText(medianNow.per8h * PER_YEAR, 2)} <span class="muted">${t('{n} of {m} venues', { n: medianNow.n, m: listed.length })}</span>`
@@ -579,7 +627,7 @@ export class FundingPane extends TimePane {
     const card = fundingCardLines({ time: at, venue: name, row: shownRow, forming: isForming, premium: premiumAt, opens: hourOpens, coin: coin.coin, continuous: continuousFunding(venue), band: hasPremium(venue) });
     const placed = state.fundingTable ? this.#drawTable(venue, data, tf, at, now, !!hover, undefined, headed(name, tableLines(card))) : null;
     this.leftTag = !(placed?.plate && placed.left < 64);
-    if (hover && this.pointer && !placed?.complete) this.#lines = card;
+    if (hover && this.pointer && !placed) this.#lines = card;
     const tone = (x: number): string => x > 0 ? 'bid' : x < 0 ? 'ask' : '';
     const parts: string[] = [];
     if (shownRow) parts.push(`${key(p.text)}${t('Funding')} <b class="${tone(shownRow.per8h)}">${rateText(shownRow.per8h)}</b> / 8 h · APR ${rateText(shownRow.per8h * PER_YEAR, 2)}`);

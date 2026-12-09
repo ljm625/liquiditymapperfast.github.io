@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildSizeModel, lineAt, rasterise, sizeTf, type SizeBars, type SizeInput } from '../src/app/cvd/sizes.ts';
-import { sizeRowLabel } from '../src/app/cvd/text.ts';
+import { flowWindows, sizeRowLabel, sizeRowHover } from '../src/app/cvd/text.ts';
 import { BANDS } from '../src/app/size-history/model.ts';
 import { setUnits } from '../src/app/units.ts';
 import type { Bar } from '../src/app/panes/footprint.ts';
@@ -126,12 +126,28 @@ test('a window that starts before the first bar held draws nothing there: the li
   assert.match(model.rows[1]!.label, /^\$25K–100K$/, 'each row carries the name of its sizes (BTC: the second band)');
 });
 
-test('a row without a line says its sizes alone; with one, the net of each kind and the share', () => {
+/** The windows the labels name, as the By size view gives them (never said as one). */
+const W = flowWindows({ t0: 0, t1: M, live: true, chip: null, rankSec: 3_600, rankEnd: M, rankLive: true, rebase: true, bare: false, now: M, merge: false });
+
+test('a row without a line says its sizes alone; with one, the net of each kind over the window drawn and the share', () => {
   const empty = buildSizeModel(input(null, null)).rows[0]!;
-  assert.deepEqual(sizeRowLabel(empty, 87).map(l => l.text), [empty.label], 'no "0% · $0" while nothing is read');
+  assert.deepEqual(sizeRowLabel(empty, W, 87).map(l => l.text), [empty.label], 'no "0%" while nothing is read');
   const bars = held([bar(0, box(0, 5_000), box(0, 1_000))], 0, M);
   const row = buildSizeModel(input(bars, null, { t1: M, columns: 1, now: M, rankMs: M })).rows[0]!;
-  assert.deepEqual(sizeRowLabel(row, 87).map(l => l.text), [row.label, 'S +$4K', '100% · $6K']);
+  assert.deepEqual(sizeRowLabel(row, W, 87).map(l => l.text), [row.label, 'S +$4K', '1h share 100%']);
+});
+
+test('a size row\'s figure carries ≈ only where bars without order sizes fall in the window, and its box says why', () => {
+  // Minute 1 has no statistics: the line breaks there and goes on from where it stood, its end leaving that minute out.
+  const bars = held([bar(0, box(0, 5_000), box(0, 0)), { ...bar(M, box(0, 0), box(0, 0)), stats: undefined }, bar(2 * M, box(0, 3_000), box(0, 0))] as never, 0, 3 * M);
+  const row = buildSizeModel(input(bars, null, { t1: 3 * M, columns: 3, now: 3 * M, rankMs: 3 * M })).rows[0]!;
+  assert.equal(row.unknown, 1);
+  assert.deepEqual(sizeRowLabel(row, W, 87).slice(1, 2).map(l => l.text), ['S ≈+$8K']);
+  const box3 = sizeRowHover(row, W, null, M);
+  assert.ok(box3.some(l => l.label === 'Spot window net' && l.text === '≈+$8K'));
+  assert.ok(box3.some(l => /1 bar in this window holds no order sizes/.test(l.text)));
+  const whole = buildSizeModel(input(held([bar(0, box(0, 5_000), box(0, 0))], 0, M), null, { t1: M, columns: 1, now: M, rankMs: M })).rows[0]!;
+  assert.ok(!sizeRowLabel(whole, W, 87).some(l => l.text.includes('≈')), 'every bar has its sizes: no mark');
 });
 
 test('in coins (issue 9) a bar is its dollars over the price at the middle of what it traded: lines, figures and label in the coin, the share the dollars\x27', () => {
@@ -159,7 +175,7 @@ test('in coins (issue 9) a bar is its dollars over the price at the middle of wh
   assert.deepEqual(coins.rows.map(r => r.share), usd.rows.map(r => r.share), 'the share is the dollars\x27');
   setUnits('coin');
   try {
-    assert.deepEqual(sizeRowLabel(coins.rows[0]!, 87).map(l => l.text), [coins.rows[0]!.label, 'S +32 BTC', '100% · 35.5 BTC'], 'the band\x27s name stays its dollars');
+    assert.deepEqual(sizeRowLabel(coins.rows[0]!, W, 87).map(l => l.text), [coins.rows[0]!.label, 'S +32 BTC', '1h share 100%'], 'the band\x27s name stays its dollars; the figure is where the line ends');
   } finally { setUnits('usd'); }
   // A minute whose price is not known is not known in coins: the line breaks there and goes on from where it stood, and the figures it traded
   // in are not known (a dash, never a sum short of it: review 2026-11-27); the dollars are as they were, and a band it did not trade in keeps
@@ -172,7 +188,7 @@ test('in coins (issue 9) a bar is its dollars over the price at the middle of wh
   assert.equal(gap.rows[0]!.unknown, 0, 'every bar has its sizes: the count of bars without them says nothing of prices');
   setUnits('coin');
   try {
-    assert.deepEqual(sizeRowLabel(gap.rows[0]!, 87).map(l => l.text), [gap.rows[0]!.label, 'S –', '100% · –'], 'not "0 BTC"');
+    assert.deepEqual(sizeRowLabel(gap.rows[0]!, W, 87).map(l => l.text), [gap.rows[0]!.label, 'S –', '1h share 100%'], 'not "0 BTC", nor a sum short of the minute it could not price');
   } finally { setUnits('usd'); }
   // Priced nowhere (the price track not loaded yet): a dash, not "0 BTC".
   const none = buildSizeModel({ ...base, coins: { priceAt: () => NaN } }).rows[0]!;

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { EDGE, FLOOR, GAP, anchorBox, besideBox, chooseSide, dragTo, placeOn } from '../src/app/placement.ts';
+import { EDGE, FLOOR, GAP, anchorBox, besideBox, chooseSide, dragTo, placeOn, raised } from '../src/app/placement.ts';
 
 // Where a panel opens and where it may be dragged, as numbers. The first case is measured: Karl's screen (3840 x 1970 at 150%, so 2560 x 1313
 // CSS pixels), the bar stats' settings button (then reading Stats) at 915-934, and the panel's contents about 1,990 px tall (the body alone was 1,922).
@@ -103,4 +103,11 @@ test('a Range panel opens beside its selection, right of it where it fits, else 
   const tall = besideBox(drag, 5_000, 420, { width: 2560, height: 700 });
   assert.equal(tall.top, EDGE, 'taller than the window: from the top');
   assert.equal(tall.maxHeight, 700 - 2 * EDGE, 'and as tall as the window allows');
+});
+
+test('a window moved by hand is raised for a new selection just until all of it shows, never lowered', () => {
+  const view = { width: 1600, height: 900 };
+  assert.equal(raised(700, 600, view), 900 - EDGE - 600);
+  assert.equal(raised(100, 600, view), 100);
+  assert.equal(raised(700, 5_000, view), EDGE, 'taller than the page: from the top');
 });

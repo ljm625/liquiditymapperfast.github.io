@@ -9,7 +9,7 @@
  */
 import { el } from '../dom.ts';
 import { language, t } from '../i18n.ts';
-import { plusApi } from './config.ts';
+import { bindPassIssuer, issuerOriginOf, plusApi } from './config.ts';
 import { errorOf, plus, readGrant, webPost, type Grant, type Plus, type Post } from './pass.ts';
 
 /** A key's date (when Plus runs until or ended) in the visitor's language, as the Plus page writes it. */
@@ -67,21 +67,25 @@ export interface ActivateDeps {
 export async function activateKey(text: string, deps: ActivateDeps = {}): Promise<KeyOutcome> {
   const key = text.trim();
   if (!keyShaped(key)) return { kind: 'invalid', text: invalidText() };
-  const member = deps.member ?? plus(), signal = deps.signal;
+  const member = deps.member ?? plus(), signal = deps.signal, api = deps.api ?? plusApi;
+  const sentApi = api(), sentOrigin = issuerOriginOf(sentApi);
   // The membership as it stands when the key is sent: an answer for an older one is not taken. (Synchronous in plain mode.)
   const began = member.capture ? member.capture() : member.generation();
   const generation = typeof began === 'number' ? began : await began;
   if (generation === null) return { kind: 'refused', text: cannotHere() };
   let answer: Awaited<ReturnType<Post>> | null = null;
-  try { answer = await (deps.post ?? webPost)(`${(deps.api ?? plusApi)()}/pass/renew`, { key }, signal); } catch { answer = null; }
+  try { answer = await (deps.post ?? webPost)(`${sentApi}/pass/renew`, { key }, signal); } catch { answer = null; }
   if (signal?.aborted) return { kind: 'abandoned' };
+  const granted = answer?.status === 200 ? readGrant(answer.body) : null;
+  if (granted && sentOrigin) bindPassIssuer(granted.pass, sentOrigin);
+  if (!sentOrigin || issuerOriginOf(api()) !== sentOrigin) return { kind: 'stale' };
   const said = keyAnswer(answer);
   if (said.kind !== 'grant') return said;
   const g = said.grant;
   // The payments waiting when the key was sent, stored and this tab's own: settled with the key, or kept with it in the overlay so that its Try
   // again settles them (Sol, code review C3-2).
   const settle = typeof generation === 'number' ? [] : [...generation.waiting, ...(deps.local ?? [])];
-  const taken = await member.acceptIf(generation, { key, pass: g.pass, until: g.until, ...(g.renews !== undefined ? { renews: g.renews } : {}), ...(g.now !== undefined ? { now: g.now } : {}) }, settle);
+  const taken = await member.acceptIf(generation, { key, pass: g.pass, until: g.until, ...(g.renews !== undefined ? { renews: g.renews } : {}), ...(g.now !== undefined ? { now: g.now } : {}) }, settle, sentOrigin);
   if (taken === 'refused') return { kind: 'refused', text: cannotHere() };
   if (taken === 'stale') return { kind: 'stale' };
   if (taken === 'kept') deps.settled?.(settle);

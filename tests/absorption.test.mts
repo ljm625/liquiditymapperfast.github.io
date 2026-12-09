@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { AbsorptionRecorder, markedPart, mergeMoments, parseAbsorptionAnswer, parseAbsorptionLive, parseGroup, parseMinute, peakOf, type AbsorptionAnswer, type AbsorptionGroup, type AbsorptionMinute, type AbsorptionStep } from '../src/shared/absorption.ts';
-import { AbsorptionRecorder as SqliteAbsorptionRecorder } from '../src/server/v2/absorption.mts';
+import { AbsorptionRecorder as SqliteAbsorptionRecorder, SqliteAbsorptionStore } from '../src/server/v2/absorption.mts';
 import { ABSORPTION_DEFAULTS, AbsorptionBook, MARK_MAX_PX, MARK_MIN_PX, NEAR_PX, iconsOf, markLines, markSize, passiveText, readAbsorption, sameMarks, type AbsorptionMark, type MarkIcon } from '../src/app/absorption.ts';
 import { BookConnector, type TradeEvent } from '../src/shared/connector.ts';
 import { Engine } from '../src/shared/engine.ts';
@@ -691,4 +691,162 @@ test('a new version of the book that touched nothing in view gives the same mark
   assert.ok(!sameMarks(third, third.map(m => ({ ...m }))), 'new objects are not taken for the same marks');
   assert.ok(!sameMarks(third, third.slice(1)));
   assert.ok(sameMarks([], []));
+});
+
+test('a question reads the store an instrument and a stretch at a time, and answers what one read gives', async () => {
+  // Nine days of three markets, each group its own largest credit (so which are kept at a limit is never a tie), and their minutes' floors:
+  // the stretches, the floors read a row an instrument, memory's last two hours and the part older than the retention are all crossed.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'absorption-turns-')), db = path.join(dir, 'depth.sqlite');
+  const HOUR = 3_600_000, DAY = 24 * HOUR, now = T0 + 9 * DAY, ids = ['x:BTC', 'y:BTC', 'z:BTC'];
+  let seed = 7; const random = (): number => { seed = (seed * 16_807) % 2_147_483_647; return seed / 2_147_483_647; };
+  const credits = Array.from({ length: 9_000 }, (_, i) => 25_000 + 7 * i).sort(() => random() - 0.5);
+  const groups: AbsorptionGroup[] = credits.map((credit, i) => {
+    const t0 = T0 + Math.floor(random() * (9 * DAY - HOUR) / 1_000) * 1_000;
+    return { id: ids[i % 3]!, side: i % 2 ? 'sell' : 'buy', price: 100 + (i % 50), t0, steps: [[credit, credit + 1_000, 1, t0, t0 + 50]] };
+  });
+  const minutes: AbsorptionMinute[] = ids.flatMap((id, k) => Array.from({ length: 9 * 24 * 6 }, (_, i) => ({ id, t: T0 + i * 10 * MIN, n: 5, mean: 0, m2: 0, floor: 25_000 + Math.floor(random() * 40_000) + k })));
+  const filler = new SqliteAbsorptionStore(db);
+  filler.save(groups, minutes, 0); filler.close();
+  const recorder = new SqliteAbsorptionRecorder(db, () => now), check = new SqliteAbsorptionStore(db);
+  try {
+    const memoryFrom = now - 2 * HOUR;
+    // What the recorder answered before it took turns: each instrument's store part in one read, memory's part, the largest first.
+    const reference = (asked: readonly string[], mins: readonly number[], from: number, to: number, limit: number): { groups: string[]; capped: string[]; floors: Record<string, number> } => {
+      const out: string[] = [], capped: string[] = [], floors: Record<string, number> = {};
+      asked.forEach((id, i) => {
+        const list = from < memoryFrom ? check.query([id], [mins[i]!], from, Math.min(to, memoryFrom), limit + 1) : [];
+        for (const g of groups) if (g.id === id && g.t0 >= Math.max(from, memoryFrom) && g.t0 < to && peakOf(g) >= mins[i]!) list.push(g);
+        const seen = new Set<string>(), kept = list.filter(g => !seen.has(groupKey(g)) && !!seen.add(groupKey(g))).sort((a, b) => peakOf(b) - peakOf(a));
+        if (kept.length > limit) capped.push(id);
+        for (const g of kept.slice(0, limit)) out.push(`${groupKey(g)}|${peakOf(g)}`);
+        for (const m of minutes) if (m.id === id && m.t >= from && m.t < to) floors[id] = Math.max(floors[id] ?? 0, m.floor);
+      });
+      return { groups: out, capped, floors };
+    };
+    const cases: [number, number, number][] = [[now - 9 * DAY, now, 5_000], [now - 8 * DAY, now + MIN, 60], [now - 3 * HOUR, now, 7], [now - DAY - 5 * MIN, now - 20 * HOUR, 400], [now - HOUR, now, 3], [now - 9 * DAY, now - 8 * DAY, 1]];
+    for (let i = 0; i < 24; i++) {
+      const from = now - Math.floor(random() * 9.5 * DAY), to = from + Math.ceil(random() * (now + HOUR - from));
+      cases.push([from, to, [1, 7, 60, 400, 5_000][i % 5]!]);
+    }
+    for (const [from, to, limit] of cases) {
+      const mins = ids.map(() => 25_000 + Math.floor(random() * 30_000));
+      const answer = await recorder.query(ids, mins, from, to, limit, now - 30 * MIN);
+      const want = reference(ids, mins, from, to, limit);
+      assert.deepEqual(answer.groups.map(g => `${groupKey(g)}|${peakOf(g)}`), want.groups, `groups of [${from - now}, ${to - now}) at ${limit}`);
+      assert.deepEqual(answer.capped, want.capped, `cut at ${limit}`);
+      assert.deepEqual(answer.floors, want.floors, `floors of [${from - now}, ${to - now})`);
+    }
+    // The highest floor a row an instrument is what all their minutes give.
+    assert.deepEqual(check.topFloors([...ids, 'w:BTC'], T0, T0 + DAY), Object.fromEntries(ids.map(id => [id, Math.max(...check.minutes([id], T0, T0 + DAY).map(m => m.floor))])));
+  } finally { recorder.close(); check.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a question lets other work run between the reads of the store, and reads only stretches of what the retention keeps', async () => {
+  const spin = (ms: number): void => { const end = performance.now() + ms; while (performance.now() < end) { /* a slow read */ } };
+  const reads: [number, number][] = [], calls: string[] = [];
+  // A store that reads at once, as the server's does (`readHour`).
+  const store = {
+    load: () => ({ groups: [], minutes: [] }), save: () => {}, minutes: () => [], eachHour: async () => {}, readHour: () => ({ groups: [], minutes: [] }), close: () => {},
+    query: (ids: readonly string[], _mins: readonly number[], from: number, to: number) => { reads.push([from, to]); calls.push(`groups ${ids.join()}`); spin(10); return []; },
+    topFloors: (ids: readonly string[]) => { calls.push(`floor ${ids.join()}`); return {}; },
+  };
+  const recorder = new AbsorptionRecorder(store, () => T0);
+  let ranAt = -1; setImmediate(() => { ranAt = reads.length; });
+  await recorder.query(['a:BTC', 'b:BTC'], [25_000, 25_000], T0 - 86_400_000, T0, 10, T0);
+  assert.ok(ranAt > 0 && ranAt < reads.length, `work queued before the question ran between its reads (after ${ranAt} of ${reads.length})`);
+  // Each instrument's highest floor before its groups.
+  assert.deepEqual(calls, ['floor a:BTC', ...Array(4).fill('groups a:BTC'), 'floor b:BTC', ...Array(4).fill('groups b:BTC')]);
+  // From where memory begins (two hours back) to the day's start, a quarter of a day at a time, newest first, for each instrument.
+  const stretches = (end: number): [number, number][] => { const out: [number, number][] = []; for (let e = end; e > T0 - 86_400_000; e -= 6 * 3_600_000) out.push([Math.max(T0 - 86_400_000, e - 6 * 3_600_000), e]); return out; };
+  assert.deepEqual(reads, [...stretches(T0 - 7_200_000), ...stretches(T0 - 7_200_000)]);
+  // A window reaching back past the week kept reads what is older in one go.
+  reads.length = 0;
+  await recorder.query(['a:BTC'], [25_000], T0 - 30 * 86_400_000, T0, 10, T0);
+  assert.equal(reads.at(-1)![0], T0 - 30 * 86_400_000, 'the oldest part last');
+  assert.ok(reads.at(-1)![1] >= T0 - 7 * 86_400_000 - 6 * 3_600_000 && reads.length <= 30, `${reads.length} reads`);
+  // No credit reaches an endless threshold, nor the page's "no threshold yet": nothing is read for them.
+  reads.length = 0;
+  await recorder.query(['a:BTC', 'b:BTC'], [Infinity, Number.MAX_SAFE_INTEGER], T0 - 86_400_000, T0, 10, T0);
+  assert.equal(reads.length, 0);
+  // A store that answers later (the browser's, which reads every instrument's rows of an hour together) is asked once for all of them.
+  const asked: [readonly string[], number, number][] = [];
+  const later = { load: () => ({ groups: [], minutes: [] }), save: () => {}, query: async (ids: readonly string[], _mins: readonly number[], from: number, to: number) => { asked.push([ids, from, to]); return []; }, minutes: async () => [], eachHour: async () => {}, close: () => {} };
+  await new AbsorptionRecorder(later, () => T0).query(['a:BTC', 'b:BTC'], [25_000, 25_000], T0 - 86_400_000, T0, 10, T0);
+  assert.deepEqual(asked, [[['a:BTC', 'b:BTC'], T0 - 86_400_000, T0 - 7_200_000]]);
+});
+
+test('a page book takes some instruments into the window it claims, and keeps the others\' claims, floors and cuts', () => {
+  const book = new AbsorptionBook();
+  const g = (id: string, usd: number): AbsorptionGroup => ({ id, side: 'buy', price: 100, t0: T0 + usd, steps: [[usd, usd, 1, T0 + usd, T0 + usd]] });
+  book.load({ groups: [g('a:BTC', 500_000), g('a:BTC', 400_000)], floors: { 'a:BTC': 30_000 }, minutes: [], capped: ['a:BTC'] }, { from: T0, to: Infinity, mins: new Map([['a:BTC', 300_000]]) });
+  book.extend({ groups: [g('b:BTC', 700_000)], floors: { 'b:BTC': 60_000 }, minutes: [], capped: [] }, new Map([['b:BTC', 250_000]]));
+  assert.deepEqual(book.cover, { from: T0, to: Infinity, mins: new Map([['a:BTC', 300_000], ['b:BTC', 250_000]]) });
+  assert.deepEqual([...book.floors], [['a:BTC', 30_000], ['b:BTC', 60_000]]);
+  assert.deepEqual([...book.cut], [['a:BTC', 400_000]], 'the other instrument is still cut where its answer was');
+  assert.equal(book.size, 3);
+  // The same instrument asked again from lower down: its claim, floor and cut are the new answer's.
+  book.extend({ groups: [g('a:BTC', 200_000)], floors: { 'a:BTC': 20_000 }, minutes: [], capped: [] }, new Map([['a:BTC', 150_000]]));
+  assert.equal(book.cover!.mins.get('a:BTC'), 150_000);
+  assert.deepEqual([...book.cut], [], 'no longer cut');
+  assert.equal(book.floors.get('a:BTC'), 20_000);
+  assert.equal(book.size, 4);
+  // A book that claims nothing takes the groups and claims nothing.
+  const fresh = new AbsorptionBook();
+  fresh.extend({ groups: [g('c:BTC', 300_000)], floors: { 'c:BTC': 1 }, minutes: [], capped: [] }, new Map([['c:BTC', 1]]));
+  assert.equal(fresh.cover, null); assert.equal(fresh.size, 1); assert.equal(fresh.floors.size, 0);
+});
+
+test('the hub asks a new instrument alone over the window the book holds, and nothing when the list only comes in another order', async () => {
+  class FakeWorker { onmessage: ((event: { data: unknown }) => void) | null = null; postMessage(): void {} }
+  (globalThis as { Worker?: unknown }).Worker = FakeWorker;
+  const asked: { ids: string[]; mins: number[]; from: number; to: number; since: number; settle: (answer: AbsorptionAnswer) => void }[] = [];
+  const source = { absorption: (ids: string[], mins: number[], from: number, to: number, _limit: number, since: number) => new Promise<AbsorptionAnswer>(resolve => { asked.push({ ids, mins, from, to, since, settle: resolve }); }) };
+  const hub = new Hub(new Store(initialState()), source as never);
+  const realNow = Date.now; let clock = T0 + 30 * MIN + 30_000; Date.now = () => clock;
+  const empty: AbsorptionAnswer = { groups: [], floors: {}, minutes: [], capped: [] };
+  const live = () => ({ t0: clock - 10 * MIN, t1: clock + MIN, p0: 0, p1: 1 }) as never, back = () => ({ t0: clock - 3 * 3_600_000, t1: clock, p0: 0, p1: 1 }) as never;
+  const group = (id: string, usd: number): AbsorptionGroup => ({ id, side: 'sell', price: 100, t0: clock - usd / 100, steps: [[usd, usd, 1, clock - usd / 100, clock - usd / 100]] });
+  const turn = () => new Promise<void>(resolve => setImmediate(resolve));
+  try {
+    hub.ensureAbsorption(['a:BTC', 'b:BTC'], [400_000, 400_000], live(), 30);
+    assert.equal(asked.length, 1); const first = asked[0]!;
+    assert.deepEqual(first.ids, ['a:BTC', 'b:BTC']);
+    first.settle({ groups: [group('a:BTC', 900_000), group('b:BTC', 800_000)], floors: { 'a:BTC': 30_000, 'b:BTC': 40_000 }, minutes: [], capped: ['b:BTC'] }); await turn();
+    hub.ensureAbsorption(['b:BTC', 'a:BTC'], [400_000, 400_000], live(), 30); assert.equal(asked.length, 1, 'the same instruments in another order');
+    hub.ensureAbsorption(['b:BTC', 'c:BTC', 'a:BTC'], [400_000, null, 400_000], live(), 30); assert.equal(asked.length, 2, 'a new instrument');
+    assert.deepEqual(asked[1]!.ids, ['c:BTC'], 'asked alone');
+    assert.deepEqual(asked[1]!.mins, [Number.MAX_SAFE_INTEGER], 'no threshold yet: only its minutes');
+    assert.equal(asked[1]!.from, first.from, 'over the window the book holds');
+    assert.equal(asked[1]!.to, Math.ceil((clock + MIN) / MIN) * MIN, 'to the live edge');
+    assert.equal(asked[1]!.since, Math.floor(clock / MIN) * MIN - 31 * MIN, 'its minutes from the start of the span');
+    asked[1]!.settle({ groups: [], floors: { 'c:BTC': 50_000 }, minutes: [], capped: [] }); await turn();
+    assert.deepEqual(Object.fromEntries(hub.absorption.floors), { 'a:BTC': 30_000, 'b:BTC': 40_000, 'c:BTC': 50_000 }, 'the others keep their floors');
+    assert.deepEqual([...hub.absorptionCut], [['b:BTC', 800_000]], 'and their cuts');
+    assert.deepEqual(Object.fromEntries(hub.absorption.cover!.mins), { 'a:BTC': 300_000, 'b:BTC': 300_000, 'c:BTC': Number.MAX_SAFE_INTEGER });
+    hub.ensureAbsorption(['b:BTC', 'c:BTC', 'a:BTC'], [400_000, null, 400_000], live(), 30); assert.equal(asked.length, 2, 'answered');
+    hub.ensureAbsorption(['b:BTC', 'c:BTC', 'a:BTC'], [400_000, 600_000, 400_000], live(), 30); assert.equal(asked.length, 3, 'its minutes gave it a threshold');
+    assert.deepEqual(asked[2]!.ids, ['c:BTC']); assert.deepEqual(asked[2]!.mins, [450_000]);
+    assert.equal(asked[2]!.since, clock - 3 * MIN, 'its minutes are held');
+    asked[2]!.settle(empty); await turn();
+    hub.ensureAbsorption(['a:BTC', 'b:BTC', 'c:BTC'], [400_000, 400_000, 600_000], live(), 30); assert.equal(asked.length, 3);
+    // A window further back is asked whole, for every instrument.
+    hub.ensureAbsorption(['a:BTC', 'b:BTC', 'c:BTC'], [400_000, 400_000, 600_000], back(), 30); assert.equal(asked.length, 4);
+    assert.deepEqual(asked[3]!.ids, ['a:BTC', 'b:BTC', 'c:BTC']);
+    assert.equal(asked[3]!.since, clock - 3 * MIN, 'all their minutes are held');
+    // With the marks off, only the minutes of an instrument new to the list are asked for.
+    asked[3]!.settle(empty); await turn();
+    hub.ensureAbsorption(['a:BTC', 'b:BTC', 'c:BTC'], [null, null, null], live(), 30, true); assert.equal(asked.length, 4, 'their minutes are held');
+    hub.ensureAbsorption(['a:BTC', 'd:BTC', 'b:BTC', 'c:BTC'], [null, null, null, null], live(), 30, true); assert.equal(asked.length, 5);
+    assert.deepEqual(asked[4]!.ids, ['d:BTC']);
+    asked[4]!.settle(empty); await turn();
+    const claimedFrom = hub.absorption.cover!.from;
+    // A market new to the list while the book claims more than the view needs is asked over what the view needs, and the claim narrows to it
+    // (a tab left open for days claims more than the server answers in one question).
+    hub.ensureAbsorption(['a:BTC', 'b:BTC', 'c:BTC', 'e:BTC'], [400_000, 400_000, 600_000, 400_000], live(), 30); assert.equal(asked.length, 6);
+    assert.deepEqual(asked[5]!.ids, ['e:BTC']);
+    assert.ok(asked[5]!.from > claimedFrom && asked[5]!.from <= clock - 10 * MIN, `asked from ${asked[5]!.from - clock} ms`);
+    asked[5]!.settle(empty); await turn();
+    assert.equal(hub.absorption.cover!.from, asked[5]!.from);
+    hub.ensureAbsorption(['a:BTC', 'b:BTC', 'c:BTC', 'e:BTC'], [400_000, 400_000, 600_000, 400_000], live(), 30); assert.equal(asked.length, 6, 'answered');
+  } finally { Date.now = realNow; }
 });

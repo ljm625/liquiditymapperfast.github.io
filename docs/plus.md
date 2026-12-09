@@ -6,17 +6,21 @@ store or buy can be (a copy of the code cannot remove a lock the server keeps).
 
 ## What is Plus today
 
-| Data | Who |
-| --- | --- |
-| The live liquidation levels of all traders (the stripe, the column, the phone's Liq tab) | free |
-| The levels' history in the Depth pane, today and the 7 UTC days before it | free |
-| The levels' history before that | Plus |
-| The levels of HyperTracker's +PnL traders, live and in the history: their liquidations (`/v1/plus/btc/liquidations-groups.json`, `liquidation-history-groups/<day>.json`), their stops and take profits (`triggers-groups.json`, `trigger-history-groups/<day>.json`, `trigger-history-groups-4h.json`) | Plus |
-| Stop and take-profit levels, live and in the history (`/v1/plus/btc/triggers.json`, `trigger-history/<day>.json`) | Plus |
-| The four-hour rollups a Depth view wider than 120 days reads (`/v1/plus/btc/*-4h.json`) | Plus |
-| Hyperliquid's lines in the Long/Short pane (2026-11-27): each HyperTracker snapshot's wallets and dollars long and short, for everyone and by HyperTracker's PnL and size bands (`/v1/plus/btc/long-short-history/<day>.json`, `long-short-history-4h.json`) | Plus (free while Plus is; without a pass the pane draws the exchanges' lines alone and offers nothing) |
+Since the launch of the tiers (`PLUS_TIERS`, below) Plus is $10 a month through Patreon, and included in the $100 "Inner Circle" tier
+(`config.ts` `PATREON`). The levels service's `Gate::Tiers` decides what a pass of level 10 opens; the page knows the rule to say it.
 
-Every path under `/v1/plus/` is paid, whatever the day.
+| What | Who |
+| --- | --- |
+| The live liquidation levels, every group on its own (Everyone, +PnL, −PnL), stops and take profits, Liquidations \| Stops (the stripe, the column, the phone's Liq tab) | free |
+| The levels' history in the Depth pane, today and the 7 UTC days before it, every family (liquidations, groups, stops and take profits) | free |
+| Hyperliquid's lines in the Long/Short pane | free |
+| Trader groups side by side: Everyone \| +PnL, +PnL \| −PnL, all three (the comparison lock, `liq-view.ts` `compareLocked`) | Plus |
+| The BTC liquidation-level history before the free days (today and the 7 UTC days before), and the four-hour rollups a view wider than 120 days reads (`/v1/plus/btc/*-4h.json`) | Plus |
+| The +PnL positions, on a computer (the Chart deck's "+PnL positions"): a dot per BTC position still open at its day's closing snapshot, at average entry price and recorded opening minute, and a pane of the new positions per 6 hours; the +PnL traders' by default, the −PnL traders' and everyone's too (the levels service's `/v1/plus/btc/positions*` routes) | Plus |
+| The trade history on the chart: BTC's footprint, Bar stats, flow and delta, Flow history, volume, large trades and liquidations from before what the page holds itself, back to early November 2026 (`src/app/archive/`; the history recorder's files behind secret links, `/v1/data/btc/latest.json`) | Plus |
+
+Before the launch (Plus free, 2026-11-24 to the launch) everything above was open to everyone, except the +PnL positions, which came with
+the tiers.
 
 ## What the levels show (one choice for the page)
 
@@ -27,10 +31,13 @@ liquidations of all traders without take profits; anything else is Plus. Without
 which comes back with Plus (`effectiveView` in `src/app/liq-view.ts`).
 
 - **Where it is chosen**: the Levels control (`src/app/levels-control.ts`), one component in three places: a popover under the button at
-  the top of the map's liquidation column (the button names what the curve adds up), a bottom sheet on a phone (under 768 px; the title of
-  the Liq tab opens it too), and the Liq levels panel; the Depth pane's Source offers Order book or Levels, with a button that opens the
-  same control. Three switches (one always stays on) and Traders (radios). Without Plus the paid choices carry a lock: pressing one opens
-  the presentation (below) and changes nothing. The control reads and writes through a small model (`LevelsModel`: the page's settings and
+  the top of the map's liquidation column (the button names what the curve adds up), a bottom sheet on a phone (under 768 px; the
+  phone's Liq tab has the same choices as buttons of its own), and the Liq levels panel; the Depth pane's Source offers Order book or Levels, with a button that opens the
+  same control. Three switches (one always stays on), then the column choices (the column builder, 2026-12-03): Liquidations and stops
+  (added up, or side by side), Traders (a member turns several groups on, each a column, with a box ticked on each and the last one on
+  disabled; elsewhere one choice) and, while columns are drawn, Scale (one for all, or per column: per group under side by side). Without
+  Plus the paid choices carry a lock: pressing one opens the presentation (below) and changes nothing; Traders is then one choice, with
+  "Compare groups side by side" under it, marked Plus. The control reads and writes through a small model (`LevelsModel`: the page's settings and
   membership, or the demo's own store). The stripe, the column, the Liq tab and the Depth pane's levels follow the choice, and the Range
   summary says which kinds and group it sums.
 - **The curve** adds up the liquidations and the stops that are on. *Liq + stops* adds them bin by bin (`sumLevels`); each part is taken
@@ -49,16 +56,25 @@ which comes back with Plus (`effectiveView` in `src/app/liq-view.ts`).
   under the legend, the column, the boxes, the Liq tab, the Depth pane and the Range summary), asked again after the server's
   `Retry-After` or five minutes; the +PnL traders' liquidations stay drawn alone meanwhile. Every drawing's cache is keyed by its
   layer and order family. The page reads that group alone from the files and leaves whatever else they hold unread.
-- **Split** (`LiqLevelSettings.split`: `none`, `kinds`, `groups`, `pnl`, `cohorts`; Plus) draws the liquidation column as two or three
-  sub-columns (`liq-split.ts`, `splitPair` in `liq-view.ts`): `kinds` liquidations beside stops of the chosen traders on one shared scale (it
-  turns both kinds on); `groups` everyone's chosen kinds beside the +PnL traders', each on its own scale; `pnl` (2026-11-27) the +PnL traders'
+- **Split** (`LiqLevelSettings.split`: `none`, `kinds`, `groups`, `groupsLosing`, `pnl`, `cohorts`; Plus) draws the liquidation column as
+  two or more sub-columns (`liq-split.ts`, `splitPair` in `liq-view.ts`): `kinds` liquidations beside stops of the chosen traders on one shared
+  scale (it turns both kinds on); `groups` everyone's chosen kinds beside the +PnL traders', each on its own scale (`groupsLosing`,
+  2026-12-03: beside the −PnL traders', likewise); `pnl` (2026-11-27) the +PnL traders'
   beside the −PnL traders', the two parts of everyone, on one dollar scale (over 511 recorded snapshots on 10 days the smaller part's largest
   bucket within ±20 % was never under a quarter of the larger's, median 0.72; within ±5 % it was in about a quarter of them), each column with
   its own take profits (`ownTakes`); `cohorts` (2026-11-27) everyone, the +PnL and the −PnL traders, three columns in the map's column only
   (`LiqPair.mid`, `pairColumns`, `columnOnly`; 3 x 100 px where the plot keeps `MAP_PLOT_FLOOR`, else everyone's and "Too narrow to
   split"), on one dollar scale, each column with its own take profits; the stripe and the Liq tab draw its one series, everyone's, and the
-  tab says "Three columns on the map only". Under a split of traders (`traderSplit`) Traders shows no group chosen and a group pressed ends the
-  split (owner, 2026-11-27: hidden, −PnL could not be found under Everyone | +PnL); its one series (`effectiveView`: the stripe without room,
+  tab says "Three columns on the map only". The column builder (2026-12-03, Karl: "full flexibility" for Plus) sets the split from the
+  control's choices. A member's Traders turns groups on and off (`toggleGroup`): the groups on make the split of traders (`traderSplitOf`),
+  one group alone is that group (`kinds` under side by side). Liquidations and stops side by side under a split of traders (`apart`, which
+  turns both kinds on) sets each group's liquidations, with its take profits, beside its stops: the columns group by group, 100 px each,
+  titled "Everyone · Liquidations" then "Stops", a faint divider inside a group's pair (`apartTitles`); where every column has no room the
+  groups are drawn added up (`LiqPair.whole`), then the one series, and the stripe's lanes and the phone's Liq tab always draw them added
+  up. Scale writes `scale`: `one`, or `own` (each group its own under side by side); `auto` keeps each split's own rule above
+  (`sharedScale`, `scaleRuns`). Where Traders is one choice (without Plus, under the comparison lock, the demo, a Depth pane's copy) a group
+  pressed ends a split of traders (owner, 2026-11-27: hidden, −PnL could not be found under Everyone | +PnL), side by side staying as that
+  group's `kinds`. Under a split of traders its one series (`effectiveView`: the stripe without room,
   the seam, the Depth pane) is everyone's. A column drawn from a set of its own (`leftSet` under `pnl`, the middle column under `cohorts`:
   `setOf`) is asked for with the view (`liveAsk` `also`), so its files are asked and its snapshot counts where the candles start; columns of a
   split of traders standing on different snapshots (everyone's file a snapshot ahead of the +PnL and −PnL pair) say so in the heading, the
@@ -67,12 +83,14 @@ which comes back with Plus (`effectiveView` in `src/app/liq-view.ts`).
   Depth panes in words (`levelsOffers`, set in main.ts; owner, 2026-11-27, after neither the Depth pane's menu item nor the plus beside it
   was found): under a split, from the column's button, the Liq levels panel, the Liq tab or the first Depth pane, "Add Depth panels for
   +PnL and −PnL", a Depth pane on Levels after the others for each column no Depth pane on Levels draws yet (`columnPanes` in
-  `depth-copies.ts`: each column's traders with the kinds the first pane draws, or each kind under Liquidations | Stops; the first pane's
+  `depth-copies.ts`: each column's traders with the kinds the first pane draws (each group's under side by side, `columnDepthViews`), or
+  each kind under Liquidations | Stops; the first pane's
   bands; Depth switched on as the top bar does; past `DEPTH_PANES_MAX` it says why instead); from a Depth pane otherwise "Add a Depth
   panel", as its plus. The popover or sheet closes once it is done; desktop only, as the copies are. A kind a split
   needs switched off keeps the saved split (owner's rule, 2026-11-20; until then every write returned it to `none`): it is drawn as none
   (`splitFor`, the precedent of a map too narrow to split), the levels control keeps it chosen and says what brings it back
-  (`keptSplitNote`), with Traders back where the column is drawn as one, and the split is drawn again once the kind is on. The source keeps the right column's view beside the one series and asks both columns'
+  (`keptSplitNote`), Traders' groups staying on, and the split is drawn again once the kind is on; side by side with one of the two kinds
+  off draws the groups with the other and says Liquidations | Stops come back with both. The source keeps the right column's view beside the one series and asks both columns'
   files together, whatever the room (`ensure(coin, onChange, view, right, also)`; the map and the Liq tab ask through `liveAsk`). The map widens the
   column to 2 (or 3) x 100 px only where the plot keeps `MAP_PLOT_FLOOR` (`liqColumnWidth`, the same rule for `gutterAt`), never on a compact map;
   with less room it draws the fallback (`narrowView`: the two added up, or everyone's) and says "Too narrow to split". The stripe gives each
@@ -268,6 +286,182 @@ short:
   page: `same-origin`), since a payment method's window has to answer the checkout that opened it. Not yet proved on the live site:
   make a sandbox purchase with PayPal there before selling.
 
+## The tiers (`PLUS_TIERS`, 2026-12-02, on since the launch)
+
+Plus through Patreon: $10 a month, logged in with Patreon instead of a key typed in (`src/app/plus/patreon.ts`). `PLUS_TIERS` in
+`config.ts` (true since the launch) counts only while `PLUS_FREE` holds (`plusTiers`); `plusOnSale()` stays false in every state.
+
+| `PLUS_FREE` | `PLUS_TIERS` | The page |
+| --- | --- | --- |
+| true | false | The page before the launch: everything free, no Plus button, the Plus page "Free for now" |
+| true | true | Since the launch: the Plus button again; Patreon's login in the Plus panel, the presentation and the Plus page (no key box, no Paddle); the comparison lock and the older Depth history below level 10 |
+| false | any | The old Paddle states |
+
+- **The level.** A pass carries `ent` (0 none, 10 Plus, 100 the $100 tier and the owner); `plusEnt()` is the level of the good pass in force,
+  0 without one. A gift key's pass has none, so under the tiers it opens nothing (`tiers.ts` `tierStanding`: `below`). The page never reads
+  Plus from `/v1/status`.
+- **The login.** "Log in with Patreon" makes an attempt: a random nonce kept with the time in this tab's `sessionStorage`
+  (`lmf.plus.patreon`, for 15 minutes) and carried in the return address as `?plus-login=<nonce>`; where the attempt cannot be kept, the login
+  does not start and says so in place. It then goes to `<PLUS_API>/patreon/start?return=<this address without its fragment>`. On the way back
+  (as the page loads, or as a fragment comes to a page already open: `hashchange`) the page takes `#plus-claim=<code>`,
+  `#plus-patreon=denied` or `#plus-patreon=error` and the nonce out of the address (`history.replaceState`) before anything else. Only a way
+  back carrying the pending attempt's nonce goes on, and uses the attempt up; any other drops the fragment and leaves a pending
+  attempt alone, so a link carrying someone else's claim logs nobody in; a claim or a failure with a nonce of ours in a tab with no attempt (a
+  phone's Patreon app opens a new tab) says the login did not finish there (`strayReturn`), and a login that failed says so on the page too
+  (`loginTrouble`). It then waits for this tab's Plus database (while it opens or is not
+  ready, within 10 s), POSTs `{code}` to `/patreon/claim` with this site's cookies (`credentials: 'include'`: the Worker binds the login to the
+  browser by its own HttpOnly, SameSite=Lax cookie, set by the start and required by the callback and the claim; a claim lives 120 s; on
+  a copy on this computer, `http://127.0.0.1` or `http://localhost` on any port (`localLogin`; 8787 alone until 2026-12-08), the claim is a cross-site
+  request that cookie never goes with, so the attempt also keeps a secret of 32 random bytes, the start carries `&challenge=` (its SHA-256,
+  base64url) and the claim posts `{code, verifier}`, which the Worker checks instead of the cookie; the two hosts keep separate logins), once
+  more after a 503 `storage`, and keeps the Worker's grant (or the contract's bare `{key, pass, ent, exp}`, the pass's expiry standing in for
+  the paid end) as a gift key's is kept (`Plus.acceptIf`). The start and the claim always go to `PLUS_API` itself, never to a stand-in named
+  by `?plus=`, with `Content-Type: application/json`. A 403 `invalid_claim` (used, unknown, too old, or from another browser) says the
+  login expired; 403 `forbidden_origin` says where a Patreon login works; 415 `unsupported_media_type` and 400
+  `wrong_host` are faults of the site's own and say so with the support address (`wrong_host`'s `claim` address is never followed); 503
+  `upstream` (Retry-After 300) says Patreon could not be checked just now, to try again in a few minutes, and keeps any pass in force. A
+  claim whose pass is below level 10 is kept too and says "No Plus tier on this Patreon account. Joined just now? Log in again in a minute.":
+  the Worker takes levels from the creator's member list (b0fbb90), so that key renews to the member's level once the list has them, and a
+  login again makes the Worker look once more for a member who just joined (level-0 passes keep their normal life). A pass naming level 0
+  reads as no Plus tier; a gift key's, naming none, as a key that no longer opens Plus; either can be removed from the panel like any key,
+  asked first ("Nothing changes on Patreon"). What came of it is said
+  where the visitor looks (the panel, the
+  presentation's access card, the Plus page); nothing opens by itself, and no date is said (the Worker's paid end is only the pass's, a day at
+  most). A membership this browser could not store says "Plus is on in this tab only" on every surface, read from the membership in force
+  (`Plus.unstored`), never from what the login said; in plain mode it is held in the tab, over what is read, until another tab changes the
+  key, and stored as a new key the first time a write goes through. "Log in with Patreon" is offered whenever no pass of level 10 is in force
+  and no login is being finished, an old key being checked and a Remove this tab could not store included. On a page served from this
+  computer off the page's local server (another port, which the Worker does not take back to) it says that a Patreon login works only on
+  liquiditymapper.com; on port 8787 the login works there itself (above).
+  - The address is cleaned from the whole of it (a served path beginning with `//` included). Where the return address with the nonce would
+    pass the Worker's limit (1,024 characters), the login comes back to this page's path alone (else the site's root); the address it left
+    out is kept with the attempt and put back once the way back is taken (`boundedReturn`). The page as loaded does not read it again.
+  - Left on purpose: a tab duplicated while its login is under way copies `sessionStorage`, and the Worker's cookie is the browser's, so the
+    copy may finish that login instead of the tab that started it. It is the same person in the same browser; a login window handing the
+    claim back to the tab that opened it was not wanted.
+- **The renewal.** A Patreon key renews as any key. Under the tiers 403 `membership_ended` or a bare `replaced` ends Plus here (the login is
+  offered again); off them those answers keep the pass as any other 403 does, as before. A 503 (`busy`, `patreon_not_configured`,
+  `upstream`) keeps the pass and asks again after the wait it names; once the pass has run out, `upstream` is said as Patreon not checked
+  just now (`Plus.unverifiedWhy`), not as a connection to check. A data link refused to a pass near its end (403 `plus_required`, `pass_ends_first`) is like any refused link: the
+  files are read with the pass. The pass's other claims (`lim`) are not read.
+- **Stand-ins** (`config.ts` `standInsAllowed`). Under the tiers `?plus=` and `?levels=` count only on a page served from this computer
+  (127.0.0.1, localhost, [::1]); on the site they are ignored, so a link can never send a pass or a Patreon key to another service. Off the
+  tiers, as before.
+- **Sol's round 3** (2026-12-02). The toolbar's Plus button gives a browser holding any key its status pop-up, and Remove is offered there
+  whatever the pass says (on, below level 10, being checked, ended). A Patreon login held in this tab only (plain or IDB) offers Try again
+  where the storage may take it (`Plus.saveFailed`, `keepAgain`, plain mode too), the Plus page says that logging in from the map itself gives
+  Plus there, and the presentation's pill says "in this tab only" as its card does. A claim's 503 `storage` is asked again after the Worker's
+  Retry-After while the claim lives (120 s, less 10); while Patreon could not be checked (503 `upstream`) Try again is off until the Worker's
+  deadline (`Plus.waitUntil`), in both modes. In a frame, or on a copy served from another origin than the site's two (`LOGIN_ORIGINS`)
+  and this computer's (`localLogin`), the Worker's rule (until 2026-12-03 any page served from this computer
+  started a login whose claim then failed), "Log in with Patreon" opens the Plus page
+  on the site, at top level in a new tab (`pressLogin`, `loginHere`), never a trip whose return address the Worker would refuse.
+  503 `patreon_not_configured`, on a claim or a renewal, says logging in with Patreon is not available just now, with the support address. A
+  grant of level 10 in force lets an earlier login's words go (`patreonNow`). The over-long return's address is put back before the language
+  is picked (`patreon-return.ts` `restoreLongReturn`, in both entry points).
+- **The comparison lock** (`liq-view.ts` `compareLocked`). Below level 10 comparing trader groups (`groups`, `groupsLosing`, `pnl`,
+  `cohorts`) carries the Plus mark: the levels control's Traders is one choice with "Compare groups side by side" under it, and the phone's
+  split cells are marked; a press changes nothing and shows a line with a link that opens the Plus panel on its own click. Liquidations
+  beside stops (`kinds`), single groups and the Depth pane stay free. A saved split of traders keeps its setting and is drawn as its left
+  group (`lockedChoice`: Everyone, or the +PnL traders under +PnL | −PnL; that group's liquidations beside its stops where side by side was
+  saved), with a quiet note ("Comparing groups is part of Plus: +PnL"); added up or Liquidations | Stops chosen then keeps that group. The
+  first Depth pane's Levels control names what that pane draws (everyone's, under a locked split of traders), its choices still locked: no
+  group named, comparing marked Plus, no Scale. The level read from a pass is kept only until that pass stops counting (`Plus.passEnds`), so the lock comes back at once, and a
+  clock set back behind the moment it was read reads it again.
+- **The older Depth history** (Addendum A, `tiers.ts` `DEPTH_HISTORY_ACCESS`). Below level 10 the page closes the days before the free ones
+  itself (hatched, with the lock, opened only by a click) and asks every family's free days with no pass; with level 10 or more the older
+  days go with the pass, or its data link, and the free days still go without it (never in the paid queue). The Range summary of a Depth
+  snapshot drawn under another cutoff (before Plus went, or before UTC midnight moved the free days) is not summed: its key carries the
+  cutoff (a hidden wide view's paid rollups too, whatever the loader's wide flag still says), and the pane is read again at UTC midnight and
+  when the membership changes.
+- **The presentation under the tiers** (the Plus page and the sheet pass `plusTiers()` as `mountDemo`'s `tiers`). The demo walks through
+  what Plus adds, not what is free, in four scenes (`TIERS_SCENES`): the liquidation levels once, the history scrolled back into its Plus
+  part, the +PnL traders beside the −PnL traders on one dollar scale, as the real split draws those two (the column split in two, `DemoView`
+  `pair`), and the +PnL positions (their dots over the trace and their 6-hour blocks where the Depth pane stands, with the pane's title and
+  key, `positions`). No scene teaches stops or take profits, which are free; the control keeps their switches, and the person using it
+  brings the plain column back. The groups' picture under the tiers draws the +PnL traders beside the −PnL traders on one dollar scale too
+  (`mountVisuals`' `tiers`; before the tiers it is everyone beside the profitable traders, as it was). The positions section has its picture (`visuals.ts`): the last three days' price, a dot for each position still open when its day ended at
+  its entry price and opening time, and the 6-hour blocks under them (the outline first seen, the fill still open). Both draw made-up
+  positions along the demo's trace (`demo/positions.ts`, seeded, with the layer's size scale and size classes repeated and held equal by a
+  test). Without the tiers none of it is built: the demo and its pictures are as before, element for element.
+- **The +PnL positions** (`src/app/positions/`, `panes/positions-pane.ts`; the levels service's positions pane). Built only under the tiers:
+  without them no button, pane, hook or request exists. The Chart deck's "+PnL positions" (after Liq levels, with a New mark) is a split
+  button: below level 10 it wears the Plus mark and a press, the visitor's own, opens the Plus panel (`togglePlus`); its key opens a panel
+  with the switch, whose positions (+PnL, −PnL, Everyone; +PnL by default) and the smallest one drawn (`minUsd`, any size by default, also the
+  pane header's Size: the dots, the entry prices and Range leave the smaller out, the 6-hour blocks cannot). Where the panes keep the desktop's arrangement under the
+  compact bar (a touch-first wide screen), the same button stands in the Settings sheet's Chart tiles, after Liq levels. The setting is
+  `lmf.positions` (`{v, on, group}`), written only on a change and never in a backup. On, the map draws a dot per position still open at its
+  day's closing snapshot (today: at the latest snapshot) at its recorded opening minute and average entry price (adding to a position moves the average, so its dot can
+  stand away from the candle it was opened in; the panel's question and the help explain it), longs in the buy colour and shorts
+  in the sell colour, as the approved mock draws them: its size by its value on one fixed square-root scale (a radius of 3.3 px for $2K, 6.4
+  for $200K, 10.6 for $1M, 20 from $5M; never rescaled to the view), a translucent disc with a slightly brighter rim, each laid over the
+  last (the largest first), so overlaps build up into clouds. The graphics card draws them (`gl-dots.ts`, WebGL 2, its program built beside
+  the page by `gl-build.ts` and its limits checked: a redraw of a week some 4 ms, 8 for everyone's, the card's drawing counted), or the
+  script where it cannot (`splat.ts`: the same disc and rim, but as optical depth, so where the two sides overlap their colours mix rather
+  than lie one over the other, and past 10,000 dots in view those of one side and size on one pixel merge, also when the card could not draw
+  a picture; some 25 ms a week there). A picture drawn in script while the card's program was still being built is drawn again by the card
+  once it is. First on the overlay, under a veil of the page's ground over the heatmap (0.7 on a dark page, 0.6 on a light one; the trades'
+  dust is under it), so the candles and everything else stay in front. The map's legend gains rows under the candle's figures (`legend.ts`):
+  the sides, whose positions, the size key at the dots' own sizes, and what the group is and why a dot can stand away from
+  the price, wrapped to the legend's room; the liquidation caption moves down
+  with the plate. A pane under the map (`positions`, added to the layout with `addStrip` after the first `layout()`, so a page without the
+  tiers saves nothing of it; joined while every pane was still open, it saved each at its least height) draws per 6-hour UTC block the longs
+  up and the shorts down, the outline first seen (Everyone's adds the unlabelled), the fill still open, one count scale for the view,
+  today's blocks dashed and lighter with the snapshot's time; its header carries the key (the sides, the outline and the fill) and today's
+  note where the plot has no room for it. Hovering a block lights its dots. A table on the pane (its Table switch, on by default, kept with the
+  layer's setting; `blockTable`, `blockLines`) says the pinned block's figures, else those of the block under the pointer, here or on the map,
+  else the newest in view's: a row a side, seen open, still open, the share of them that is (Held) and in dollars their value, and under them the
+  leading side in words and colour and the snapshot the counts are of (a sealed day's own date and time, today's latest). Pointing at a row
+  lights that side: its bars, and its dots on the map (`LitSpan`: the pinned block's, else every one). Without a table (switched off, or no
+  room) a hovered block has the pop-up at the pointer (`blockCard`) and a pinned one the inspector beside it, its foot over the pane, with a
+  histogram of average entry prices and the price now. A click pins a block, Esc lets go, the arrows step. Hover and click share one hit test
+  (`blockAt`: half-open at the 6-hour boundaries, today's block clipped to its shown part). A "?" (`HELP.positions`) in the pane's header
+  and the panel; the guide's section is shown, listed, searched and counted only under the tiers (`sectionsShown`). The files are read only
+  with a pass of level 10 (below it nothing is asked, not even a link), through the tab's data link as the Depth history's are
+  (`linkedPositionsFetch`, Addendum B: a sealed day with the browser's `default` cache, the index and today's two files with `no-cache`; a
+  refused link is dropped and asked again once, then the file is read the old way with the pass; a 404 through the link counts as refused,
+  since the service before its link build, aa89c8b, answers every positions path under a good token 404, and meanwhile each refusal rests
+  the tab's shared link for five minutes, the Depth history's reads going by the pass too). Every request of a read (the link asked for, the
+  file through it, a new link, the file with the pass) goes only while the read's pass is still the one in force (a pass the gate refused is
+  not, even before the store has let it go), the tab's shared link is dropped only by such a read, and a read whose pass went (Remove, a
+  renewal, a refusal) or begun before a reset changes nothing; the Depth history's reads are as they were. The index, then the days in view,
+  kept for the session, and today's pair every five minutes while the view reaches today, two pairs at most at once (today's among them)
+  (never twice within 30 s, two snapshots' files waiting as long; a pair of another day than the index names reads the index again); a
+  sealed day's pair and today's are each taken only as one snapshot's, a dot outside its file's UTC day left out, and a snapshot time before
+  2024 or past 9999 is no snapshot. Memory: a file is read for at most 24 MiB decoded (a dots file; the others 1 MiB) before it is parsed,
+  the body cut off past it (a 413, asked again in ten minutes, whatever shorter wait the other file of its pair asked for); the index for
+  its newest 1,100 days; the days held hold at most 1,000,000 dots between them once each pair has come (some 26 MB of columns), the newest
+  first: today's pair while the view reaches today, then the days in view, newest first. A day in view is asked for while the newer ones
+  leave room for it, the days out of view let go first to make that room (the sealed ones used longest ago, then today's pair, read again
+  when the view comes back to today), and a pair that comes past the budget lets go the same, then the oldest days in view (their size kept,
+  so such a day is asked for again only once there is room for it). A 403 `plus_required` from either file of a pair hands the pass back
+  (`Plus.refused`) the moment that file answers, before the other has come, and nothing more is asked with it; a 503 waits its
+  `Retry-After`; a day's 404 is a gap. BTC only; a replay draws none (each day's counts are as of its end); a phone leaves the layer out.
+  A view asks for at most 184 days (`DAYS_ASKED`, half a year; 92 days of everyone's, 565,000 dots, came in 4 s and drew in 20 ms, 258 days
+  took 130 ms a zoom step), within `DOTS_KEPT`.
+  **Range** (`positions/range.ts`, pure: the sums and every word; `range-card.ts`, the card; `day-price.ts`; tests/app-positions-range.test.mts;
+  Karl, 2026-12-07: "the plus feature data should stand out"). While the layer is on, a selection's summary opens with a card of the positions
+  in it (first seen in its time and, for a box, with their average entry price in its prices), and a drag across the positions pane (whole
+  6-hour blocks) has that card alone, with how many of those seen were still open. It compares longs and shorts by number and by value, names the
+  fewest positions that hold half the value on a rail, sets the +PnL traders against the −PnL ones and draws the average entries by price. Its
+  one play on release (up to 15 of the largest light up on the map, hold, and go back; none with reduced motion) and its hovers go by
+  `LitPick`: `PositionsLayer.spot` veils everything the overlay drew and draws the named dots over it, from `HeatPane`'s `positionsOver`. One
+  unit a selection: in coins each position is its dollars over its own day's closing price, and where one selected day's price is not
+  known, all of it is in dollars.
+  Coins: the files carry no mark, so in coin units the table, the pop-up and the inspector leave the value out. `scripts/positions-mock.mts` serves made-up files
+  (`scripts/positions-fixture.mts`) on the five routes, with the pass and through a link (`--link ok`, `refuse`, `404` as the service
+  answers until its link build, `off`), for local work.
+- **The launch words** (wave 2). Under the tiers the Plus page and the presentation say "$10 a month through Patreon", name the three
+  things Plus adds (the whole BTC liquidation-level history, trader groups side by side, and the +PnL positions, named as the Chart deck's
+  button; no section for stops and take profits, which are free), give the offer with the Inner Circle tier and a "Join on Patreon" link to
+  the membership page (a new tab, on the visitor's click) beside "Already a member?" and the login, and list what stays free; the foot says
+  payments and refunds are Patreon's. Off the tiers the app's words are those of Plus free ("Free for now"). The About panel, the toolbar's
+  Plus tip and the help say the split in either state. The terms, privacy and refund pages, the guide's Plus section and the README
+  describe Patreon whatever the switch: rolling back means reverting the launch, not `PLUS_TIERS` alone. The three pages' dates read
+  `{LAUNCH DATE}` until it is written in.
+- **The launch:** `PLUS_TIERS` is true, with the levels service's `plus_tiers` and positions routes and the Worker's Patreon routes
+  (member-list levels, b0fbb90). `PLUS_API` already names the Worker. Purge the history paths at Cloudflare, or wait the old copies' lifetime.
+
 ## Putting Plus on sale
 
 1. In Paddle: a product with a monthly (and a yearly) price, a client-side token, the default payment link set to the Plus page, and
@@ -288,7 +482,8 @@ short:
 - `?levels=http://127.0.0.1:<port>/v1/btc/liquidations.json` and `?plus=http://127.0.0.1:<port>/v1` point the page at local
   stand-ins (localhost only).
 - The Plus page works on the dev server (`npm run dev:client`, `http://localhost:5173/plus/`) and in the built site
-  (`npm run build:site`, then `npm run preview:site`).
+  (`npm run build:site`, then `npm run preview:site`). A real Patreon login works on this computer (`http://127.0.0.1` or
+  `http://localhost`, any port, each address with its own login) and on the site; any other address opens the site's Plus page.
 - `tests/app-plus.test.mts` covers the pass and its renewal (plain mode); `tests/app-plus-db.test.mts` the Plus database and the
   membership on it; `tests/app-plus-checkout-recovery.test.mts` the payment's setting-up, the receipt and the source rules, against a
   stand-in for the Worker (`tests/plus-server-double.mts`), an in-memory IndexedDB (`tests/plus-db-fake.mts`) and tabs over it

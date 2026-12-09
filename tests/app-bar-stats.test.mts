@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { BAR_STATS, DAY_MS, DEFAULT_STAT_OPTIONS, PRESETS, agreement, liquidationBuckets, dayStartOf, deviation, diagonalImbalances, pinnedLines, pinsAfterClick, MAX_PINS, readsRows, coinRunOf, PRICE_CARRY_MS, tableBands, tableHeight, enabledStats, rowScale, stackedRuns, stackedZones, statDef, strength, type StatInput, type StatOptions, csvHead, statTitle, barPrice } from '../src/app/panes/bar-stats.ts';
-import type { Bar } from '../src/app/panes/footprint.ts';
+import { readBar, type Bar } from '../src/app/panes/footprint.ts';
 import { readStatOptions } from '../src/app/stat-options.ts';
 import type { Liquidation } from '../src/shared/liquidations.ts';
 import type { CandleRow, OiBar } from '../src/app/store.ts';
@@ -429,12 +429,42 @@ test('coins on bars without rows (review 2026-11-27): each at its candle\x27s ty
   const H4 = 4 * 3_600_000, four = new Map<number, CandleRow>([[0, [0, 100, 110, 90, 105, 5, 1]]]);
   assert.equal(barPrice({ step: 0, candles: four, tfMs: H4 }, plain(H4, 10, 0)), 105, 'the next 4h slot: its close');
   assert.ok(Number.isNaN(barPrice({ step: 0, candles: four, tfMs: H4 }, plain(H4 + 2 * 3_600_000 + MIN, 10, 0))), 'more than two hours after its end: none');
-  // So in coins with CVD from each day's start, whose bars reach back past the candles, the running sums read rows (each part at its row's
-  // price, as before the bars without rows); the others, and every one in dollars or from the view, read the bars without rows.
-  assert.equal(coinRunOf(true, { cvdFrom: 'day' }), true);
-  assert.equal(coinRunOf(true, { cvdFrom: 'view' }), false);
-  assert.equal(coinRunOf(false, { cvdFrom: 'day' }), false);
+  // So in coins with CVD from each day's start, whose bars reach back past the candles, the running sums read rows from a source whose bars
+  // without rows carry no coins (each part at its row's price, as before the bars without rows); the others, every one in dollars or from the
+  // view, and every one from a source that sends coins (or before its first answer says) read the bars without rows.
+  assert.equal(coinRunOf(true, { cvdFrom: 'day' }, false), true);
+  assert.equal(coinRunOf(true, { cvdFrom: 'day' }, true), false, 'the bars carry their coins');
+  assert.equal(coinRunOf(true, { cvdFrom: 'day' }, null), false, 'not known before an answer');
+  assert.equal(coinRunOf(true, { cvdFrom: 'view' }, false), false);
+  assert.equal(coinRunOf(false, { cvdFrom: 'day' }, false), false);
   for (const def of BAR_STATS) assert.equal(readsRows(def, true, true), def.reads === 'rows' || def.reads === 'parts' || def.running === true, def.id);
   assert.deepEqual(BAR_STATS.filter(def => def.running).map(def => def.id), ['cvd', 'cvdRetail', 'cvdWhales']);
   assert.ok(enabledStats(PRESETS.default).every(def => !readsRows(def, true, false)), 'the default preset in coins from the view reads no rows');
+});
+
+test('coins on bars without rows that carry their own (2026-11-30): every bar has its figure, older than the chart\x27s candles too, the running sums never break, and the size lines are priced at the bar\x27s own average', () => {
+  // The same bars as above with the coins a current source sends: minute 0 older than the candles, minute 11 without a candle, minute 200 past
+  // two hours after the last one. No candle is read for any of them.
+  const box0 = (usd: number) => [usd, 0, 0, 0, 0, 0, 0, 0];
+  const carried = (t: number, buy: number, sell: number, price: number): Bar => ({ t, rows: [], buyUsd: buy, sellUsd: sell, buyCoin: buy / price, sellCoin: sell / price, minutes: 1, stats: tradeStats(buy > 0 ? 1 : 0, sell > 0 ? 1 : 0, box0(buy), box0(sell)) });
+  const withCoins = [carried(0, 300, 100, 50), carried(10 * MIN, 1_000, 400, 100), carried(11 * MIN, 500, 100, 100), carried(12 * MIN, 200, 900, 200), carried(13 * MIN, 0, 0, 1), carried(200 * MIN, 50, 10, 250)];
+  const cs = new Map<number, CandleRow>([[10 * MIN, [10 * MIN, 999, 999, 999, 999, 5, 1]]]);
+  const coinInput: StatInput = { bars: withCoins, times: withCoins.map(b => b.t), tfMs: MIN, now: 201 * MIN, step: 0, candles: cs, oi: new Map(), options: { ...DEFAULT_STAT_OPTIONS }, coins: true };
+  const run = (id: string, input: StatInput = coinInput) => statDef(id)!.compute(input);
+  const near = (got: (number | null)[], want: number[], what: string) => got.forEach((v, i) => assert.ok(v !== null && Math.abs(v - want[i]!) < 1e-9 * Math.max(1, Math.abs(want[i]!)), `${what} [${i}]: ${v} vs ${want[i]}`));
+  near(run('vol'), [8, 14, 6, 5.5, 0, 0.24], 'vol: each bar its own coins, the candle (999) never read');
+  near(run('delta'), [4, 6, 4, -3.5, 0, 0.16], 'delta');
+  near(run('cvd'), [4, 10, 14, 10.5, 10.5, 10.66], 'cvd from the view: from the first bar, unbroken');
+  near(run('cvdRetail'), [4, 10, 14, 10.5, 10.5, 10.66], 'cvd retail: the size boxes at each bar\x27s own average price');
+  near(run('cvd', { ...coinInput, restart: [0, 0, 0, 1, 1, 1] }), [4, 10, 14, -3.5, -3.5, -3.34], 'from each day\x27s start');
+  assert.equal(barPrice(coinInput, withCoins[0]!), 50, 'the bar\x27s own average, not a candle');
+  assert.ok(Number.isNaN(barPrice({ step: 0, candles: new Map(), tfMs: MIN }, withCoins[4]!)), 'a bar with nothing traded has no average');
+  // In dollars nothing changes.
+  assert.deepEqual(run('cvd', { ...coinInput, coins: false }), [200, 800, 1_200, 500, 500, 540]);
+  // Coins that do not read as coins are dropped as the bar is read (the bar then falls back on its candle), and kept when they do.
+  assert.deepEqual(readBar({ t: 0, rows: [], buyUsd: 1, sellUsd: 2, buyCoin: 0.5, sellCoin: 0 } as Bar).buyCoin, 0.5);
+  for (const bad of [[-1, 1], [Number.NaN, 1], [1, Infinity], [1, undefined], ['1', 1]] as const) {
+    const read = readBar({ t: 0, rows: [], buyUsd: 1, sellUsd: 2, buyCoin: bad[0], sellCoin: bad[1] } as unknown as Bar);
+    assert.deepEqual([read.buyCoin, read.sellCoin], [undefined, undefined], String(bad));
+  }
 });

@@ -1,4 +1,4 @@
-import { dragTo, type View } from './placement.ts';
+import { dragTo, raised, type View } from './placement.ts';
 
 /**
  * Lets a person move a floating window (a panel, a dialog) by its title bar. The rules for where it may go are `placement.ts`'s;
@@ -21,8 +21,8 @@ export interface DragOptions {
 export interface Draggable {
   /** The window has been dragged: it has a place of its own now, and is no longer put under the button it came from. */
   moved(): boolean;
-  /** The page changed size: bring the window back inside it. */
-  clamp(): void;
+  /** The page changed size: bring the window back inside it. `whole`: raised until all of it shows, where it fits. */
+  clamp(whole?: boolean): void;
   /** Forget the move and the styles it left (the window is a sheet now, or is being placed afresh). */
   reset(): void;
   /** The window is given a place of its own by other means (its size changed by a corner): it keeps it from here, as a moved one does. */
@@ -89,13 +89,13 @@ export function makeDraggable(root: HTMLElement, options: DragOptions): Draggabl
 
   return {
     moved: () => moved,
-    clamp() {
+    clamp(whole = false) {
       if (!moved) return;
-      const r = root.getBoundingClientRect();
-      want = { left: r.left, top: r.top };
+      const r = root.getBoundingClientRect(), size = options.size();
+      want = { left: r.left, top: whole ? raised(r.top, size.need, view()) : r.top };
       // What was last written may have been changed under it (a panel measures itself with no height limit), so everything is written again.
       written.left = written.top = written.maxHeight = NaN;
-      place(options.size());
+      place(size);
     },
     hold() {
       if (moved) return;

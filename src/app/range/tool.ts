@@ -11,11 +11,15 @@ import { gridStepFor } from '../../shared/grid.ts';
 import { t } from '../i18n.ts';
 import { MINUTE, draftOf, follow, inReplay, refreshMs, rowStep, snap, type RangePane, type RangeSelection } from './selection.ts';
 import type { RangeProvider } from './provider.ts';
+import { paneFrames } from '../panes/pane-frames.ts';
 import { priceOf, pricePieces, rangeLines, type RangeInput, type RangeLine } from './stats.ts';
 import { venueMark } from '../venue-marks.ts';
 import { scaledUsd } from '../coin.ts';
 import { pageNow, replaying } from '../replay/clock.ts';
 import type { Box } from '../placement.ts';
+
+/** The most frames past two that a pane's summary waits for the panes' turns to draw it (`paneLater`). */
+const PANE_LATE_FRAMES = 10;
 
 /**
  * The panel's lines, kept as elements: a line is built again only when what it says changes, and the list is put in order only when the
@@ -34,14 +38,17 @@ export class LineList {
       keep.add(line.key); next.push(held.node);
     }
     for (const key of [...this.#nodes.keys()]) if (!keep.has(key)) this.#nodes.delete(key);
-    const now = this.root.children;
-    if (now.length !== next.length || next.some((node, i) => now[i] !== node)) this.root.replaceChildren(...next);
+    // A line that stays is never taken out and put back: a button in it would lose the keyboard, and a press its click.
+    const stays = new Set<Element>(next), now = this.root.children;
+    for (const node of [...now]) if (!stays.has(node)) node.remove();
+    next.forEach((node, i) => { if (now[i] !== node) this.root.insertBefore(node, now[i] ?? null); });
   }
 }
 
 function lineNode(line: RangeLine): HTMLElement {
   const tone = line.tone ? ` ${line.tone}` : '';
   switch (line.kind) {
+    case 'node': return line.node ?? el('div');
     case 'title': return el('div', { class: 'range-title', textContent: line.cells[0] ?? '' });
     case 'heading': return el('h4', { textContent: line.cells[0] ?? '' });
     case 'note': return el('p', { class: `panel-note range-note${tone}`, textContent: line.cells[0] ?? '' });
@@ -106,6 +113,13 @@ function lineNode(line: RangeLine): HTMLElement {
   }
 }
 
+/**
+ * What stands first in the map's summary, before anything asked for: `lines` (none: nothing) are read at every drawing of the panel; `made` when a
+ * selection is (its panel just drawn), `gone` when it is put away or another begins.
+ */
+/** `still`: a press in it has just changed what it says, so the panel stays where it is under the pointer whatever its new height. */
+export interface RangeLead { pane: RangePane; readonly still: boolean; lines(sel: RangeSelection): RangeLine[]; made(sel: RangeSelection): void; gone(away?: boolean): void }
+
 /** A point of a drag: a time, and on the map a price. */
 export interface RangePoint { t: number; p: number | null }
 
@@ -137,6 +151,8 @@ export class RangeTool {
   #lastMs = 0;
   #timer = 0;
   #stopping = false;
+  /** What leads the map's summary (the +PnL positions while they are drawn): its lines, and what becomes of a selection. */
+  lead: RangeLead | null = null;
   /** The panes that sum up a stretch in their own terms (provider.ts), and which summary the panel shows: the map's, or a pane's. */
   readonly #providers = new Map<RangePane, RangeProvider>();
   #context: 'map' | RangePane = 'map';
@@ -232,11 +248,29 @@ export class RangeTool {
   #paneLater = 0;
   /**
    * What a pane stands for may have changed before it drew again (its scripts edited, the timeframe changed): its summary is drawn again
-   * after its next drawing, two frames on (once however often it is asked meanwhile).
+   * after its next drawing, two frames on, or later while the panes' turns still hold drawings (pane-frames.ts: a pane can draw a few frames
+   * late), at most `PANE_LATE_FRAMES` more (once however often it is asked meanwhile).
    */
   paneLater(): void {
     if (this.#paneLater || this.#context === 'map') return;
-    this.#paneLater = requestAnimationFrame(() => { this.#paneLater = requestAnimationFrame(() => { this.#paneLater = 0; this.#paneSoon(); }); });
+    let frames = 0;
+    const next = (): void => {
+      this.#paneLater = requestAnimationFrame(() => {
+        frames++;
+        if (frames < 2 || (frames < 2 + PANE_LATE_FRAMES && paneFrames.busy())) { next(); return; }
+        this.#paneLater = 0; this.#paneSoon();
+      });
+    };
+    next();
+  }
+
+  /** Draw the summary again now: what a press in it changed. */
+  redraw(): void { const sel = this.store.state.range; if (this.#panel && sel && !sel.draft) this.#render(); }
+
+  /** The chart market's open and close across `sel` once gathered for it, or null while still asked for (or for another selection). */
+  priceOf(sel: RangeSelection): { open: number; close: number } | null {
+    const p = this.#input?.sel === sel ? this.#input.price : null;
+    return p && p !== 'asking' ? { open: p.open, close: p.close } : null;
   }
 
   /** Show the map's summary or a pane's, for the selection as it is: the map's is gathered when it is first shown for this selection. */
@@ -299,12 +333,14 @@ export class RangeTool {
     this.#start = null; this.#before = null; this.#input = null; this.#context = 'map'; this.#armedPane = null; this.#near = null; this.#dragFrom = null;
     this.store.set({ rangeTool: false, range: null });
     this.#panel?.close(); this.#panel = null;
+    this.lead?.gone(true);
     this.#stopping = false;
     this.#lamps();
   }
 
   /** A drag begins at `at`, in the pane under the map `pane` (none: the map or the flow column). */
   begin(at: RangePoint, pane?: RangePane): void {
+    this.lead?.gone();
     this.#start = at; this.#pane = pane; this.#before = this.store.state.range?.draft === false ? this.store.state.range : null; this.#dragFrom = this.#down;
     this.store.set({ range: draftOf(at, at, pane, this.#step()) });
   }
@@ -336,6 +372,7 @@ export class RangeTool {
     this.#lamps();
     if (this.#context === 'map') void this.#gather(sel, true);
     else { this.#render(); this.#paneSoon(); }
+    if (this.lead && (this.#context === 'map' || this.#context === this.lead.pane)) this.lead.made(sel);
   }
   cancel(): void {
     if (!this.#start) return;
@@ -344,6 +381,7 @@ export class RangeTool {
     // The selection put back goes on as it was: live, its figures are taken (or drawn) again; a refresh already due is left as it is.
     if (!this.#timer) this.#schedule();
     this.#paneSoon();
+    this.refreshHeld();
   }
 
   #open(): void {
@@ -351,9 +389,10 @@ export class RangeTool {
     if (this.#panel || !anchor) return;
     const again = el('button', { type: 'button', textContent: t('New selection'), tip: t('Select another part of the map or of a pane: drag across it.'), onclick: () => { this.store.set({ rangeTool: true }); this.#render(); } });
     const show = el('label', { class: 'ctl range-show-ctl', tip: t('What the panel sums up for the selection: the map (market orders, absorption, resting orders), or a pane under it in its own terms. A drag in a pane opens its own.') }, t('Show'), this.#show);
-    this.#panel = openPanel(anchor, { title: t('Range'), width: 420, align: 'left', stays: true, onClose: () => { this.#panel = null; window.clearTimeout(this.#timer); this.#timer = 0; window.clearTimeout(this.#paneTimer); this.#paneTimer = 0; this.#lamps(); queueMicrotask(() => { if (!openedPanel()) this.stop(); }); } }, (tools, body) => {
+    this.#tall = 0;
+    this.#panel = openPanel(anchor, { title: t('Range'), width: 420, align: 'left', stays: true, onClose: () => { this.#panel = null; this.lead?.gone(true); window.clearTimeout(this.#timer); this.#timer = 0; window.clearTimeout(this.#paneTimer); this.#paneTimer = 0; this.#lamps(); queueMicrotask(() => { if (!openedPanel()) this.stop(); }); } }, (tools, body) => {
       tools.append(again, el('span', { class: 'spacer' }), show, helpButton('range'));
-      body.append(this.#lines.root);
+      body.append(this.#lines.root); body.classList.add('steady');
     });
     this.#lamps();
   }
@@ -450,10 +489,12 @@ export class RangeTool {
           this.#oiKey = oiKey; this.#input = { ...this.#input, oi: interest }; this.#render();
         });
     }
-    const [got, rest] = await Promise.all([answer, resting]);
+    // Each part as it comes: the resting orders are the page's own and were held back by the recording's answer (seconds, for a day's box).
+    if (band) void resting.then(rest => { if (asked !== this.#asked || !this.#input) return; this.#input = { ...this.#input, resting: rest }; this.#render(); }, () => {});
+    const got = await answer;
     if (asked !== this.#asked || !this.#input) return;
     this.#lastMs = performance.now() - started;
-    this.#input = { ...this.#input, answer: got.a, error: got.a ? null : /\b404\b/.test(got.e ?? '') ? 'older' : 'failed', resting: rest };
+    this.#input = { ...this.#input, answer: got.a, error: got.a ? null : /\b404\b/.test(got.e ?? '') ? 'older' : 'failed' };
     this.#render();
     this.#schedule();
   }
@@ -487,10 +528,17 @@ export class RangeTool {
     const input = this.#input, sel = this.store.state.range, provider = this.#context !== 'map' ? this.#providers.get(this.#context) : undefined;
     this.#syncShow(); this.#lamps();
     const lines: RangeLine[] = sel && !sel.draft && provider ? provider.lines(sel, provider.shown())
-      : input && sel && !sel.draft ? rangeLines(input)
+      : input && sel && !sel.draft ? [...this.lead?.lines(sel) ?? [], ...rangeLines(input)]
       : [{ key: 'intro', kind: 'note', cells: [t('Drag across the map to select a box, or across a pane under it or the flow column for a stretch of time at every price. Hold Ctrl (Cmd on a Mac) and drag to select without pressing Select or a pane\'s Range button; Esc closes.')] }];
     const before = this.#lines.root.childElementCount;
     this.#lines.update(lines);
-    if (this.#lines.root.childElementCount !== before) this.#panel?.reposition();
+    if (!this.#panel) return;
+    // The panel is placed again when its summary grew, not only when its lines' number changed: a pane's is one line that fills in after the
+    // panel is placed, and one opened low on the screen stayed cut off at its foot (Karl, 2026-12-07).
+    const tall = this.#lines.root.offsetHeight, grew = tall > this.#tall;
+    this.#tall = tall;
+    if ((grew || this.#lines.root.childElementCount !== before) && !this.lead?.still) this.#panel.reposition();
   }
+  /** The summary's height at its last drawing. */
+  #tall = 0;
 }

@@ -1,5 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
+import { commit } from './slow-log.mts';
 import { PrintStream as PrintCore, spanOf, type Print, type PrintStore } from '../../shared/prints.ts';
+import type { SummedPrint } from '../../shared/print-sums.ts';
 
 export { PRINT_FLOOR_USD, PRINTS_PER_ANSWER, toWire, type Print, type WirePrint } from '../../shared/prints.ts';
 
@@ -10,6 +12,11 @@ const asPrint = (row: Row): Print | null => {
   return { t: row.t, id: row.inst, side: row.side, price: row.price, usd: row.usd, ...(span ? { lo: span.lo, hi: span.hi, n: span.n } : {}) };
 };
 const COLUMNS = 't, inst, side, price, usd, lo, hi, n';
+/**
+ * Prints one read of the sums' walk takes, in the order of the `t` index (the order one read of them all gave, so the sums add up as they did):
+ * about 30 ms on 8787's store, where the week from $100K in one read took 12 to 15 s (2026-12-05, `Research_Findings.md`).
+ */
+const SUMMED_PAGE = 2_500;
 
 /** Large market orders in the history database (rows written before orders were rebuilt have no span or fill count). */
 export class SqlitePrintStore implements PrintStore {
@@ -30,10 +37,15 @@ export class SqlitePrintStore implements PrintStore {
     const rows = this.#db.prepare(`SELECT ${COLUMNS}, rowid AS r FROM prints WHERE t >= ? AND t < ? AND usd >= ? ORDER BY usd DESC, t DESC, rowid DESC LIMIT ?`).all(from, to, minUsd, limit) as (Row & { r: number })[];
     return rows.sort((a, b) => a.t - b.t || a.r - b.r).flatMap(row => asPrint(row) ?? []);
   }
-  each(since: number, minUsd: number, take: (print: Print) => void): void {
-    // One pass when the server starts (before it listens): about 200,000 rows from $100K over a week of BTC, under two seconds.
-    const rows = this.#db.prepare(`SELECT ${COLUMNS} FROM prints WHERE t >= ? AND usd >= ?`).all(since, minUsd) as Row[];
-    for (const row of rows) { const print = asPrint(row); if (print) take(print); }
+  *summed(since: number, minUsd: number): Iterable<SummedPrint> {
+    // Each page starts its range of the index at the last time read: a range from `since` each time read the pages before it again.
+    const page = this.#db.prepare('SELECT rowid AS r, t, inst, side, price, usd FROM prints WHERE t >= ? AND usd >= ? AND (t > ? OR rowid > ?) ORDER BY t, rowid LIMIT ?');
+    for (let t = since, after = Number.MIN_SAFE_INTEGER; ;) {
+      const rows = page.all(t, minUsd, t, after, SUMMED_PAGE) as { r: number; t: number; inst: string; side: string; price: number; usd: number }[];
+      for (const row of rows) if (row.side === 'buy' || row.side === 'sell') yield { t: row.t, id: row.inst, side: row.side, price: row.price, usd: row.usd };
+      if (rows.length < SUMMED_PAGE) return;
+      t = rows[rows.length - 1]!.t; after = rows[rows.length - 1]!.r;
+    }
   }
   eachIn(from: number, to: number, take: (print: Print) => void): void {
     // A short stretch at a time (the footprint's lists are filled ten minutes per turn after the server listens): a week from $25K is
@@ -46,7 +58,7 @@ export class SqlitePrintStore implements PrintStore {
     try {
       for (const p of rows) insert.run(p.t, p.id, p.side, p.price, p.usd, p.lo ?? null, p.hi ?? null, p.n ?? null);
       db.prepare('DELETE FROM prints WHERE t < ?').run(expireBefore);
-      db.exec('COMMIT');
+      commit(db, 'prints');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
   }
   close(): void { this.#db.close(); }
@@ -54,5 +66,6 @@ export class SqlitePrintStore implements PrintStore {
 
 /** Large trades across all venues, persisted in SQLite (`dbPath`) or kept in memory when there is none. */
 export class PrintStream extends PrintCore {
-  constructor(dbPath: string | null = null, now: () => number = Date.now) { super(dbPath ? new SqlitePrintStore(dbPath) : null, now); }
+  /** `defer`: the stored prints are added to the sums through `loading` (`server/v2/start.mts`), not in the constructor. */
+  constructor(dbPath: string | null = null, now: () => number = Date.now, defer = false) { super(dbPath ? new SqlitePrintStore(dbPath) : null, now, undefined, undefined, defer); }
 }

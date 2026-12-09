@@ -62,6 +62,24 @@ function* iterateHistoryStatement(statement: StatementSync, parameters: unknown[
   if (rows == null || typeof rows !== 'object' || typeof Reflect.get(rows, Symbol.iterator) !== 'function') throw new Error('SQLite history iterator is invalid');
   for (const row of rows as Iterable<unknown>) yield historyRecord(row);
 }
+/** A stored candle that stands: persisted rows remain an untrusted boundary, including rows predating the current writer. */
+function storedCandleStands(start: number, end: number, open: number, high: number, low: number, close: number, volume: number): boolean {
+  return Number.isFinite(start) && Number.isFinite(end) && end > start
+    && [open, high, low, close].every((value) => Number.isFinite(value) && value > 0)
+    && low <= open && low <= close && high >= open && high >= close && low <= high
+    && Number.isFinite(volume) && volume >= 0;
+}
+/** A stored open interest bar as `oiBarsFor` reads it: its start, and its open, high, low and close in coins and in USD (null: none). */
+export interface StoredOiBar { start: number; open: number; high: number; low: number; close: number; quoteOpen: number | null; quoteHigh: number | null; quoteLow: number | null; quoteClose: number | null }
+interface OiBarFields { bucketStart: unknown; openBase: unknown; highBase: unknown; lowBase: unknown; closeBase: unknown; openQuote: unknown; highQuote: unknown; lowQuote: unknown; closeQuote: unknown }
+/** As `oiBarOutput` gives these fields, from a stored row or a bar waiting to be written. */
+function storedOiBar(row: OiBarFields): StoredOiBar {
+  const quote = (value: unknown): number | null => value == null ? null : Number(value);
+  return { start: Number(row.bucketStart), open: Number(row.openBase), high: Number(row.highBase), low: Number(row.lowBase), close: Number(row.closeBase),
+    quoteOpen: quote(row.openQuote), quoteHigh: quote(row.highQuote), quoteLow: quote(row.lowQuote), quoteClose: quote(row.closeQuote) };
+}
+/** A stored candle as `candleBars` reads it: only what adding candles up needs. */
+export interface StoredCandleBar { start: number; open: number; high: number; low: number; close: number; volume: number; receivedAt: number }
 function historyRecord(value: unknown): HistoryRecord { const row=value !== null && typeof value === 'object' ? value as HistoryRecord : {}; if (row.observationRun == null) delete row.observationRun; return row; }
 function historyArray(value: unknown): unknown[] { return Array.isArray(value) ? value : []; }
 function historyError(error: unknown): HistoryRecord { return historyRecord(error); }
@@ -89,7 +107,11 @@ interface HistoryDepthRow extends HistoryRecord {
   resolutionKey: string; bookKey: string; coverage?: unknown; coverageBounds?: unknown; representation?: RepresentationMetadata;
 }
 interface HistoryQuery { from?: unknown; to?: unknown; limit?: unknown; interval?: unknown; newestFirst?: boolean; timeStepMs?: unknown; projection?: unknown; priceLow?: unknown; priceHigh?: unknown; }
-const OI_HISTORY_BOUNDED_TIME_SQL='bucket_end > ? AND bucket_start < ?';
+/** A bar overlaps [from, to) when bucket_end > from and bucket_start < to. Every bar is one interval long (`bucketEnd: bucketStart +
+ * intervalMs`, the only writer), so bucket_end > from is also bucket_start > from - interval, bound first: as a range of the primary key
+ * SQLite reads the window alone. Without it, it read each market's history from its first bar up to `to` (on a month of minute bars about
+ * 0.2 s a read of a few minutes, the same rows in under a millisecond with it; measured 2026-12-04). Binds: from - interval, from, to. */
+export const OI_HISTORY_BOUNDED_TIME_SQL='bucket_start > ? AND bucket_end > ? AND bucket_start < ?';
 /** Explicit upper bounds use whole persisted-bar overlap; omitted bounds keep
  * the legacy bucket-start query. Both inventory and read share these semantics. */
 function oiHistoryQueryWindow(from:unknown,to:unknown):{lower:number;upper:number|null} {
@@ -488,6 +510,7 @@ export class HistoryStore {
   declare selectOiBarByKey: HistoryStatement;
   declare selectOiBars: HistoryStatement;
   declare selectOiBarsWindow: HistoryStatement;
+  declare selectOiBarsLean: HistoryStatement;
   declare selectOiBarsAll: HistoryStatement;
   declare selectOiBarsAllWindow: HistoryStatement;
   declare estimateOiBars: HistoryStatement;
@@ -537,6 +560,7 @@ export class HistoryStore {
   declare estimateLayerSnapshots: HistoryStatement;
   declare estimateLayerSnapshotsAll: HistoryStatement;
   declare selectCandle: HistoryStatement;
+  declare selectCandleBars: HistoryStatement;
   declare selectCandleAllIntervals: HistoryStatement;
   declare selectCandleAll: HistoryStatement;
   declare selectCandleAllByInterval: HistoryStatement;
@@ -549,6 +573,7 @@ export class HistoryStore {
   declare estimateCandlesAll: HistoryStatement;
   declare estimateCandlesByInterval: HistoryStatement;
   declare insertCandle: HistoryStatement;
+  declare selectCandleExisting: HistoryStatement;
   constructor({ filePath = ':memory:', retentionDays = 30, depthRetentionDays = 7, heatmapIntervalMs = 60_000, heatmapPriceStep = 50, heatmapMaxGapMs = 120_000, heatmapMaxClosedRows = 200_000, heatmapMaxCellsPerBucket = HEATMAP_CELLS_PER_BUCKET, maxCacheBytes = DEFAULT_MAX_CACHE_BYTES, maxMainBytes = DEFAULT_MAX_MAIN_BYTES, maxWalBytes = DEFAULT_MAX_WAL_BYTES, maxSessionHeatmapRows = 20_000, sessionOnlyHeatmap = false, storageWriteGuard = null, legacyOiMigrationMaxRows = LEGACY_OI_MAX_ROWS_PER_START, oiBarIntervalMs = DEFAULT_OI_BAR_INTERVAL_MS, maxPendingOiBars = DEFAULT_MAX_PENDING_OI_BARS }: HistoryOptions = {}) {
     if (filePath !== ':memory:') fs.mkdirSync(path.dirname(filePath), { recursive: true });
     this.filePath = filePath; this.retentionDays = retentionDays; this.depthRetentionDays = depthRetentionDays; this.db = new DatabaseSync(filePath);
@@ -621,6 +646,7 @@ export class HistoryStore {
     this.selectOiBarByKey = this.prepare('SELECT instrument_id AS instrumentId, interval_ms AS intervalMs, bucket_start AS bucketStart, bucket_end AS bucketEnd, open_base AS openBase, high_base AS highBase, low_base AS lowBase, close_base AS closeBase, open_quote AS openQuote, high_quote AS highQuote, low_quote AS lowQuote, close_quote AS closeQuote, sample_count AS sampleCount, source_time_min AS sourceTimeMin, source_time_max AS sourceTimeMax, first_observation_timestamp AS firstObservationTimestamp, last_observation_timestamp AS lastObservationTimestamp, received_at AS receivedAt, time_basis AS timeBasis, quality FROM oi_bars WHERE instrument_id = ? AND interval_ms = ? AND bucket_start = ?');
     this.selectOiBars = this.prepare('SELECT instrument_id AS instrumentId, interval_ms AS intervalMs, bucket_start AS bucketStart, bucket_end AS bucketEnd, open_base AS openBase, high_base AS highBase, low_base AS lowBase, close_base AS closeBase, open_quote AS openQuote, high_quote AS highQuote, low_quote AS lowQuote, close_quote AS closeQuote, sample_count AS sampleCount, source_time_min AS sourceTimeMin, source_time_max AS sourceTimeMax, first_observation_timestamp AS firstObservationTimestamp, last_observation_timestamp AS lastObservationTimestamp, received_at AS receivedAt, time_basis AS timeBasis, quality FROM oi_bars WHERE instrument_id = ? AND interval_ms = ? AND bucket_start >= ? ORDER BY bucket_start ASC LIMIT ?');
     this.selectOiBarsWindow = this.prepare('SELECT instrument_id AS instrumentId, interval_ms AS intervalMs, bucket_start AS bucketStart, bucket_end AS bucketEnd, open_base AS openBase, high_base AS highBase, low_base AS lowBase, close_base AS closeBase, open_quote AS openQuote, high_quote AS highQuote, low_quote AS lowQuote, close_quote AS closeQuote, sample_count AS sampleCount, source_time_min AS sourceTimeMin, source_time_max AS sourceTimeMax, first_observation_timestamp AS firstObservationTimestamp, last_observation_timestamp AS lastObservationTimestamp, received_at AS receivedAt, time_basis AS timeBasis, quality FROM oi_bars WHERE instrument_id = ? AND interval_ms = ? AND '+OI_HISTORY_BOUNDED_TIME_SQL+' ORDER BY bucket_start ASC LIMIT ?');
+    this.selectOiBarsLean = this.prepare('SELECT bucket_start AS bucketStart, open_base AS openBase, high_base AS highBase, low_base AS lowBase, close_base AS closeBase, open_quote AS openQuote, high_quote AS highQuote, low_quote AS lowQuote, close_quote AS closeQuote FROM oi_bars WHERE instrument_id = ? AND interval_ms = ? AND '+OI_HISTORY_BOUNDED_TIME_SQL+' ORDER BY bucket_start ASC LIMIT ?');
     this.selectOiBarsAll = this.prepare('SELECT instrument_id AS instrumentId, interval_ms AS intervalMs, bucket_start AS bucketStart, bucket_end AS bucketEnd, open_base AS openBase, high_base AS highBase, low_base AS lowBase, close_base AS closeBase, open_quote AS openQuote, high_quote AS highQuote, low_quote AS lowQuote, close_quote AS closeQuote, sample_count AS sampleCount, source_time_min AS sourceTimeMin, source_time_max AS sourceTimeMax, first_observation_timestamp AS firstObservationTimestamp, last_observation_timestamp AS lastObservationTimestamp, received_at AS receivedAt, time_basis AS timeBasis, quality FROM oi_bars WHERE interval_ms = ? AND bucket_start >= ? ORDER BY bucket_start ASC, instrument_id ASC LIMIT ?');
     this.selectOiBarsAllWindow = this.prepare('SELECT instrument_id AS instrumentId, interval_ms AS intervalMs, bucket_start AS bucketStart, bucket_end AS bucketEnd, open_base AS openBase, high_base AS highBase, low_base AS lowBase, close_base AS closeBase, open_quote AS openQuote, high_quote AS highQuote, low_quote AS lowQuote, close_quote AS closeQuote, sample_count AS sampleCount, source_time_min AS sourceTimeMin, source_time_max AS sourceTimeMax, first_observation_timestamp AS firstObservationTimestamp, last_observation_timestamp AS lastObservationTimestamp, received_at AS receivedAt, time_basis AS timeBasis, quality FROM oi_bars WHERE interval_ms = ? AND '+OI_HISTORY_BOUNDED_TIME_SQL+' ORDER BY bucket_start ASC, instrument_id ASC LIMIT ?');
     this.estimateOiBars = this.prepare('SELECT COUNT(*) AS count, COALESCE(SUM(LENGTH(CAST(instrument_id AS BLOB))), 0) AS instrumentIdUtf8Bytes, COALESCE(SUM(LENGTH(CAST(time_basis AS BLOB))), 0) AS timeBasisUtf8Bytes, COALESCE(SUM(LENGTH(CAST(quality AS BLOB))), 0) AS qualityUtf8Bytes FROM (SELECT instrument_id, time_basis, quality FROM oi_bars WHERE instrument_id = ? AND interval_ms = ? AND bucket_start >= ? ORDER BY bucket_start ASC LIMIT ?)');
@@ -731,6 +757,7 @@ export class HistoryStore {
     this.estimateLayerSnapshots = this.prepare('SELECT COUNT(*) AS count, COALESCE(SUM(LENGTH(CAST(layer AS BLOB)) + LENGTH(CAST(instrument_id AS BLOB)) + LENGTH(CAST(revision AS BLOB))), 0) AS textUtf8Bytes, COALESCE(SUM(LENGTH(CAST(payload_json AS BLOB))), 0) AS payloadUtf8Bytes FROM (SELECT layer, instrument_id, revision, payload_json FROM layer_snapshots WHERE layer = ? AND instrument_id = ? AND source_timestamp >= ? AND source_timestamp < ? ORDER BY source_timestamp ASC, revision ASC LIMIT ?)');
     this.estimateLayerSnapshotsAll = this.prepare('SELECT COUNT(*) AS count, COALESCE(SUM(LENGTH(CAST(layer AS BLOB)) + LENGTH(CAST(instrument_id AS BLOB)) + LENGTH(CAST(revision AS BLOB))), 0) AS textUtf8Bytes, COALESCE(SUM(LENGTH(CAST(payload_json AS BLOB))), 0) AS payloadUtf8Bytes FROM (SELECT layer, instrument_id, revision, payload_json FROM layer_snapshots WHERE layer = ? AND source_timestamp >= ? AND source_timestamp < ? ORDER BY source_timestamp ASC, instrument_id ASC, revision ASC LIMIT ?)');
     this.selectCandle = this.prepare('SELECT instrument_id AS instrumentId, interval, start_timestamp AS start, end_timestamp AS end, open, high, low, close, volume, source_timestamp AS sourceTimestamp, source_provenance AS sourceProvenance, received_at AS receivedAt, closed, quality, origin AS source, payload_json AS payloadJson FROM candle_samples WHERE instrument_id = ? AND interval = ? AND start_timestamp >= ? AND start_timestamp < ? ORDER BY start_timestamp ASC LIMIT ?');
+    this.selectCandleBars = this.prepare('SELECT start_timestamp AS start, end_timestamp AS end, open, high, low, close, volume, received_at AS receivedAt FROM candle_samples WHERE instrument_id = ? AND interval = ? AND start_timestamp >= ? AND start_timestamp < ? ORDER BY start_timestamp ASC LIMIT ?');
     this.selectCandleAllIntervals = this.prepare('SELECT instrument_id AS instrumentId, interval, start_timestamp AS start, end_timestamp AS end, open, high, low, close, volume, source_timestamp AS sourceTimestamp, source_provenance AS sourceProvenance, received_at AS receivedAt, closed, quality, origin AS source, payload_json AS payloadJson FROM candle_samples WHERE instrument_id = ? AND start_timestamp >= ? AND start_timestamp < ? ORDER BY start_timestamp ASC, interval ASC LIMIT ?');
     this.selectCandleAll = this.prepare('SELECT instrument_id AS instrumentId, interval, start_timestamp AS start, end_timestamp AS end, open, high, low, close, volume, source_timestamp AS sourceTimestamp, source_provenance AS sourceProvenance, received_at AS receivedAt, closed, quality, origin AS source, payload_json AS payloadJson FROM candle_samples WHERE start_timestamp >= ? AND start_timestamp < ? ORDER BY start_timestamp ASC, instrument_id ASC, interval ASC LIMIT ?');
     this.selectCandleAllByInterval = this.prepare('SELECT instrument_id AS instrumentId, interval, start_timestamp AS start, end_timestamp AS end, open, high, low, close, volume, source_timestamp AS sourceTimestamp, source_provenance AS sourceProvenance, received_at AS receivedAt, closed, quality, origin AS source, payload_json AS payloadJson FROM candle_samples WHERE interval = ? AND start_timestamp >= ? AND start_timestamp < ? ORDER BY start_timestamp ASC, instrument_id ASC LIMIT ?');
@@ -742,6 +769,8 @@ export class HistoryStore {
     this.estimateCandlesAllIntervals = this.prepare('SELECT COUNT(*) AS count, COALESCE(SUM(LENGTH(CAST(instrument_id AS BLOB)) + LENGTH(CAST(interval AS BLOB)) + LENGTH(CAST(source_provenance AS BLOB)) + COALESCE(LENGTH(CAST(quality AS BLOB)), 0) + LENGTH(CAST(origin AS BLOB))), 0) AS textUtf8Bytes, COALESCE(SUM(LENGTH(CAST(payload_json AS BLOB))), 0) AS payloadUtf8Bytes FROM (SELECT instrument_id, interval, source_provenance, quality, origin, payload_json FROM candle_samples WHERE instrument_id = ? AND start_timestamp >= ? AND start_timestamp < ? ORDER BY start_timestamp ASC, interval ASC LIMIT ?)');
     this.estimateCandlesAll = this.prepare('SELECT COUNT(*) AS count, COALESCE(SUM(LENGTH(CAST(instrument_id AS BLOB)) + LENGTH(CAST(interval AS BLOB)) + LENGTH(CAST(source_provenance AS BLOB)) + COALESCE(LENGTH(CAST(quality AS BLOB)), 0) + LENGTH(CAST(origin AS BLOB))), 0) AS textUtf8Bytes, COALESCE(SUM(LENGTH(CAST(payload_json AS BLOB))), 0) AS payloadUtf8Bytes FROM (SELECT instrument_id, interval, source_provenance, quality, origin, payload_json FROM candle_samples WHERE start_timestamp >= ? AND start_timestamp < ? ORDER BY start_timestamp ASC, instrument_id ASC, interval ASC LIMIT ?)');
     this.estimateCandlesByInterval = this.prepare('SELECT COUNT(*) AS count, COALESCE(SUM(LENGTH(CAST(instrument_id AS BLOB)) + LENGTH(CAST(interval AS BLOB)) + LENGTH(CAST(source_provenance AS BLOB)) + COALESCE(LENGTH(CAST(quality AS BLOB)), 0) + LENGTH(CAST(origin AS BLOB))), 0) AS textUtf8Bytes, COALESCE(SUM(LENGTH(CAST(payload_json AS BLOB))), 0) AS payloadUtf8Bytes FROM (SELECT instrument_id, interval, source_provenance, quality, origin, payload_json FROM candle_samples WHERE interval = ? AND start_timestamp >= ? AND start_timestamp < ? ORDER BY start_timestamp ASC, instrument_id ASC LIMIT ?)');
+    // Prepared once: `recordCandle` asks it for every closed candle, 1,500 of them in a row as a feed manager reads history at its start.
+    this.selectCandleExisting = this.prepare('SELECT closed, origin, source_timestamp AS sourceTimestamp, source_provenance AS sourceProvenance, received_at AS receivedAt FROM candle_samples WHERE instrument_id = ? AND interval = ? AND start_timestamp = ?');
     this.insertCandle = this.prepare('INSERT OR REPLACE INTO candle_samples (instrument_id, interval, start_timestamp, end_timestamp, open, high, low, close, volume, source_timestamp, source_provenance, received_at, closed, quality, origin, payload_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
     this.heatmap = new HeatmapRetentionBuffer({ intervalMs: heatmapIntervalMs, priceStep: heatmapPriceStep, maxGapMs: heatmapMaxGapMs, maxClosedRows: heatmapMaxClosedRows, maxCellsPerBucket: heatmapMaxCellsPerBucket, sourceResolution: 'native', sourceGrouping: heatmapPriceStep });
     this.pendingDepth = new Map();
@@ -1555,7 +1584,7 @@ export class HistoryStore {
     const sourceTimestamp = typeof sourceValue === 'number' || (typeof sourceValue === 'string' && /^\d+(?:\.\d+)?$/.test(sourceValue.trim())) ? Number(sourceValue) : Number.NaN;
     const received = Number(candle?.receivedAt ?? receivedAt);
     if (!instrumentId || !interval || !Number.isFinite(start) || !Number.isFinite(end) || !(end > start) || ![open, high, low, close].every((value) => Number.isFinite(value) && value > 0) || !(low <= open && low <= close && high >= open && high >= close && low <= high) || !Number.isFinite(volume) || volume < 0 || !Number.isFinite(sourceTimestamp) || !(sourceTimestamp > 0) || !Number.isFinite(received)) return false;
-    const existing = this.prepare('SELECT closed, origin, source_timestamp AS sourceTimestamp, source_provenance AS sourceProvenance, received_at AS receivedAt FROM candle_samples WHERE instrument_id = ? AND interval = ? AND start_timestamp = ?').get(instrumentId, interval, Math.trunc(start));
+    const existing = this.selectCandleExisting.get(instrumentId, interval, Math.trunc(start));
     const incomingSource = String(source);
     if (existing?.closed === 1 && candle?.closed !== true) return false;
     const existingSource = existing?.sourceProvenance === 'explicit-provider-end' ? Number(existing.sourceTimestamp) : Number.NaN;
@@ -1610,8 +1639,8 @@ export class HistoryStore {
     const stored = upper===null ? (instrumentId
       ? this.selectOiBars.all(String(instrumentId), this.oiBarIntervalMs, lower, capped)
       : this.selectOiBarsAll.all(this.oiBarIntervalMs, lower, capped)) : (instrumentId
-      ? this.selectOiBarsWindow.all(String(instrumentId),this.oiBarIntervalMs,lower,upper,capped)
-      : this.selectOiBarsAllWindow.all(this.oiBarIntervalMs,lower,upper,capped));
+      ? this.selectOiBarsWindow.all(String(instrumentId),this.oiBarIntervalMs,lower-this.oiBarIntervalMs,lower,upper,capped)
+      : this.selectOiBarsAllWindow.all(this.oiBarIntervalMs,lower-this.oiBarIntervalMs,lower,upper,capped));
     const byKey = new Map(stored.map((row) => {
       const output = oiBarOutput(row); return [oiBarKey(output.instrumentId, this.oiBarIntervalMs, Number(row.bucketStart)), output];
     }));
@@ -1621,6 +1650,26 @@ export class HistoryStore {
       byKey.set(oiBarKey(row.instrumentId, this.oiBarIntervalMs, row.bucketStart), oiBarOutput(row));
     }
     return [...byKey.values()].sort((a, b) => Number(a.start) - Number(b.start)).slice(0, capped);
+  }
+  /**
+   * One market's open interest bars overlapping [from, to), oldest first, at most `limit`: the bars `listOi` answers for that window, those
+   * waiting to be written included, with only what adding them up reads (`aggregateOi`, `quoteRows`). `listOi` reads all twenty columns
+   * of each bar, two of them text, and shapes each into its output: 1.2 s for a month of one market's minutes on 8787's store, this 0.5 to
+   * 0.75 s (2026-12-05, `Research_Findings.md`), and `/api/v2/oi` asks it a day at a time with the event loop let go between.
+   */
+  oiBarsFor(instrumentId: string, from: number, to: number, limit = 300_000): StoredOiBar[] {
+    const { lower, upper } = oiHistoryQueryWindow(from, to);
+    if (upper === null) return [];
+    const capped = Number.isFinite(limit) ? Math.max(1, Math.min(300_000, Math.trunc(limit))) : 20_000;
+    const byStart = new Map<number, StoredOiBar>();
+    for (const row of this.selectOiBarsLean.all(instrumentId, this.oiBarIntervalMs, lower - this.oiBarIntervalMs, lower, upper, capped)) {
+      const bar = storedOiBar(row as unknown as OiBarFields); byStart.set(bar.start, bar);
+    }
+    for (const row of this.pendingOiBars.values()) {
+      if (String(row.instrumentId) !== instrumentId || !oiHistoryBarMatches(row, lower, upper)) continue;
+      const bar = storedOiBar(row); byStart.set(bar.start, bar);
+    }
+    return [...byStart.values()].sort((a, b) => a.start - b.start).slice(0, capped);
   }
   listCandles(instrumentId: unknown = null, { interval = null, from = 0, to = Number.MAX_SAFE_INTEGER, limit = 5_000, newestFirst = false }: HistoryQuery = {}): RuntimeCandle[] {
     const requested = instrumentId == null || instrumentId === '' ? null : String(instrumentId);
@@ -1638,11 +1687,7 @@ export class HistoryStore {
       const start = Number(row.start); const end = Number(row.end);
       const open = Number(row.open); const high = Number(row.high); const low = Number(row.low); const close = Number(row.close);
       const volume = Number(row.volume ?? 0);
-      // Persisted rows remain an untrusted boundary, including rows predating the current writer.
-      if (!instrumentId || !interval || !Number.isFinite(start) || !Number.isFinite(end) || !(end > start)
-        || ![open, high, low, close].every((value) => Number.isFinite(value) && value > 0)
-        || !(low <= open && low <= close && high >= open && high >= close && low <= high)
-        || !Number.isFinite(volume) || volume < 0) continue;
+      if (!instrumentId || !interval || !storedCandleStands(start, end, open, high, low, close, volume)) continue;
       const explicit = row.sourceProvenance === 'explicit-provider-end' && Number.isFinite(Number(row.sourceTimestamp)) && Number(row.sourceTimestamp) > 0;
       const candle: RuntimeCandle = { ...row, instrumentId, interval, start, end, open, high, low, close, volume,
         source: String(row.source ?? 'history'), quality: typeof row.quality === 'string' ? row.quality : undefined,
@@ -1654,6 +1699,23 @@ export class HistoryStore {
       candles.push(candle);
     }
     return candles;
+  }
+  /**
+   * One market's stored candles of `interval` in [from, to), oldest first, from at most `limit` (5,000) rows read: the rows `listCandles`
+   * keeps, with only what adding them up needs (`/api/v2/candles`). `listCandles` builds each whole runtime candle and reads its payload
+   * (about 320 bytes a row) too, and a chart's question reads tens of thousands of minutes: 0.7 to 1.4 s of the server's only thread each
+   * on 8787 (2026-12-05, `Research_Findings.md`).
+   */
+  candleBars(instrumentId: string, interval: string, from: number, to: number, limit = 5_000): StoredCandleBar[] {
+    const lower = Number.isFinite(from) ? from : 0, upper = Number.isFinite(to) ? to : Number.MAX_SAFE_INTEGER;
+    const capped = Number.isFinite(limit) ? Math.max(1, Math.min(5_000, Math.trunc(limit))) : 5_000;
+    const bars: StoredCandleBar[] = [];
+    for (const row of this.selectCandleBars.all(instrumentId, interval, lower, upper, capped)) {
+      const start = Number(row.start), end = Number(row.end), open = Number(row.open), high = Number(row.high), low = Number(row.low), close = Number(row.close);
+      const volume = Number(row.volume ?? 0);
+      if (instrumentId && interval && storedCandleStands(start, end, open, high, low, close, volume)) bars.push({ start, open, high, low, close, volume, receivedAt: Number(row.receivedAt) });
+    }
+    return bars;
   }
   prune(now = Date.now()) {
     this.flushPendingDepth();

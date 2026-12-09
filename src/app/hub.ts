@@ -5,7 +5,7 @@ import { PrintBook, fromWire, type Print } from './prints.ts';
 import { LiquidationBook, fromWire as liquidationFromWire, type Liquidation } from './liquidations.ts';
 import { LIQUIDATIONS_PER_ANSWER } from '../shared/liquidations.ts';
 import { FlowBook } from './flow-book.ts';
-import type { AppState, Store, CandleRow, OiBar } from './store.ts';
+import type { AppState, Store, CandleRow, Market, OiBar } from './store.ts';
 import type { WorkerIn, WorkerOut, RasterStats } from './worker/raster.worker.ts';
 import type { CellShare } from './cell-sources.ts';
 import type { DepthNow } from './depth-series.ts';
@@ -37,11 +37,12 @@ import { pacedFetcher } from './paced-get.ts';
 import { scriptChunk } from './script/bars.ts';
 import { ANCHOR_REACH_MS, ROLLING_MAX_BARS } from './vwap/vwap.ts';
 import { LiqLevelsSource } from './liq-levels.ts';
+import type { ChartHistory } from './archive/chart-history.ts';
 import { TapeRing, tapeCapacity } from './tape/ring.ts';
 import { isPhone } from './device.ts';
 import type { SumRow } from '../shared/print-sums.ts';
 import { ChartPriceHistory } from './price-history.ts';
-import { ColumnHolds, columnReach, columnStepFor, settledBefore, type ColumnDrop } from './column-holds.ts';
+import { ColumnHolds, columnReach, columnStepFor, overviewStep, settledBefore, type ColumnDrop } from './column-holds.ts';
 /** How many VWAP histories are kept before those not asked for in five minutes are let go (one market's lines use up to nine). */
 const VWAP_HISTORIES = 16;
 /** The TPO's histories held at once: the chart market's and its daily candles, and ten other markets'. */
@@ -135,7 +136,7 @@ export const OI_RECENT_BARS = 500;
  */
 export const OI_OLDER_MAX_BARS = 3_000;
 /** How long the view must stay before older bars are asked for: a zoom passing through asks nothing. */
-const OI_REACH_SETTLE_MS = 400;
+const OI_REACH_SETTLE_MS = 120;
 /** An older read that brought nothing back where history was expected is asked again this much later, this many times at most. */
 const OI_OLDER_RETRY_MS = 60_000, OI_OLDER_TRIES = 3;
 /** Two runs of bars by time, oldest first, `b`'s bar where both have one. */
@@ -163,12 +164,30 @@ const PREFETCH_FIRST_MS = 4_000, PREFETCH_AFTER_MS = 1_500, PREFETCH_GAP_MS = 40
 /** A kept series is shown at once while its newest candle is at most this far behind now (or three of its candles, when longer). */
 const KEPT_GAP_MS = 10 * MINUTE;
 /**
+ * At most this many other markets are asked, one at a time, for the candles of a market that has none (`Hub.#standInSeries`), the one that
+ * stood in last and the reference market among them: enough to pass the exchanges a visitor's country refuses (from the United States,
+ * Binance's futures REST, Bybit's and OKX's) and reach one that answers.
+ */
+const STAND_INS = 4;
+/**
+ * A series read (`Hub.#readSeries`): its candles and the market they are of. `sought`: the markets that may stand in for a market with none
+ * were sought while the reference market was known (`Hub.#standInSeries`); a read without it (the page's first, asked before the source had
+ * said anything) has had nothing stand in yet.
+ */
+interface SeriesRead { candles: CandleRow[]; instrument: string; sought?: boolean }
+/**
  * A zoom passes several column steps in a second (a wheel turn): what it rests on is asked for once its step and span have held this long.
  * Asked at every step, a zoom out over weeks held the server with each passing step's tens of MB (its first wheel steps widen the window at
  * the step held), and the step it ended on was asked only after them, seconds later (Research_Findings.md). A load under way is finished,
  * not let go for a newer step: letting it go measured no better (each step then started its own).
  */
 const COLUMN_STEP_SETTLE_MS = 200;
+/** A step whose files of the long history are still coming is drawn after this at the latest, with those that are in (`Hub.#columnsWhole`). */
+const COLUMN_FILES_WAIT_MS = 6_000;
+/** Where the columns drawn cover less than this of the view, others stand in until its own are in (`Hub.#coarserColumns`). */
+const STAND_IN_SHARE = 0.6;
+/** The long history's overview is asked for at most this often, whatever its answer lacked (a book that has joined since). */
+const OVERVIEW_EVERY_MS = 15_000;
 /**
  * On the server's page the map's first columns are read before the other history (open interest, the volume profile and value areas, the
  * bubbles and liquidations, the flow's minutes, the flow strip's sizes and price), or this long at most (`Hub.mapFirst`): the books are known
@@ -219,6 +238,12 @@ export class Hub {
   /** How far the page's clock is ahead of the source's (the bootstrap says the source's): windows settle by the source's clock. */
   #sourceSkew = 0;
   #columnsLoading = false;
+  /** The steps whose files of the long history are still coming, and until when each waits for them (`#columnsWhole`). */
+  #columnsComing = new Map<number, number>();
+  /** The step the long history's overview is held at (0: none yet), and whether it is being asked for (`#coarserColumns`). */
+  #overview = 0;
+  #overviewLoading = false;
+  #overviewRetryAt = 0;
   /** The newest windows may have changed since they were asked for (the clock says so every 30 s): the next load asks for them again. */
   #columnsStale = false;
   /**
@@ -249,7 +274,7 @@ export class Hub {
   #loaded: { key: string; instrument: string } | null = null;
   #oiKey = '';
   /** Counts the requests for the series and for open interest, so an answer can tell whether it is still the one wanted (the key names the context, not the request). */
-  #seriesGen = 0; #oiGen = 0;
+  #seriesGen = 0; #oiGen = 0; #olderGen = 0;
   /** The live candles of the latest tick, so an answer that arrives after them can be brought up to date with them. */
   #liveCandles: TickMessage['candles'] = {};
   /** The live minutes folded into the display candle, when it spans more than one. */
@@ -260,7 +285,7 @@ export class Hub {
    */
   readonly #seriesKept = new Map<string, { candles: CandleRow[]; instrument: string; at: number }>();
   /** A read ahead still out, by its series: a switch to that timeframe takes its answer rather than asking again behind it. */
-  readonly #prefetchReads = new Map<string, Promise<{ candles: CandleRow[]; instrument: string }>>();
+  readonly #prefetchReads = new Map<string, Promise<SeriesRead>>();
   #prefetchTimer: ReturnType<typeof setTimeout> | null = null;
   /** `#prefetchAgain`: a round was asked for while another was out (another market's, say): it starts when that one ends. */
   #prefetching = false; #prefetched = false; #prefetchAgain = false;
@@ -273,6 +298,10 @@ export class Hub {
   #reading: { key: string; generation: number } | null = null;
   /** The context whose last read came back with nothing while no reference market was known (`#learnReference` reads it again). */
   #emptyRead = '';
+  /** The markets whose candles have come in this page: a passing failure of one leaves what is on screen (`#standInSeries`). */
+  readonly #readable = new Set<string>();
+  /** The market that last stood in for a market's candles (`#standInSeries`): asked first the next time. */
+  #standIn: { market: string; id: string } | null = null;
   /**
    * A context whose answer came back with nothing: the first load that shows candles of a read for it says so (`onSeriesRefilled`),
    * whichever it is. A live candle alone on an empty read does not: framed on one minute's range the price axis would be all but flat, and
@@ -282,7 +311,7 @@ export class Hub {
   /** The context shown from `#seriesKept` and grown by the stream since, until a read of it answers (`rebaseLive`). */
   #fromKept: string | null = null;
   /** The series read as the page starts, before the source has said anything (`start`): every load of its context takes it until one has its answer. */
-  #warm: { key: string; read: Promise<{ candles: CandleRow[]; instrument: string }> } | null = null;
+  #warm: { key: string; read: Promise<SeriesRead> } | null = null;
   /**
    * Every market order the live stream sent since the page opened, for the trade dust (memory only, never stored; empty while it is off).
    * Its ring is made when the dust is first switched on.
@@ -547,7 +576,8 @@ export class Hub {
    * are held (the live stream keeps them current after that). Its window and the amount each instrument was asked from are the book's
    * `cover`, which a full book narrows when it lets claimed groups the view no longer needs go.
    */
-  #absorptionCover: { key: string; minutesFrom: number } | null = null;
+  /** The minutes asked for the automatic threshold: of which instruments, from when, for which span (`sd`). */
+  #absorptionCover: { sd: number; minutesFrom: number; ids: ReadonlySet<string> } | null = null;
   /**
    * The traded-volume column's last answer, the row step it was asked on and the `tag` of the window it was asked for (the day, week or session
    * it adds up; empty for what is on the chart), so the column can tell it from another window's that began at the same time.
@@ -608,6 +638,10 @@ export class Hub {
     if (metric === 'volume') this.ensureTraded(ids, from, to, step, live, period);
     else this.ensureMetricProfile(metric, ids, from, to, step, live, period, thresholds);
   }
+  /** A membership's older history (archive/chart-history.ts), on a page that has one. */
+  older: Pick<ChartHistory, 'first' | 'flowFirst'> | null = null;
+  /** The source has more than it answered (the older history came): what the hub read before its recording is asked for again. */
+  olderChanged(): void { this.flow.forgetMinutes(); this.#flowMinutesRetryAt = 0; this.#printsWindow = null; this.#liquidationsWindow = null; this.onFlowChanged(); }
   /** Oldest recorded depth minute across instruments (ms), or 0 when nothing is recorded. */
   recordedSince = 0;
   /**
@@ -621,6 +655,13 @@ export class Hub {
     const archive = this.source.archiveFirst?.() ?? null;
     return archive !== null && archive > 0 && (this.recordedSince <= 0 || archive < this.recordedSince) ? archive : this.recordedSince;
   }
+  /** Where the depth begins for framing a view (`HeatPane.fit`): as `depthSince`, the long history counted from when it is known to be coming. */
+  framedSince(): number {
+    const ahead = this.source.archiveAhead?.() ?? null;
+    return ahead !== null && ahead > 0 && (this.recordedSince <= 0 || ahead < this.recordedSince) ? ahead : this.recordedSince;
+  }
+  /** Where the long history begins became known: a view nobody has moved is framed on it. */
+  onDepthFrom: () => void = () => {};
   /** Instrument with candle history to fall back to when the selected market has none. */
   #reference = '';
   /** Instruments with an open-interest series to fall back to, best first. */
@@ -669,8 +710,7 @@ export class Hub {
   async start(likely = ''): Promise<void> {
     const expected = this.store.state.marketId || likely, timeframe = this.store.state.timeframe;
     if (expected) {
-      const tf = TIMEFRAMES[timeframe] ?? 3_600_000, now = Date.now();
-      const read = this.source.candles(expected, timeframe, now - 500 * tf, now + tf).then(candles => ({ candles, instrument: expected }));
+      const read = this.#candlesOf(expected, timeframe).then((candles): SeriesRead => ({ candles, instrument: expected }));
       read.catch(() => undefined);
       this.#warm = { key: `${expected}|${timeframe}`, read };
     }
@@ -708,9 +748,10 @@ export class Hub {
       // (read whole once, then only its newest bars), and the recording begins earlier than it said. Columns answered from the newest
       // recordings alone (`columnsEarly`) are asked for whole again, as when the long history's tiles come (drawn meanwhile).
       onHistory: columnsEarly => {
-        this.flow.invalidate(); this.onFlowChanged(); this.#oiGen++; this.#oiHeld = null; this.#oiPool.clear(); void this.loadOi().catch(() => undefined); void this.refreshMarkets();
+        this.flow.invalidate(); this.onFlowChanged(); this.#oiGen++; this.#olderGen++; this.#oiHeld = null; this.#oiPool.clear(); this.#oiOlder = null; this.#olderEmpty = null; this.#olderWant = null; void this.loadOi().catch(() => undefined); void this.refreshMarkets();
         if (columnsEarly) { this.#columns.expireWhole(); this.#columnsStale = true; this.onColumns(); }
       },
+      onDepthFrom: () => this.onDepthFrom(),
       onPrints: items => {
         const live = items.flatMap(row => { const p = fromWire(row); return p ? [p] : []; });
         const fresh = this.prints.add(live);
@@ -788,12 +829,68 @@ export class Hub {
     }
   }
 
-  /** The last 500 candles of a market's timeframe, or the reference market's where it has none. */
-  async #readSeries(marketId: string, timeframe: string): Promise<{ candles: CandleRow[]; instrument: string }> {
+  /** The last 500 candles of a market's timeframe, or another market's where it has none (`#standInSeries`, while `active`). */
+  async #readSeries(marketId: string, timeframe: string, active: () => boolean): Promise<SeriesRead> {
+    const candles = await this.#candlesOf(marketId, timeframe);
+    return candles.length ? { candles, instrument: marketId } : this.#standInSeries(marketId, timeframe, active);
+  }
+
+  /** A market's last 500 candles of a timeframe as the source reads them (nothing where it could not); one that has some is readable here. */
+  async #candlesOf(id: string, timeframe: string): Promise<CandleRow[]> {
     const tf = TIMEFRAMES[timeframe] ?? 3_600_000, now = Date.now();
-    const candles = await this.source.candles(marketId, timeframe, now - 500 * tf, now + tf);
-    if (candles.length || !this.#reference || this.#reference === marketId) return { candles, instrument: marketId };
-    return { candles: await this.source.candles(this.#reference, timeframe, now - 500 * tf, now + tf), instrument: this.#reference };
+    const candles = await this.source.candles(id, timeframe, now - 500 * tf, now + tf);
+    if (candles.length) this.#readable.add(id);
+    return candles;
+  }
+
+  /**
+   * The candles of another market, for a market whose own read had none: the reference market's, where that is another market. In a
+   * browser, for a market whose candles have not come once in this page, others stand in too (its exchange may refuse this visitor's
+   * country and still stream its book, as Binance's futures do in the United States, where the reference market can be that very market):
+   * the market that stood in for it last (while it is listed), asked before the reference; then, once the market's own candles have failed
+   * twice in a row (a visitor its exchange serves may have met a passing failure, and is asked again before anything stands in), the others
+   * listed (`#standIns`), one at a time, at most `STAND_INS` other markets in all. The first with candles is remembered, and kept through a
+   * read that brings nothing until another market answers. Nothing beyond the reference while no reference market is known (`#emptyRead`
+   * asks again once one is), so a chart that the reference fills is filled by it as before; nothing beyond it for a market whose candles
+   * came once, whose passing failure leaves what is on screen; and nothing more once `active` says the read is no longer wanted (another
+   * market, timeframe or load). The server reads every exchange from where it runs: its reads stop at the reference, as before.
+   */
+  async #standInSeries(marketId: string, timeframe: string, active: () => boolean): Promise<SeriesRead> {
+    const sought = this.#reference !== '', reference = this.#reference !== marketId ? this.#reference : '';
+    const walk = sought && this.source.kind === 'browser' && !this.#readable.has(marketId);
+    const last = this.#standIn, listed = (id: string): boolean => this.store.state.markets.some(m => m.instrumentId === id);
+    const remembered = walk && last?.market === marketId && listed(last.id) ? last.id : '';
+    let left = STAND_INS;
+    if (remembered) {
+      left--;
+      const candles = await this.#candlesOf(remembered, timeframe);
+      if (candles.length) return { candles, instrument: remembered, sought };
+    }
+    if (reference) {
+      left--;
+      const candles = await this.#candlesOf(reference, timeframe);
+      if (candles.length || !walk) return { candles, instrument: reference, sought };
+    }
+    if (walk && active()) {
+      const own = remembered ? [] : await this.#candlesOf(marketId, timeframe);
+      if (own.length) return { candles: own, instrument: marketId, sought };
+      for (const id of this.#standIns(marketId, [remembered, reference])) {
+        if (left-- <= 0 || !active()) break;
+        const candles = await this.#candlesOf(id, timeframe);
+        if (candles.length) { this.#standIn = { market: marketId, id }; return { candles, instrument: id, sought }; }
+      }
+    }
+    return { candles: [], instrument: remembered || reference || marketId, sought };
+  }
+
+  /**
+   * The other markets listed, in the order they may stand in for `marketId`'s candles, those in `asked` left out: Binance's, the market's
+   * own kind first (as the map's price line ranks them, shared/price-history.ts `priceTarget`), then the market's own kind, then the rest.
+   */
+  #standIns(marketId: string, asked: readonly string[]): string[] {
+    const markets = this.store.state.markets, kind = markets.find(m => m.instrumentId === marketId)?.marketType;
+    const rank = (m: Market): number => (m.venue === 'binance' || m.venue === 'binancespot' ? 0 : 2) + (m.marketType === kind ? 0 : 1);
+    return markets.filter(m => m.instrumentId && m.instrumentId !== marketId && !asked.includes(m.instrumentId)).sort((a, b) => rank(a) - rank(b)).map(m => m.instrumentId!);
   }
 
   #keep(key: string, candles: CandleRow[], instrument: string): void {
@@ -864,7 +961,7 @@ export class Hub {
     }
     let seriesInstrument = marketId;
     let candles: CandleRow[];
-    const reading = { key, generation };
+    const reading = { key, generation }, current = (): boolean => key === this.#series && generation === this.#seriesGen;
     this.#reading = reading;
     try {
       // A read already out for this series is taken (the one the page started with, or one read ahead); where it failed, it is asked again.
@@ -872,11 +969,13 @@ export class Hub {
       // starts can make two), as a second read behind the first would hold a server that answers one at a time.
       if (this.#warm && this.#warm.key !== key) this.#warm = null;
       const warm = this.#warm?.read ?? null, shared = warm ?? this.#prefetchReads.get(key);
-      try { ({ candles, instrument: seriesInstrument } = await (shared ?? this.#readSeries(marketId, timeframe))); }
-      catch (error) { if (this.#warm?.read === warm) this.#warm = null; if (!shared) throw error; ({ candles, instrument: seriesInstrument } = await this.#readSeries(marketId, timeframe)); }
+      let sought: boolean | undefined;
+      try { ({ candles, instrument: seriesInstrument, sought } = await (shared ?? this.#readSeries(marketId, timeframe, current))); }
+      catch (error) { if (this.#warm?.read === warm) this.#warm = null; if (!shared) throw error; ({ candles, instrument: seriesInstrument, sought } = await this.#readSeries(marketId, timeframe, current)); }
       if (warm && this.#warm?.read === warm) this.#warm = null;
-      // The page's first read was asked before the reference market was known, so it did not fall back to it.
-      if (!candles.length && seriesInstrument === marketId && this.#reference && this.#reference !== marketId) ({ candles, instrument: seriesInstrument } = await this.#readSeries(this.#reference, timeframe));
+      // Nothing stood in for a market with no candles while no reference market was known (the page's first read was asked before the
+      // source had said anything): something does now that one is.
+      if (!candles.length && seriesInstrument === marketId && this.#reference && !sought) ({ candles, instrument: seriesInstrument } = await this.#standInSeries(marketId, timeframe, current));
     } catch (error) {
       if (this.#reading === reading) this.#reading = null;
       if (key === this.#series && generation === this.#seriesGen) {
@@ -935,7 +1034,7 @@ export class Hub {
         if (key === this.#series || (held && Date.now() - held.at < PREFETCH_FRESH_MS)) continue;
         // The read itself is what is waited for (the sources end a read that has no answer: 15 s an exchange page, 30 s the server), so
         // never more than one is out, and a switch to this timeframe takes it rather than asking again.
-        const read = this.#readSeries(marketId, tf);
+        const read = this.#readSeries(marketId, tf, () => this.store.state.marketId === marketId);
         this.#prefetchReads.set(key, read);
         try { const { candles, instrument } = await read; this.#keep(key, candles, instrument); }
         catch { /* asked again in the next round; the farther timeframes are read meanwhile */ }
@@ -1210,9 +1309,14 @@ export class Hub {
     const floor = (Math.floor(now / tf) - OI_RECENT_BARS - OI_OLDER_MAX_BARS) * tf;
     const want = Math.max(floor, (Math.floor(t0 / tf) - 1) * tf), older = this.#olderFor(key);
     const held = older ? older.from : (Math.floor(now / tf) - OI_RECENT_BARS) * tf;
-    if (want >= held || this.#olderReading === key) { if (this.#reachTimer && want >= held) { clearTimeout(this.#reachTimer); this.#reachTimer = null; } return; }
+    if (want >= held) { if (this.#reachTimer) { clearTimeout(this.#reachTimer); this.#reachTimer = null; } return; }
     // An older read that came back empty where history was expected waits a minute before it is asked again.
     if (this.#olderEmpty?.key === key && now < this.#olderEmpty.retryAt) return;
+    // While an older read is already in flight, remember the deepest requested timestamp so it chains immediately on completion.
+    if (this.#olderReading === key) {
+      this.#olderWant = this.#olderWant?.key === key ? { key, want: Math.min(this.#olderWant.want, want) } : { key, want };
+      return;
+    }
     if (this.#reachTimer) clearTimeout(this.#reachTimer);
     // Up to the recent candles' first bar included: a page's Binance read answers the newest 500 readings of the recent window's 501, so that bar
     // may be in neither read otherwise.
@@ -1223,6 +1327,8 @@ export class Hub {
   #reachTimer: ReturnType<typeof setTimeout> | null = null;
   /** The key an older read is under way for. */
   #olderReading: string | null = null;
+  /** The deepest older timestamp asked for while `#olderReading` is in flight, chained immediately when it completes. */
+  #olderWant: { key: string; want: number } | null = null;
   /** An older read for `key` that came back empty where history was expected: when it may be asked again, and how often it was. */
   #olderEmpty: { key: string; from: number; retryAt: number; tries: number } | null = null;
   /**
@@ -1235,11 +1341,12 @@ export class Hub {
   /** Reads every market on screen over [from, to) and puts what comes before the bars held. */
   async #loadOiOlder(key: string, from: number, to: number): Promise<void> {
     const parts = this.#oiHeldParts(this.#oiTf); if (!parts) return;
-    const timeframe = this.store.state.timeframe;
+    const timeframe = this.store.state.timeframe, gen = this.#olderGen;
     this.#olderReading = key;
     try {
       const read = await Promise.all(parts.map(async part => ({ id: part.id, usdAt: part.usdAt, bars: await this.oiSeries(part.id, timeframe, from, to, part.usdAt).then(series => series.bars, (): OiBar[] => []) })));
-      if (this.#oiKey !== key) return;
+      // Another choice, or the recordings landed meanwhile and this was asked before them: the view's next drawing asks again.
+      if (this.#oiKey !== key || this.#olderGen !== gen) return;
       // Nothing came back for any market, though one had readings where the window ends (its history should go on before it): a failure as a
       // page's sources report one (an empty answer), asked again a minute later, three times, before the window is taken as having none.
       const got = read.some(r => r.bars.some(b => b[0] >= from && b[0] < to)), expected = parts.some(part => (part.bars[0]?.[0] ?? Infinity) <= to + this.#oiTf);
@@ -1262,7 +1369,17 @@ export class Hub {
       if (merged.every((part, i) => part === held[i])) return;
       if (merged.length > 1) this.store.set({ oiParts: merged, oi: oiSumOf(merged, this.#oiTf).bars });
       else this.store.set({ oi: [...merged[0]!.bars] });
-    } finally { if (this.#olderReading === key) this.#olderReading = null; }
+    } finally {
+      if (this.#olderReading === key) this.#olderReading = null;
+      const next = this.#olderWant?.key === key ? this.#olderWant.want : null;
+      if (next !== null) {
+        this.#olderWant = null;
+        const older = this.#olderFor(key), now = Date.now();
+        if (this.#oiKey === key && older && next < older.from && !(this.#olderEmpty?.key === key && now < this.#olderEmpty.retryAt)) {
+          void this.#loadOiOlder(key, next, older.from);
+        }
+      }
+    }
   }
 
   /**
@@ -1466,8 +1583,11 @@ export class Hub {
    * automatic threshold. Each instrument is asked from a quarter under its threshold, so a threshold drifting down a little does not ask
    * again (one with no threshold yet is asked only for its minutes, and then again once they give it one). As with the bubbles, history is
    * asked once per window and the live stream keeps it current: again when the window leaves what the book still claims (a full book lets go
-   * of claimed groups the view no longer reaches, and its cover then starts after them), a threshold falls under what it was asked from, or
-   * the stream reconnected. A source that cannot answer (an older server) is asked again a minute later. With `statsOnly` (the marks are off
+   * of claimed groups the view no longer reaches, and its cover then starts after them), or the stream reconnected. While the window is held,
+   * an instrument the book does not answer yet (new to the list, or its threshold fell under what it was asked from) is asked alone, over the
+   * window the book claims, and the book takes it into its cover (`extend`): the list grows and reorders as a page's books and flows arrive,
+   * and asking the whole window of every instrument at each change sent one server fifteen questions of up to 8.6 MB in the minute after a
+   * restart (2026-12-05). A source that cannot answer (an older server) is asked again a minute later. With `statsOnly` (the marks are off
    * and only the absorption column judges groups) only the minutes are asked for (`#ensureAbsorptionMinutes`).
    */
   ensureAbsorption(allIds: readonly string[], allThresholds: readonly (number | null)[], view: Bounds, sdMinutes: number, statsOnly = false): void {
@@ -1486,23 +1606,35 @@ export class Hub {
     this.absorption.needFrom(from);
     if (this.#absorptionLoading) return;
     if (this.absorptionState !== 'ready' && now < this.#absorptionRetryAt) return;
-    const key = `${ids.join(',')}|${sdMinutes}`, have = this.#absorptionCover?.key === key ? this.#absorptionCover : null, cover = this.absorption.cover;
-    if (have && cover && cover.from <= t0 && cover.to >= Math.min(view.t1, now) && thresholds.every((v, i) => v === null || v >= (cover.mins.get(ids[i]!) ?? Infinity))) return;
-    const to = Math.ceil(Math.min(view.t1 + span * 0.1, now + MIN) / MIN) * MIN;
-    const mins = thresholds.map(v => v === null ? Number.MAX_SAFE_INTEGER : Math.floor(v * 0.75));
-    // The minutes: all of the span the first time, then the last few (the stream has brought the rest).
+    const held = this.#absorptionCover?.sd === sdMinutes ? this.#absorptionCover : null, cover = this.absorption.cover;
+    const askedFrom = (v: number | null): number => v === null ? Number.MAX_SAFE_INTEGER : Math.floor(v * 0.75);
+    // An instrument is answered once the cover claims it from a quarter under its threshold or less (one with no threshold yet, from anything
+    // asked) and its minutes are held.
+    const answered = (id: string, v: number | null): boolean => { const asked = cover?.mins.get(id); return asked !== undefined && (v === null || v >= asked) && held !== null && held.ids.has(id); };
+    const missing = ids.flatMap((id, i) => answered(id, thresholds[i] ?? null) ? [] : [i]);
+    const covered = held !== null && cover !== null && cover.from < cover.to && cover.from <= t0 && cover.to >= Math.min(view.t1, now);
+    if (covered && !missing.length) return;
+    const asking = covered ? missing : ids.map((_, i) => i);
+    const askIds = asking.map(i => ids[i]!), mins = asking.map(i => askedFrom(thresholds[i] ?? null));
+    // Over what the view needs of the window the book claims: a tab left open for days claims more than the server answers in one question
+    // (eight days), and the claim narrows to what was asked (`extend`).
+    const askFrom = covered ? Math.max(cover!.from, from) : from;
+    const to = covered ? (cover!.to === Infinity ? Math.ceil((now + MIN) / MIN) * MIN : cover!.to) : Math.ceil(Math.min(view.t1 + span * 0.1, now + MIN) / MIN) * MIN;
+    // The minutes: all of the span for an instrument whose minutes are not held, else the last few (the stream has brought the rest).
     const need = Math.floor(now / MIN) * MIN - (sdMinutes + 1) * MIN;
-    const since = have && have.minutesFrom <= need ? Math.max(need, now - 3 * MIN) : need;
+    const since = held && held.minutesFrom <= need && askIds.every(id => held.ids.has(id)) ? Math.max(need, now - 3 * MIN) : need;
     const connection = this.#connection;
     this.#absorptionLoading = true;
-    this.source.absorption([...ids], mins, from, to, ABSORPTION_PER_INSTRUMENT, since).then(
+    this.source.absorption(askIds, mins, askFrom, to, ABSORPTION_PER_INSTRUMENT, since).then(
       answer => {
         // The answer covers its window for the connection it was asked on (one that reached the live edge is kept current by the stream), and
-        // the book takes what it claims with its groups.
-        const current = connection === this.#connection;
-        this.absorption.load(answer, current ? { from, to: to >= now ? Infinity : to, mins: new Map(ids.map((id, i) => [id, mins[i]!])) } : null);
+        // the book takes what it claims with its groups: a whole window in place of the one it claimed, some instruments into the one it claims.
+        const current = connection === this.#connection, claimed = new Map(askIds.map((id, i) => [id, mins[i]!]));
+        if (!current) this.absorption.load(answer);
+        else if (covered) this.absorption.extend(answer, claimed, askFrom);
+        else this.absorption.load(answer, { from: askFrom, to: to >= now ? Infinity : to, mins: claimed });
         this.absorptionState = 'ready';
-        if (current) this.#absorptionCover = { key, minutesFrom: Math.min(since, have?.minutesFrom ?? Infinity) };
+        if (current) this.#absorptionCover = { sd: sdMinutes, minutesFrom: Math.min(since, held?.minutesFrom ?? Infinity), ids: new Set([...(held?.ids ?? []), ...askIds]) };
         this.onAbsorptionChanged();
       },
       (error: unknown) => {
@@ -1514,25 +1646,26 @@ export class Hub {
 
   /**
    * The minutes of the last `sdMinutes` alone, for the automatic threshold the absorption column judges at while the marks are off: asked
-   * once, as the marks ask them (the live stream then brings each minute as it settles), and again when the instruments or the span change or
-   * the stream reconnected. The question names the last minute with every threshold out of reach, so it reads no group, and any server that
-   * answers the marks answers it.
+   * once, as the marks ask them (the live stream then brings each minute as it settles), for an instrument new to the list alone, and again
+   * for all when the span changes or the stream reconnected. The question names the last minute with every threshold out of reach, so it
+   * reads no group, and any server that answers the marks answers it.
    */
   #ensureAbsorptionMinutes(ids: readonly string[], sdMinutes: number): void {
     const now = Date.now();
     if (this.#absorptionLoading) return;
     if (this.absorptionState !== 'ready' && now < this.#absorptionRetryAt) return;
-    const key = `${ids.join(',')}|${sdMinutes}`, have = this.#absorptionCover?.key === key ? this.#absorptionCover : null;
+    const held = this.#absorptionCover?.sd === sdMinutes ? this.#absorptionCover : null;
     const since = Math.floor(now / MINUTE) * MINUTE - (sdMinutes + 1) * MINUTE;
-    if (have && have.minutesFrom <= since) return;
+    const ask = held && held.minutesFrom <= since ? ids.filter(id => !held.ids.has(id)) : [...ids];
+    if (!ask.length) return;
     const connection = this.#connection;
     this.#absorptionLoading = true;
-    this.source.absorption([...ids], ids.map(() => Number.MAX_SAFE_INTEGER), now - MINUTE, now, 1, since).then(
+    this.source.absorption(ask, ask.map(() => Number.MAX_SAFE_INTEGER), now - MINUTE, now, 1, since).then(
       answer => {
         // No cover: the answer claims no groups.
         this.absorption.load(answer);
         this.absorptionState = 'ready';
-        if (connection === this.#connection) this.#absorptionCover = { key, minutesFrom: Math.min(since, have?.minutesFrom ?? Infinity) };
+        if (connection === this.#connection) this.#absorptionCover = { sd: sdMinutes, minutesFrom: Math.min(since, held?.minutesFrom ?? Infinity), ids: new Set([...(held?.ids ?? []), ...ask]) };
         this.onAbsorptionChanged();
       },
       (error: unknown) => {
@@ -1727,7 +1860,8 @@ export class Hub {
     holds.touch(stepMs);
     this.#archiveView(stepMs);
     // A step held for every book is read at once, whatever else is under way.
-    if (holds.covers(ids, seen, stepMs)) this.#readColumns(stepMs);
+    if (holds.covers(ids, seen, stepMs) && this.#columnsWhole(stepMs, ids)) this.#readColumns(stepMs);
+    else this.#coarserColumns(ids, seen, stepMs);
     if (this.#columnsLoading) return;
     // While a zoom is still going on, the view is asked for once it has held (the map's first columns are asked for at once).
     // Another coin's books (nothing of them held at the step drawn) are asked for at once too: the map is empty for them meanwhile.
@@ -1749,6 +1883,7 @@ export class Hub {
     if (!asks.length) return;
     const reach = columnReach(seen, stepMs);
     this.#columnsLoading = true;
+    if (asks.some(ask => !ask.tail)) this.#columnsComing.delete(stepMs);
     try {
       for (const ask of asks) {
         // A zoom to another step since the load began: that step's own load follows, and the rest of this one would only hold it up.
@@ -1756,6 +1891,7 @@ export class Hub {
         // The map's own load (`early`): a browser source may answer it from its newest recordings, and says so when its history lands.
         const frame = await this.source.columns(ask.ids, ask.from, ask.to, stepMs, false, true);
         let whole = frame.instruments, wholeIds = ask.ids;
+        if (frame.partial && !ask.tail) this.#columnsPartial(stepMs);
         if (ask.tail) {
           // A market whose price grid is not the one its columns held were recorded on (a server started again and chose another): their bins
           // mean other prices, so its whole window is asked for again.
@@ -1776,9 +1912,9 @@ export class Hub {
           if (left.length) this.#forgetColumns([{ stepMs, ids: left }]);
         }
         if (whole.length) this.#postColumns({ type: 'columns', stepMs, instruments: whole }, stepMs);
-        this.#forgetColumns(holds.evict(stepMs, this.#columnsDrawn, this.#columnsWanted));
+        this.#forgetColumns(holds.evict(stepMs, this.#columnsDrawn, this.#columnsWanted, this.#overview));
         // Once every book is held at the step the view wants, that is the step to read (a step wanted since is read by its own load).
-        if (stepMs === this.#columnsWanted && holds.covers(ids, seen, stepMs)) this.#readColumns(stepMs);
+        if (stepMs === this.#columnsWanted && holds.covers(ids, seen, stepMs) && this.#columnsWhole(stepMs, ids)) this.#readColumns(stepMs);
       }
       // A load for a step nobody wants any more reads nothing and changes nothing the page would draw: say so, so that the frame that waits for this load to end comes.
       if (stepMs !== this.#columnsWanted) this.onColumns();
@@ -1807,6 +1943,7 @@ export class Hub {
       const key = `${lo}|${hi}`, group = groups.get(key);
       if (group) group.ids.push(id); else groups.set(key, { from: lo, to: hi, ids: [id] });
     }
+    let answered = false, partial = false;
     for (const group of groups.values()) {
       const holding = (id: string): boolean => { const hold = this.#columns.at(stepMs).get(id); return !!hold && hold.from <= group.from && hold.to >= group.to; };
       const ids = group.ids.filter(holding);
@@ -1814,6 +1951,7 @@ export class Hub {
       const grids: Record<string, number> = {};
       for (const id of ids) grids[id] = this.#columns.at(stepMs).get(id)?.grid ?? 0;
       const frame = await source.archiveRange(ids, group.from, group.to, stepMs, grids);
+      answered = true; if (frame.partial) partial = true;
       const sets = frame.instruments.filter(set => holding(set.id));
       const other = new Set(this.#columns.gridChanged(stepMs, sets));
       if (other.size) {
@@ -1827,6 +1965,60 @@ export class Hub {
       this.#post({ type: 'columnsRange', stepMs, from: group.from, to: group.to, instruments: same }, [...buffers]);
       if (stepMs === this.#columnsDrawn) this.#columnsChanged();
     }
+    // The last of the files is in: the step that waited for them can be read.
+    if (answered && !partial && this.#columnsComing.delete(stepMs)) this.onColumns();
+  }
+
+  /**
+   * What the map shows while the step it wants is not in: the step drawn, unless most of the view lies outside the columns it has (a zoom out
+   * leaves a strip of them at the live edge, on an empty map). Then the finest other step held whole for the view, or the long history's
+   * overview (`overviewStep`), asked for once the first zoom out needs it and kept for the next: coarse, and there at once.
+   */
+  #coarserColumns(ids: readonly string[], view: Bounds, stepMs: number): void {
+    const holds = this.#columns, now = this.sourceNow(), archive = this.source.archiveFirst?.() ?? null, first = archive ?? this.recordedSince;
+    const t0 = Math.max(view.t0, first), t1 = Math.min(view.t1, now);
+    if (this.columnsVersion === 0 || !(t1 > t0) || holds.share(ids, t0, t1, this.#columnsDrawn) >= STAND_IN_SHARE) return;
+    const whole = holds.steps().filter(step => step !== this.#columnsDrawn && !this.#columnsComing.has(step) && holds.share(ids, t0, t1, step) > 0.98);
+    if (whole.length) { this.#readColumns(Math.min(...whole)); return; }
+    if (archive === null || this.#overviewLoading || performance.now() < this.#overviewRetryAt) return;
+    const step = overviewStep(archive, now, this.source.archiveMinStep?.() ?? undefined);
+    // The view's own columns are as coarse: they are as quick.
+    if (step <= stepMs || holds.share(ids, t0, t1, step) > 0.98) return;
+    void this.#loadOverview([...ids], archive, step).catch(error => console.warn('long history:', error));
+  }
+
+  async #loadOverview(ids: string[], first: number, step: number): Promise<void> {
+    this.#overviewLoading = true;
+    try {
+      const clock = Date.now(), now = clock - this.#sourceSkew, from = Math.floor(first / step) * step, to = (Math.floor(now / step) + 1) * step;
+      const frame = await this.source.columns(ids, from, Math.min(now + MINUTE, to), step, false, true);
+      this.#overview = step;
+      this.#columnsComing.delete(step);
+      if (frame.partial) this.#columnsPartial(step);
+      this.#columns.recordWhole(step, answered(frame.instruments, ids), { from, to }, settledBefore(now, step), clock);
+      if (frame.instruments.length) this.#postColumns({ type: 'columns', stepMs: step, instruments: frame.instruments }, step);
+      this.#forgetColumns(this.#columns.evict(step, this.#columnsDrawn, this.#columnsWanted, step));
+    } finally { this.#overviewLoading = false; this.#overviewRetryAt = performance.now() + OVERVIEW_EVERY_MS; }
+    this.onColumns();
+  }
+
+  /** Files of the long history are still coming for the columns just answered at this step: it waits for them, for a while (`#columnsWhole`). */
+  #columnsPartial(stepMs: number): void {
+    const until = performance.now() + COLUMN_FILES_WAIT_MS;
+    this.#columnsComing.set(stepMs, until);
+    const timer: unknown = setTimeout(() => { if (this.#columnsComing.get(stepMs) === until) { this.#columnsComing.delete(stepMs); this.onColumns(); } }, COLUMN_FILES_WAIT_MS);
+    (timer as { unref?: () => void }).unref?.();
+  }
+
+  /**
+   * Whether the columns held at this step are to be drawn: not while files of the long history are still coming for them and the map has the
+   * step drawn now to show meanwhile. Read at once, a step the page came to for the first time was all but empty until its files were in, so
+   * the heatmap vanished at each change of zoom level and came back seconds later (Karl, 2026-12-07, on ETH).
+   */
+  #columnsWhole(stepMs: number, ids: readonly string[]): boolean {
+    if (!this.#columnsComing.has(stepMs) || stepMs === this.#columnsDrawn) return true;
+    const drawn = this.#columns.at(this.#columnsDrawn);
+    return !ids.some(id => drawn.has(id));
   }
 
   /** The steps the page holds recorded columns for, and the books at each (what it has told the worker to keep). */
@@ -1875,7 +2067,7 @@ export class Hub {
 
   /** Executions per candle for a window (the footprint). */
   /** `cuts`: size lines (the coin's USD) whose orders each bar carries in `over`, where the source knows them. */
-  footprint(inst: string, tf: string, from: number, to: number, rowStep: number, cuts: readonly number[] = [], budget?: number, venues = false, sums = false): Promise<FootprintResponse> { return this.source.footprint(inst, tf, from, to, rowStep, cuts, budget, venues, sums); }
+  footprint(inst: string, tf: string, from: number, to: number, rowStep: number, cuts: readonly number[] = [], budget?: number, venues = false, sums = false, priority?: 'high' | 'low'): Promise<FootprintResponse> { return this.source.footprint(inst, tf, from, to, rowStep, cuts, budget, venues, sums, priority); }
 
   /** Depth within each of the nested bands `radii` (ascending fractions) of the books' own price, per pixel column over [t0, t1], in USD and in coins (`DepthAnswer`). */
   depth(enabled: string[], t0: number, t1: number, w: number, radii: readonly number[]): Promise<DepthAnswer> {

@@ -8,3 +8,10 @@ export function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial
   node.append(...children);
   return node;
 }
+
+/**
+ * Show or hide an element only when that changes it. Chrome counts `hidden = true` on an element already hidden as a change of the attribute, and
+ * under a `:has()` that asks about `[hidden]` (styles.css) one such write a frame restyled the page's main column (2026-12-04): call this from
+ * anything that runs per frame or per data update.
+ */
+export const setHidden = (node: HTMLElement | null, hidden: boolean): void => { if (node && node.hidden !== hidden) node.hidden = hidden; };

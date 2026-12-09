@@ -9,6 +9,7 @@ import { flowIds } from '../cvd/ids.ts';
 import { familyKey, venueOfInstrument } from '../cvd/families.ts';
 import { activeIds, kindOf } from '../scope.ts';
 import { bookIds, bookMarketIds } from '../book-markets.ts';
+import { resolveDepthSource } from '../depth-setup.ts';
 import { anomalies } from '../anomaly.ts';
 import { oiChangeByTime } from '../oi-change.ts';
 import { signedUsd } from '../cvd/text.ts';
@@ -321,7 +322,7 @@ export class Alerts {
     const s = this.#s, rule = s.sounds.panels.depthPane;
     // The sound is the order book's: while the Depth pane shows liquidation levels it is quiet (the switch keeps its setting). It reads the
     // recording only while it can be heard or Notify would send it.
-    if (!(s.sounds.on || this.#sends('depthPane')) || !rule.extreme || !this.columns || s.depthSource === 'liq') {
+    if (!(s.sounds.on || this.#sends('depthPane')) || !rule.extreme || !this.columns || resolveDepthSource(s.depthSource) === 'liq') {
       if (this.#depthKey) { this.#depth.reset(); this.#depthKey = ''; this.depthState = null; }
       return;
     }
@@ -349,7 +350,7 @@ export class Alerts {
       try {
         for (const m of minutes) {
           const signal = this.#depth.judge(m.t, rule);
-          if (!signal || this.clock() - (m.t + MINUTE) > DEPTH_FRESH_MS || replaying() || !this.#s.sounds.panels.depthPane.extreme || this.#s.depthSource === 'liq') continue;
+          if (!signal || this.clock() - (m.t + MINUTE) > DEPTH_FRESH_MS || replaying() || !this.#s.sounds.panels.depthPane.extreme || resolveDepthSource(this.#s.depthSource) === 'liq') continue;
           const change = (v: number, usual: number): string => usual > 0 ? `${v >= usual ? '+' : '-'}${Math.round(Math.abs(v / usual - 1) * 100)}%` : '–';
           const values = { range: `${Math.round(rule.range * 1_000) / 10}%`, pct: String(rule.pct), hours: String(rule.hours), bids: change(signal.bid, signal.usualBid), asks: change(signal.ask, signal.usualAsk) };
           this.#fire(this.clock(), 'depthPane', 'depth-extreme', signal.side, signal.side === 'buy'

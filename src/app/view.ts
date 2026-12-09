@@ -1,5 +1,6 @@
+import type { Bounds } from './heatmap/gl.ts';
 /** Time/price viewport shared by every pane that draws against the main chart. */
-export interface Bounds { t0: number; t1: number; p0: number; p1: number }
+export type { Bounds };
 
 export class View implements Bounds {
   t0: number; t1: number; p0: number; p1: number;

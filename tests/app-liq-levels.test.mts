@@ -179,14 +179,16 @@ test('rows are at least two pixels tall, and the colour scale ignores the dust',
 });
 
 test('only a local service may stand in for the configured address, and a save from before the feature reads as on', () => {
-  assert.equal(liqLevelsUrl(''), LIQ_LEVELS_URL);
-  assert.equal(liqLevelsUrl('?levels=http://127.0.0.1:8790/v1/btc/liquidations.json'), 'http://127.0.0.1:8790/v1/btc/liquidations.json');
-  assert.equal(liqLevelsUrl('?levels=http://localhost:8790/x.json'), 'http://localhost:8790/x.json');
-  assert.equal(liqLevelsUrl('?levels=https://evil.example/x.json'), LIQ_LEVELS_URL);
-  assert.equal(liqLevelsUrl('?levels=javascript:alert(1)'), LIQ_LEVELS_URL);
-  assert.deepEqual(readLiqLevels(undefined), { on: true, column: true, liq: true, stops: false, takes: false, group: 'all', split: 'none' });
-  assert.deepEqual(readLiqLevels({ on: false }), { on: false, column: true, liq: true, stops: false, takes: false, group: 'all', split: 'none' });
-  assert.deepEqual(readLiqLevels({ on: 'yes', column: false }), { on: true, column: false, liq: true, stops: false, takes: false, group: 'all', split: 'none' });
+  // On a page served from this computer (under the tiers the only page that takes a stand-in: plus-tiers.test.mts).
+  const page = '127.0.0.1';
+  assert.equal(liqLevelsUrl('', page), LIQ_LEVELS_URL);
+  assert.equal(liqLevelsUrl('?levels=http://127.0.0.1:8790/v1/btc/liquidations.json', page), 'http://127.0.0.1:8790/v1/btc/liquidations.json');
+  assert.equal(liqLevelsUrl('?levels=http://localhost:8790/x.json', page), 'http://localhost:8790/x.json');
+  assert.equal(liqLevelsUrl('?levels=https://evil.example/x.json', page), LIQ_LEVELS_URL);
+  assert.equal(liqLevelsUrl('?levels=javascript:alert(1)', page), LIQ_LEVELS_URL);
+  assert.deepEqual(readLiqLevels(undefined), { on: true, column: true, liq: true, stops: false, takes: false, group: 'all', split: 'none', apart: false, scale: 'auto' });
+  assert.deepEqual(readLiqLevels({ on: false }), { on: false, column: true, liq: true, stops: false, takes: false, group: 'all', split: 'none', apart: false, scale: 'auto' });
+  assert.deepEqual(readLiqLevels({ on: 'yes', column: false }), { on: true, column: false, liq: true, stops: false, takes: false, group: 'all', split: 'none', apart: false, scale: 'auto' });
 });
 
 test('the source asks for the file, says when it cannot, retries sooner, keeps the newest snapshot and stays away from other coins', async () => {

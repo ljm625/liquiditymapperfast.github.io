@@ -60,6 +60,9 @@ export function dragTo(want: { left: number; top: number }, size: { width: numbe
   return { left, top, maxHeight: Math.max(FLOOR, view.height - top - EDGE) };
 }
 
+/** The top of a window `need` tall that stands at `top`: raised as far as it must be to lie whole inside the window, never lowered. */
+export const raised = (top: number, need: number, view: View): number => Math.max(EDGE, Math.min(top, view.height - EDGE - need));
+
 /**
  * Where a panel about something on the chart goes: beside `box` (a selection, in window pixels), where the eye already is, and not over it.
  * Right of it when the panel fits there, else left of it; where neither side has the room, against the window's edge on the roomier side

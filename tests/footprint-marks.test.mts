@@ -47,12 +47,13 @@ test('a zone runs from its candle until a later one trades into it; a point of c
   assert.deepEqual(runs.map(r => [r.kind, r.low, r.high, r.from, r.until]), [['zone', 110, 125, T + MIN, T + 2 * MIN]], 'the zone until the candle that dipped to 124; the row 120-125 was traded too, so no naked point of control');
   const away = [c(T, 125, 100), c(T + MIN, 140, 130), c(T + 2 * MIN, 150, 131)];
   assert.deepEqual(runsOf(new Map([[T, marks]]), away, MIN, 5, T + 10 * MIN, { zones: true, pocs: true }).map(r => [r.kind, r.until]), [['zone', null], ['poc', null]], 'never reached: both run to the right edge');
+  assert.deepEqual(runsOf(new Map([[T - 9 * MIN, marks]]), away, MIN, 5, T + 10 * MIN, { zones: true, pocs: true }), [], 'the candles held begin after it: what reached it is not known');
   assert.deepEqual(runsOf(new Map([[T, marks]]), away, MIN, 5, T + 30_000, { zones: true, pocs: true }), [], 'the candle under way makes none');
   assert.deepEqual(runsOf(new Map([[T, marks]]), away, MIN, 5, T + 10 * MIN, { zones: false, pocs: true }).map(r => r.kind), ['poc']);
   assert.equal(reachedAt(110, 125, T + MIN, candles), T + 2 * MIN);
   assert.equal(reachedAt(110, 124, T + MIN, candles), T + 3 * MIN, 'a low on the top edge belongs to the row above: not reached');
   const many = new Map(Array.from({ length: 50 }, (_, i) => [T - i * MIN, marks] as const));
-  assert.equal(runsOf(many, away, MIN, 5, T + 10 * MIN, { zones: true, pocs: true }, 30).length, 30, 'capped, the newest kept');
+  assert.equal(runsOf(many, [c(T - 60 * MIN, 125, 100), ...away], MIN, 5, T + 10 * MIN, { zones: true, pocs: true }, 30).length, 30, 'capped, the newest kept');
 });
 
 test('footprint settings are read field by field', () => {

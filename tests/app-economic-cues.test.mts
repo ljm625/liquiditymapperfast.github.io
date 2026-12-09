@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { leanTone, rowLabel, rowHover, aggregateLabel, aggregateHover } from '../src/app/cvd/text.ts';
+import { leanTone, rowLabel, rowHover, aggregateLabel, aggregateHover, flowWindows } from '../src/app/cvd/text.ts';
 import { nlnsCardLines, nlnsModel, nlnsWhoLines } from '../src/app/delta/nlns.ts';
 import { orderLines, type StripOrders } from '../src/app/measures/strip-orders.ts';
 import type { CvdModel, FamilyRow, LaneLine } from '../src/app/cvd/model.ts';
@@ -11,22 +11,23 @@ import type { OiBar } from '../src/app/store.ts';
 // buying in the Terminal theme (whose text is its buy colour) whatever its sign; a sign beside a part's colour said two things at once.
 
 const lane = (kind: 'spot' | 'perp', delta: number, last = delta): LaneLine => ({ id: '', kind, series: null, lo: Float64Array.of(last), hi: Float64Array.of(last), last: Float64Array.of(last), min: last, max: last, delta, buy: 10, sell: 10 } as unknown as LaneLine);
+const W = flowWindows({ t0: 0, t1: 3_600_000, live: true, chip: null, rankSec: 3_600, rankEnd: 3_600_000, rankLive: true, rebase: true, bare: false, now: 3_600_000, merge: true });
 
 test('the flow column: each lane\'s delta and the window\'s total in the colour of their sign; the dot keeps the lane\'s colour', () => {
   assert.deepEqual([leanTone(5), leanTone(-5), leanTone(0)], ['buy', 'sell', 'text']);
   const row: FamilyRow = { key: 'binance', rank: 1, share: 0.4, gross: 1e6, quiet: false, lanes: [lane('spot', 2e6), lane('perp', -3e6)] };
-  const lines = rowLabel(row, '1H', 200, false);
+  const lines = rowLabel(row, W, 200, false);
   assert.deepEqual(lines.filter(l => l.dot).map(l => [l.dot, l.tone]), [['spot', 'buy'], ['perp', 'sell']]);
   // Two lanes folded onto one line keep the plain text: one colour cannot say both.
-  assert.equal(rowLabel(row, '1H', 40, false).find(l => /S .* P /.test(l.text))?.tone ?? 'text', 'text');
+  assert.equal(rowLabel(row, W, 30, false).find(l => /S .* P /.test(l.text))?.tone ?? 'text', 'text');
   const model = { rankSec: 3600, spot: lane('spot', 1e6), perp: lane('perp', -4e6), hidden: 0, rows: [] } as unknown as CvdModel;
-  const agg = aggregateLabel(model, 120);
-  assert.deepEqual(agg.slice(1).map(l => [l.text.split(' ')[0], l.tone]), [['S', 'buy'], ['P', 'sell'], ['Δ1H', 'sell']]);
-  // The boxes: the running delta and the window's net in the book's buy (below) and sell (above) colours.
-  const box = rowHover(row, 0, 0, '1h');
-  assert.deepEqual(box.filter(l => /CVD here|net,/.test(l.label ?? '')).map(l => l.color), ['below', 'above', 'below', 'above']);
-  assert.deepEqual(aggregateHover(model, 0, 0, '1h').filter(l => /CVD here|net,/.test(l.label ?? '')).map(l => l.color), ['below', 'above', 'below', 'above']);
-  assert.equal(rowHover({ ...row, lanes: [lane('spot', 0, NaN)] }, 0, 0, '1h').find(l => /CVD here/.test(l.label ?? ''))!.color, 'text', 'nothing held: no side');
+  const agg = aggregateLabel(model, W, 120);
+  assert.deepEqual(agg.filter(l => l.dot).map(l => [l.text.split(' ')[0], l.tone]), [['S', 'buy'], ['P', 'sell'], ['S', 'buy'], ['P', 'sell']]);
+  // The boxes: the window's net, to the cursor and over the ranking window in the book's buy (below) and sell (above) colours.
+  const box = rowHover(row, W, { column: 0, time: 3_600_000 });
+  assert.deepEqual(box.filter(l => /net/.test(l.label ?? '')).map(l => l.color), ['below', 'above', 'below', 'above', 'below', 'above']);
+  assert.deepEqual(aggregateHover(model, W, { column: 0, time: 3_600_000 }).filter(l => /net/.test(l.label ?? '')).map(l => l.color), ['below', 'above', 'below', 'above', 'below', 'above']);
+  assert.equal(rowHover({ ...row, lanes: [lane('spot', 0, NaN)] }, W, { column: 0, time: 0 }).find(l => /to cursor/.test(l.label ?? ''))!.color, 'text', 'nothing held: no side');
 });
 
 const H = 3_600_000, T = Date.UTC(2026, 9, 1);

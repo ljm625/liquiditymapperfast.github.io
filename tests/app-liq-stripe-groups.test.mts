@@ -7,20 +7,23 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { LANE_MIN_W, LiqLevelsSource, TAKE_DASH, dashPhase, stripeLanes, stripeRowAt, takeDashOffset, type Lane, type LiqRow, type LiqSet } from '../src/app/liq-levels.ts';
-import { noteLines, noteMostLines, paintStripe, stripeNote, type StripeHeld } from '../src/app/liq-stripe.ts';
+import { laneSet, noStripeHeld, noteLines, noteMostLines, paintStripe, stripeNote, type StripeHeld } from '../src/app/liq-stripe.ts';
 import { clock } from '../src/app/format.ts';
 import { View } from '../src/app/view.ts';
 import type { LiqAnswer } from '../src/app/liq-history.ts';
 import { plusUrls, readLiqLevels, type LiqLevelSettings } from '../src/app/liq-url.ts';
 import { effectiveView, narrowView, splitPair, type LiqPair, type LiqView } from '../src/app/liq-view.ts';
-import { splitLanes, stripePlan } from '../src/app/liq-split.ts';
+import { splitLanes, stripePlan, type StripePlan } from '../src/app/liq-split.ts';
 import { dollars, setBoxLines, stripeBoxLines } from '../src/app/liq-box.ts';
 import { liqNote, liqWhy, ordersAbsent } from '../src/app/liq-words.ts';
 import { initialState, type AppState } from '../src/app/store.ts';
-import { liqSplitDrawn, setCompactGutters, stripeSplitRoom } from '../src/app/panes/heat-pane.ts';
 import { plus } from '../src/app/plus/pass.ts';
 import type { InfoLine } from '../src/app/infobox.ts';
 import { BTC } from '../src/shared/coins.ts';
+import { setPlusTiersForTests } from '../src/app/plus/config.ts';
+
+// The page as before the tiers (Plus free, no comparison lock): the lock under the tiers, on since the launch, is plus-tiers.test.mts.
+setPlusTiersForTests(false);
 
 const MIN = 60_000, DAY = 86_400_000;
 const AS_OF = Date.UTC(2026, 10, 15, 11, 25);
@@ -93,75 +96,81 @@ function recorder() {
  * rows kept in `held` from frame to frame.
  */
 function frame(src: LiqLevelsSource, s: LiqLevelSettings, drawn: boolean, held: Held, x0 = 100, pw = 400) {
-  const pair = splitPair(s, true), plan = stripePlan(pair, drawn), { ctx, spans } = recorder();
-  const painted = paintStripe(ctx, { src, plan, pair, x0, pw, ph: PH, view: VIEW, colors: COLORS, held });
-  const right: LiqSet | null = plan.two ? src.right : null;
-  return { plan, right, painted, spans, drew: { left: !!painted?.lanes, takes: !!painted?.lanes?.takes, right: !!painted?.right } };
+  const pair = splitPair(s, true), plan = stripePlan(pair, drawn ? pw - x0 : 0), { ctx, spans } = recorder();
+  const all = paintStripe(ctx, { src, plan, x0, pw, ph: PH, view: VIEW, colors: COLORS, held });
+  // Two lanes by name: the first and the second of the plan, where painted.
+  const at = (i: number) => all?.lanes.find(l => plan.lanes[i] && l.set.view === laneSet(src, plan.lanes[i].view).view) ?? null, left = at(0), second = plan.lanes.length > 1 ? at(1) : null;
+  const painted = all && { left, right: second, takes: all.takes, captions: all.captions };
+  const right: LiqSet | null = plan.lanes.length > 1 ? src.right : null;
+  return { plan, right, painted, spans, drew: { left: !!left, takes: !!all?.takes, right: !!second } };
 }
+const captionsOf = (p: StripePlan): string[] => p.lanes.map(l => l.caption);
 const after = (lines: InfoLine[], label: string): string => { const l = lines.find(x => x.label === label); assert.ok(l, label); return l.text; };
 const titles = (lines: InfoLine[]): string[] => lines.filter(l => l.bold && l.rule).map(l => l.text);
 
 test('the stripe\'s plan: Everyone | +PnL draws two lanes where the column is drawn split, captioned by kind and group, each reading naming its group; else one lane, everyone\'s', () => {
   const groupsPair = (lv: Partial<LiqLevelSettings>) => splitPair(setting({ ...lv, split: 'groups' }), true)!;
-  assert.deepEqual(stripePlan(groupsPair({}), true), { two: true, captions: ['Liq + stops · Everyone', 'Liq + stops · +PnL'], takes: 'Take profits · Everyone',
-    whose: ['Everyone', '+PnL'], takesWhose: 'Everyone', standalone: true }, 'the take profits stay with the left set, everyone\'s');
-  assert.deepEqual(stripePlan(groupsPair({ stops: false, takes: false }), true).captions, ['Liquidations · Everyone', 'Liquidations · +PnL'], 'one kind on: its name');
-  assert.deepEqual(stripePlan(groupsPair({ liq: false, takes: false }), true).captions, ['Stops · Everyone', 'Stops · +PnL']);
+  const p = stripePlan(groupsPair({}), 300);
+  assert.deepEqual(captionsOf(p), ['Liq + stops · Everyone', 'Liq + stops · +PnL']); assert.deepEqual(p.lanes.map(l => l.whose), ['Everyone', '+PnL']);
+  assert.deepEqual([p.takes, p.takesWhose, p.standalone], ['Take profits · Everyone', 'Everyone', true], 'the take profits stay everyone\'s');
+  assert.deepEqual(captionsOf(stripePlan(groupsPair({ stops: false, takes: false }), 300)), ['Liquidations · Everyone', 'Liquidations · +PnL'], 'one kind on: its name');
+  assert.deepEqual(captionsOf(stripePlan(groupsPair({ liq: false, takes: false }), 300)), ['Stops · Everyone', 'Stops · +PnL']);
   // The saved Traders value is not drawn: profitable or not, the left lane is everyone's.
-  assert.deepEqual(stripePlan(groupsPair({ group: 'profitable' }), true).captions, ['Liq + stops · Everyone', 'Liq + stops · +PnL']);
-  // Too narrow to split (or a compact map): one lane, everyone's, as before.
-  assert.deepEqual(stripePlan(groupsPair({}), false), { two: false, captions: ['Liq + stops · Everyone'], takes: 'Take profits · Everyone', whose: [null, null], takesWhose: null, standalone: false });
+  assert.deepEqual(captionsOf(stripePlan(groupsPair({ group: 'profitable' }), 300)), ['Liq + stops · Everyone', 'Liq + stops · +PnL']);
+  // A compact map: one lane, everyone's, as before.
+  const one = stripePlan(groupsPair({}), 0);
+  assert.deepEqual([captionsOf(one), one.takes, one.lanes[0]!.whose, one.standalone], [['Liq + stops · Everyone'], 'Take profits · Everyone', null, false]);
   // Liquidations | Stops is unchanged: two lanes wherever chosen, captioned by kind (and whose, where not everyone's), nothing named in the box.
-  for (const drawn of [true, false]) {
-    assert.deepEqual(stripePlan(splitPair(setting({ split: 'kinds' }), true), drawn), { two: true, captions: ['Liquidations', 'Stops'], takes: 'Take profits · Everyone', whose: [null, null], takesWhose: null, standalone: false });
-    assert.deepEqual(stripePlan(splitPair(setting({ split: 'kinds', group: 'profitable' }), true), drawn).captions, ['Liquidations · +PnL', 'Stops · +PnL']);
+  for (const width of [300, 0]) {
+    const k = stripePlan(splitPair(setting({ split: 'kinds' }), true), width);
+    assert.deepEqual([captionsOf(k), k.lanes.map(l => l.whose), k.standalone], [['Liquidations', 'Stops'], [null, null], false]);
+    assert.deepEqual(captionsOf(stripePlan(splitPair(setting({ split: 'kinds', group: 'profitable' }), true), width)), ['Liquidations · +PnL', 'Stops · +PnL']);
   }
-  assert.deepEqual(stripePlan(null, true), { two: false, captions: [], takes: null, whose: [null, null], takesWhose: null, standalone: false }, 'no split: one lane, no captions');
+  assert.deepEqual(stripePlan(null, 300), { lanes: [{ view: null, caption: '', whose: null }], takes: null, takesWhose: null, standalone: false }, 'no split: one lane, no captions');
   // Two lanes beside the take profits' by the live edge, in the column's order, never outside the stripe.
   const l = splitLanes(100, 400, true);
-  assert.ok(l.takes!.x1 < l.left.x0 && l.left.x1 < l.right!.x0 && l.right!.x1 === 400);
+  assert.ok(l.takes!.x1 < l.lanes[0]!.x0 && l.lanes[0]!.x1 < l.lanes[1]!.x0 && l.lanes[1]!.x1 === 400);
 });
 
 test('the two group lanes\' keys name their group and order family, and each lane draws its own family\'s rows on its own scale', async () => {
   const src = familyService(), s = setting({ split: 'groups' });
   await show(src, s);
-  const held: Held = { levels: null, takes: null, right: null }, f = frame(src, s, true, held), right = f.right!;
+  const held = noStripeHeld(), f = frame(src, s, true, held), right = f.right!;
   assert.equal(src.state, 'ready'); assert.equal(right.state, 'ready'); assert.deepEqual(f.drew, { left: true, takes: true, right: true });
   assert.match(src.key(), /^111\|all\|orders\|/, 'the left lane: everyone\'s view and everyone\'s orders');
   assert.match(src.takesKey(), /^111\|all\|orders\|takes\|/, 'their take profits');
   assert.match(right.key(), /^110\|profitable\|orderGroups\|/, 'the right lane: the profitable traders\' view and their own orders');
-  assert.ok(held.levels!.key.startsWith(`${src.key()}|`) && held.right!.key.startsWith(`${right.key()}|`), 'each lane\'s memo is kept by its set\'s key');
-  assert.notEqual(held.levels!.key, held.right!.key);
+  assert.ok(held.lanes[0]!.key.startsWith(`${src.key()}|`) && held.lanes[1]!.key.startsWith(`${right.key()}|`), 'each lane\'s memo is kept by its set\'s key');
+  assert.notEqual(held.lanes[0]!.key, held.lanes[1]!.key);
   // Everyone's liquidations and stops on the left, the profitable traders' on the right, each its own family's.
-  assert.equal(rowAt(held.levels!.rows, 95).long, E); assert.equal(rowAt(held.levels!.rows, 85).long, E); assert.equal(rowAt(held.levels!.rows, 115).short, E);
-  assert.equal(rowAt(held.right!.rows, 95).long, P); assert.equal(rowAt(held.right!.rows, 85).long, P); assert.equal(rowAt(held.right!.rows, 115).short, P);
+  assert.equal(rowAt(held.lanes[0]!.rows, 95).long, E); assert.equal(rowAt(held.lanes[0]!.rows, 85).long, E); assert.equal(rowAt(held.lanes[0]!.rows, 115).short, E);
+  assert.equal(rowAt(held.lanes[1]!.rows, 95).long, P); assert.equal(rowAt(held.lanes[1]!.rows, 85).long, P); assert.equal(rowAt(held.lanes[1]!.rows, 115).short, P);
   assert.equal(rowAt(held.takes!.rows, 145).short, E, 'the take profits are everyone\'s, with the left set');
   // Each lane's colour strength is its own: each lane's strongest rows at full strength, though the profitable traders' are ten times smaller.
-  assert.equal(held.levels!.heat(E), held.right!.heat(P));
-  assert.ok(held.right!.heat(P) > 0 && held.levels!.heat(P) < held.right!.heat(P) / 2, 'on everyone\'s scale theirs would be faint');
+  assert.equal(held.lanes[0]!.heat(E), held.lanes[1]!.heat(P));
+  assert.ok(held.lanes[1]!.heat(P) > 0 && held.lanes[0]!.heat(P) < held.lanes[1]!.heat(P) / 2, 'on everyone\'s scale theirs would be faint');
 });
 
 test('where the liquidation column draws the take profits\' curve the lane of them stands down, and the levels\' lane takes its room (Karl, 2026-11-30)', async () => {
   for (const split of ['groups', 'none'] as const) {
     const src = familyService(), s = setting({ split });
     await show(src, s);
-    const pair = splitPair(s, true), plan = stripePlan(pair, split === 'groups');
+    const plan = stripePlan(splitPair(s, true), 300);
     const paint = (takesInColumn: boolean) => {
-      const { ctx } = recorder(), held: Held = { levels: null, takes: null, right: null };
-      return { painted: paintStripe(ctx, { src, plan, pair, x0: 100, pw: 400, ph: PH, view: VIEW, colors: COLORS, held, takesInColumn }), held };
+      const { ctx } = recorder(), held = noStripeHeld();
+      return { painted: paintStripe(ctx, { src, plan, x0: 100, pw: 400, ph: PH, view: VIEW, colors: COLORS, held, takesInColumn }), held };
     };
     const lane = paint(false), curve = paint(true);
-    assert.ok(lane.painted?.lanes?.takes && lane.held.takes, `${split}: without the curve, the lane of take profits as before`);
-    assert.equal(curve.painted?.lanes?.takes, null, `${split}: with it, no lane of take profits to point at or caption`);
-    assert.equal(curve.painted?.takesLane ?? null, null);
+    assert.ok(lane.painted?.takes && lane.held.takes, `${split}: without the curve, the lane of take profits as before`);
+    assert.equal(curve.painted?.takes, null, `${split}: with it, no lane of take profits to point at or caption`);
     assert.equal(curve.held.takes, null, `${split}: no rows of them painted`);
-    assert.ok(curve.painted?.lanes?.levels && curve.painted.lanes.levels.x0 < lane.painted!.lanes!.levels.x0, `${split}: the levels' lane takes the room`);
-    if (split === 'groups') assert.ok(curve.painted?.right, 'the right set\'s lane still stands');
+    assert.ok(curve.painted!.lanes[0]!.lane.x0 < lane.painted!.lanes[0]!.lane.x0, `${split}: the levels' lane takes the room`);
+    if (split === 'groups') assert.equal(curve.painted?.lanes.length, 2, 'the right set\'s lane still stands');
   }
 });
 
 test('a switch Everyone <-> +PnL both ways, through the split and out of it: each lane\'s rows and its reading follow the family, never the one before', async () => {
-  const src = familyService(), held: Held = { levels: null, takes: null, right: null };
+  const src = familyService(), held = noStripeHeld();
   // [setting, the left lane's group and amount at [90, 100), the right lane's (null: one lane), the right lane's price row, its reading's group]
   const steps: [Partial<LiqLevelSettings>, string, number, number | null, number, string | null][] = [
     [{ group: 'all', split: 'none' }, 'all', E, null, 95, null],
@@ -182,18 +191,19 @@ test('a switch Everyone <-> +PnL both ways, through the split and out of it: eac
     const s = setting(lv), name = JSON.stringify(lv);
     await show(src, s);
     const f = frame(src, s, true, held);
-    assert.equal(f.plan.two, rightAmount !== null, `${name}: lanes`);
+    assert.equal(f.plan.lanes.length > 1, rightAmount !== null, `${name}: lanes`);
     assert.equal(src.view.group, group, `${name}: the left lane's group`);
-    const left = rowAt(held.levels!.rows, 95);
+    const left = rowAt(held.lanes[0]!.rows, 95);
     assert.equal(left.long, amount, `${name}: the left lane at [90, 100)`);
-    const kind = src.levels!.kind, box = stripeBoxLines(left, kind, 100, src.standing(), kind === 'both' ? src.partStandings() : null, side => side === 'long', f.plan.whose[0]);
+    const kind = src.levels!.kind, box = stripeBoxLines(left, kind, 100, src.standing(), kind === 'both' ? src.partStandings() : null, side => side === 'long', f.plan.lanes[0]!.whose);
     assert.equal(after(box, 'At this level'), dollars(amount), `${name}: the left lane's reading`);
-    assert.equal(after(box, kind === 'liq' ? 'Positions' : 'Positions and orders'), String(amount === E ? 5 : 1), `${name}: its count`);
+    if (kind === 'liq') assert.ok(box.some(l => amount === E ? l.label === '4 other wallets' || (l.label === 'Wallets' && l.text === '5') : l.text === '1 wallet holds all of it'), `${name}: its count`);
+    else assert.equal(after(box, 'Positions and orders'), String(amount === E ? 5 : 1), `${name}: its count`);
     const title = kind === 'liq' ? 'Long liquidations' : 'Long liquidations and stops';
-    assert.deepEqual(titles(box), [f.plan.whose[0] ? `${title} · ${f.plan.whose[0]}` : title], `${name}: its group named under Everyone | +PnL only`);
+    assert.deepEqual(titles(box), [f.plan.lanes[0]!.whose ? `${title} · ${f.plan.lanes[0]!.whose}` : title], `${name}: its group named under Everyone | +PnL only`);
     if (rightAmount === null) { assert.equal(f.right, null, `${name}: no right lane`); continue; }
     assert.ok(f.drew.right, `${name}: the right lane drew`);
-    const r = rowAt(held.right!.rows, at), rb = setBoxLines(r, f.right!, 100, side => side === 'long', f.plan.whose[1]);
+    const r = rowAt(held.lanes[1]!.rows, at), rb = setBoxLines(r, f.right!, 100, side => side === 'long', f.plan.lanes[1]!.whose);
     assert.equal(r.long, rightAmount, `${name}: the right lane at ${at}`);
     assert.equal(after(rb, 'At this level'), dollars(rightAmount), `${name}: the right lane's reading`);
     assert.equal(titles(rb)[0], rightWhose ? `Long liquidations and stops · ${rightWhose}` : 'Stops of longs', `${name}: the right lane's title`);
@@ -205,37 +215,37 @@ test('the profitable traders\' orders absent (404 or 503): their lane draws thei
   for (const answer of [{ status: 404, body: null }, { status: 503, body: null, retryAfter: 300 }] as LiqAnswer[]) {
     const src = familyService({ [U.triggersGroups]: answer }), s = setting({ split: 'groups' });
     await show(src, s);
-    const held: Held = { levels: null, takes: null, right: null }, f = frame(src, s, true, held), right = f.right!;
+    const held = noStripeHeld(), f = frame(src, s, true, held), right = f.right!;
     assert.equal(right.state, 'ready', String(answer.status)); assert.equal(right.levels!.kind, 'liq'); assert.ok(right.ordersAbsent());
     assert.match(right.key(), /^110\|profitable\|orderGroups\|/);
     // Their liquidations only: nothing at everyone's stops' rows, and every dollar in the lane is theirs (10 + 10).
-    assert.equal(rowAt(held.right!.rows, 95).long, P);
-    assert.ok(!held.right!.rows.some(r => (r.p0 <= 85 && 85 < r.p1 && r.long > 0) || (r.p0 <= 125 && 125 < r.p1 && r.short > 0)), 'no stops drawn');
-    assert.equal(held.right!.rows.reduce((a, r) => a + r.long + r.short, 0), 2 * P);
-    const box = setBoxLines(rowAt(held.right!.rows, 95), right, 100, side => side === 'long', f.plan.whose[1]);
+    assert.equal(rowAt(held.lanes[1]!.rows, 95).long, P);
+    assert.ok(!held.lanes[1]!.rows.some(r => (r.p0 <= 85 && 85 < r.p1 && r.long > 0) || (r.p0 <= 125 && 125 < r.p1 && r.short > 0)), 'no stops drawn');
+    assert.equal(held.lanes[1]!.rows.reduce((a, r) => a + r.long + r.short, 0), 2 * P);
+    const box = setBoxLines(rowAt(held.lanes[1]!.rows, 95), right, 100, side => side === 'long', f.plan.lanes[1]!.whose);
     assert.deepEqual(titles(box), ['Long liquidations · +PnL']); assert.equal(after(box, 'At this level'), dollars(P));
     assert.equal(box.at(-1)!.text, ordersAbsent('profitable'), 'the reading says it');
-    assert.equal(f.plan.captions[1], 'Liq + stops · +PnL', 'captioned as the sub-column is');
+    assert.equal(f.plan.lanes[1]!.caption, 'Liq + stops · +PnL', 'captioned as the sub-column is');
     // Everyone's lane is untouched: their liquidations and stops, their take profits, nothing said missing.
-    assert.equal(rowAt(held.levels!.rows, 85).long, E); assert.ok(!src.ordersAbsent()); assert.equal(rowAt(held.takes!.rows, 145).short, E);
+    assert.equal(rowAt(held.lanes[0]!.rows, 85).long, E); assert.ok(!src.ordersAbsent()); assert.equal(rowAt(held.takes!.rows, 145).short, E);
     // Stops alone: their lane draws nothing, is still captioned (`standalone`) and the note says why; everyone's stops stand.
     const stops = setting({ liq: false, takes: false, split: 'groups' });
     await show(src, stops);
     const g = frame(src, stops, true, held);
     assert.equal(g.right!.state, 'missing'); assert.equal(g.right!.missing(), 'profitable-orders'); assert.equal(g.right!.levels, null);
     assert.deepEqual(g.drew, { left: true, takes: false, right: false }); assert.ok(g.plan.standalone);
-    assert.deepEqual(g.plan.captions, ['Stops · Everyone', 'Stops · +PnL']);
-    assert.equal(rowAt(held.levels!.rows, 85).long, E);
+    assert.deepEqual(captionsOf(g.plan), ['Stops · Everyone', 'Stops · +PnL']);
+    assert.equal(rowAt(held.lanes[0]!.rows, 85).long, E);
   }
 });
 
 test('the profitable traders\' lane stands on its own: everyone\'s orders not there yet never hide it', async () => {
   const src = familyService({ [U.triggers]: { status: 503, body: null, retryAfter: 60 } }), s = setting({ liq: false, takes: false, split: 'groups' });
   await show(src, s);
-  const held: Held = { levels: null, takes: null, right: null }, f = frame(src, s, true, held);
+  const held = noStripeHeld(), f = frame(src, s, true, held);
   assert.notEqual(src.state, 'ready', 'everyone\'s stops not there');
   assert.deepEqual(f.drew, { left: false, takes: false, right: true });
-  assert.equal(rowAt(held.right!.rows, 85).long, P, 'the profitable traders\' stops');
+  assert.equal(rowAt(held.lanes[1]!.rows, 85).long, P, 'the profitable traders\' stops');
   assert.ok(f.plan.standalone);
 });
 
@@ -246,76 +256,51 @@ function withPlus<T>(run: () => T): T {
   try { return run(); } finally { plus().forget(); }
 }
 
-test('too narrow to split or on a compact map: the stripe keeps one lane, everyone\'s, beside the column\'s note; with the column off a desktop map keeps both lanes', async () => {
-  const state = { ...initialState(), show: { ...initialState().show, traded: false, profile: true }, liqLevels: setting({ split: 'groups' }) } as AppState;
-  const off = { ...state, liqLevels: { ...state.liqLevels, column: false } } as AppState;
-  const roomAt = (compact: boolean, paneW: number, st: AppState = state): boolean => { setCompactGutters(compact, paneW); return stripeSplitRoom(st); };
-  withPlus(() => {
-    try {
-      assert.equal(roomAt(false, 1400), true, 'a wide desktop: two lanes');
-      assert.equal(liqSplitDrawn(state), true, 'beside the split column');
-      assert.equal(roomAt(false, 600), false, 'too narrow');
-      assert.equal(roomAt(true, 400), false, 'a compact map');
-      // The column off: nothing falls back to one series there, and Liquidations | Stops draws its two lanes too.
-      assert.equal(roomAt(false, 1400, off), true, 'the column off, wide');
-      assert.equal(liqSplitDrawn(off), false, 'though no split column is drawn');
-      assert.equal(roomAt(false, 600, off), true, 'the column off, narrow: no column needs the room');
-      assert.equal(roomAt(true, 400, off), false, 'a compact map with the column off: one lane, as the phone draws it');
-    } finally { setCompactGutters(false, 2000); }
-  });
-  const src = familyService(), s = setting({ split: 'groups' }), held: Held = { levels: null, takes: null, right: null };
+test('a stripe with no room (a compact map) keeps one lane, everyone\'s; two groups have their lanes at any width, whatever the column does', async () => {
+  const src = familyService(), s = setting({ split: 'groups' }), held = noStripeHeld();
   await show(src, s);
   const f = frame(src, s, false, held);
-  assert.equal(f.plan.two, false); assert.equal(f.right, null); assert.deepEqual(f.plan.captions, ['Liq + stops · Everyone']);
-  assert.equal(rowAt(held.levels!.rows, 95).long, E, 'everyone\'s'); assert.equal(held.right, null, 'no right lane drawn');
-  assert.deepEqual(titles(stripeBoxLines(rowAt(held.levels!.rows, 95), 'both', 100, src.standing(), src.partStandings(), side => side === 'long', f.plan.whose[0])), ['Long liquidations and stops']);
+  assert.equal(f.right, null); assert.deepEqual(captionsOf(f.plan), ['Liq + stops · Everyone']);
+  assert.equal(rowAt(held.lanes[0]!.rows, 95).long, E, 'everyone\'s'); assert.equal(held.lanes.length, 1, 'no other lane drawn');
+  assert.deepEqual(titles(stripeBoxLines(rowAt(held.lanes[0]!.rows, 95), 'both', 100, src.standing(), src.partStandings(), side => side === 'long', f.plan.lanes[0]!.whose)), ['Long liquidations and stops']);
+  assert.equal(stripePlan(splitPair(s, true), 9).lanes.length, 2);
 });
 
 test('fixed levels paint and answer at the same source-bin prices at both zooms, and crossed lines disappear', async () => {
-  const src = familyService(), s = setting({ split: 'groups', fixed: true }), held: Held = { levels: null, takes: null, right: null };
+  const src = familyService(), s = setting({ split: 'groups', fixed: true }), held: Held = noStripeHeld();
   assert.equal(s.fixed, true);
   assert.equal(readLiqLevels({ fixed: 'yes' }).fixed, undefined);
   assert.equal(readLiqLevels({ ...s, fixed: false }).fixed, undefined);
   await show(src, s);
-  const pair = splitPair(s, true), plan = stripePlan(pair, true);
+  const pair = splitPair(s, true), plan = stripePlan(pair, 300);
   const draw = (view: View, fixed: boolean) => {
     const { ctx, rects } = recorder();
-    paintStripe(ctx, { src, pair, plan, x0: 100, pw: 400, ph: PH, view, colors: COLORS, held, fixed });
+    paintStripe(ctx, { src, plan, x0: 100, pw: 400, ph: PH, view, colors: COLORS, held, fixed });
     return rects.filter(r => r.h === 1.5).map(r => Math.round(view.pOf(r.y + r.h / 2, PH)));
   };
   assert.deepEqual(draw(VIEW, true), [85, 95, 115, 125, 85, 95, 115, 125]);
-  const old = held.levels!, wide = new View({ t0: 0, t1: 1, p0: 0, p1: 7000 });
+  const old = held.lanes[0]!, wide = new View({ t0: 0, t1: 1, p0: 0, p1: 7000 });
   assert.deepEqual(draw(wide, true), [85, 95, 115, 125, 85, 95, 115, 125]);
-  assert.equal(held.levels, old);
-  assert.equal(held.right?.fixed, true);
+  assert.equal(held.lanes[0], old);
+  assert.equal(held.lanes[1]?.fixed, true);
   assert.equal(held.takes?.fixed, false);
   const shown = (r: LiqRow) => old.heat(r.longLeft) > 0 || old.heat(r.shortLeft) > 0;
   assert.equal(stripeRowAt(old, VIEW, VIEW.yOf(95, PH), PH, 2, shown)?.p0, 90);
   assert.equal(stripeRowAt(old, VIEW, VIEW.yOf(91, PH), PH, 2, shown), null);
   assert.equal(stripeRowAt(old, wide, wide.yOf(95, PH), PH, 2, shown)?.p0, 90);
   assert.deepEqual(draw(wide, false), []);
-  assert.equal(held.levels?.fixed, false);
+  assert.equal(held.lanes[0]?.fixed, false);
   src.observe(60);
   assert.deepEqual(draw(VIEW, true), [115, 125, 115, 125]);
 });
 
-test('the map draws the stripe through its painter and takes only what it painted: the plan from the room for two lanes, the reading routed to the painted right lane first', () => {
-  const heat = fs.readFileSync('src/app/panes/heat-pane.ts', 'utf8'), stripe = fs.readFileSync('src/app/liq-stripe.ts', 'utf8');
-  assert.match(heat, /plan = stripePlan\(pair, stripeSplitRoom\(state\)\);\n    let note = stripeNote\(src, view, pair, plan\);/);
-  assert.match(heat, /export const stripeSplitRoom = \(state: AppState\): boolean => liqSplitDrawn\(state\) \|\| \(!COMPACT && !state\.liqLevels\.column\);/);
-  assert.match(heat, /#paintLiquidationLevels\(ctx: CanvasRenderingContext2D,[^\n]+\n[^\n]+\n[^\n]+\n    this\.#liqLanes = null; this\.#liqRightLane = null; this\.#liqNoteBox = null;/, 'neither lane answers the pointer before this frame draws it (another coin, a replay)');
-  assert.match(heat, /const painted = paintStripe\(ctx, \{ src, plan, pair, x0: this\.#liqStripeLeft\(pw\), pw, ph, view: v, colors: p, held: this\.#liqHeld, fixed: state\.liqLevels\.fixed, takesInColumn: !state\.takesLane && this\.#takesInColumn\(state\) \}\);/);
-  assert.match(heat, /this\.#liqLanes = painted\.lanes; this\.#liqRightLane = painted\.right;\n        if \(painted\.captions\) this\.#placeLiqCaptions\(ctx, painted\.captions, pw\);/);
-  // The take profits' caption and a lane that is only out of date come from the painter (liq-stripe.ts), and the corner tools end left of the lanes.
-  assert.match(stripe, /\.\.\.\(left\?\.takes \? \[\{ lane: left\.takes, words: t\('Take profits'\), dashed: true, old: src\.takesOutOfDate\(\) \}\] : \[\]\),/);
+test('the map draws the stripe through its painter and takes only what it painted, and the reading comes from the lane painted under the pointer', () => {
+  const heat = fs.readFileSync('src/app/panes/heat-pane.ts', 'utf8');
+  assert.match(heat, /stripeLanesOf\(state, view, COMPACT \? 0 : pw - x0\);[\s\S]{0,400}?let note = stripeNote\(src, view, pair, plan, phone\);/);
+  assert.match(heat, /this\.#liqLanes = null; this\.#liqNoteBox = null;\n    const ask = liveAsk/, 'no lane answers the pointer before this frame draws it (another coin, a replay)');
+  assert.match(heat, /this\.#liqLanes = painted;\n        if \(painted\.captions\) this\.#placeLiqCaptions\(ctx, painted\.captions, pw\);/);
   assert.match(heat, /if \(lanes\.length\) this\.#laneEdge = Math\.min\(\.\.\.lanes\.map\(l => l\.x0\), \.\.\.\(this\.#liqPinned \? \[\] : this\.#liqPlates \?\? \[\]\)\.map\(pl => pl\.x\)\);/, 'pinned plates (a phone) stand under the tools, so only the lanes move them');
-  assert.match(heat, /if \(replaying\(\)\) return \[\];\n    const held = this\.#liqHeld\.right;\n    if \(right && held && x >= right\.lane\.x0 && x < right\.lane\.x1\) return this\.#laneLines\(state, right\.set, held, y, ph, touch, right\.whose\);\n[^\n]*\n    const leftHeld = this\.#liqHeld\.levels;\n    if \(lanes\?\.set && leftHeld && x >= lanes\.levels\.x0 && x < lanes\.levels\.x1\) return this\.#laneLines\(state, lanes\.set, leftHeld, y, ph, touch, lanes\.whose\);\n    if \(!lanes \|\| src\.state !== 'ready'\) return \[\];/);
-  // +PnL | −PnL (2026-11-27): the levels' lane from the left column's own set where it is not the source, its rows kept by that set's key.
-  assert.match(stripe, /const rowsOf = own \? src : \{ key: \(\) => left\.key\(\), takesKey: \(\) => '', taken: \(\) => left\.taken\(\), takesTaken: \(\) => null \};/);
-  assert.match(heat, /inTakes \? lanes\.takesWhose : lanes\.whose, said\);/);
-  assert.match(heat, /return setBoxLines\(found, set, at > 0 \? at : this\.hub\.liqLevels\.lastPriceOf\(levels\), side => shown\(found, side\), whose\);/);
-  // The painter's right lane: from the right set, its rows kept by that set's key.
-  assert.match(stripe, /const rr = held\.right = laneRows\(\{ key: \(\) => right\.key\(\), takesKey: \(\) => '', taken: \(\) => right\.taken\(\), takesTaken: \(\) => null \}, 'levels', right\.levels,/);
+  assert.match(heat, /if \(!inTakes\) return setBoxLines\(found, set, price, side => shown\(found, side\), lane\.whose\);/);
 });
 
 // Sol's review of af817444..62a84ce3, round 1 (P3): a thin stripe gave lanes the painter skips (1 px at 9 and 10 px), captioned and answering
@@ -325,15 +310,15 @@ test('every lane the stripe gives can be painted: a sweep of 0 to 40 px with and
   for (let w = 0; w <= 40; w++) for (const takes of [true, false]) {
     const x0 = 100, right = 100 + w, s = splitLanes(x0, right, takes), u = stripeLanes(x0, right, takes), name = `${w} px ${takes ? 'with' : 'without'} take profits`;
     if (w >= 2 * LANE_MIN_W + 2) {
-      for (const l of [s.takes, s.left, s.right]) assert.ok(ok(l, x0, right), `${name}: split ${JSON.stringify(s)}`);
-      assert.ok(s.right && s.left.x1 + 2 <= s.right.x0 && (!s.takes || s.takes.x1 + 2 <= s.left.x0), `${name}: in order, 2 px apart`);
-    } else assert.deepEqual([s.takes, s.right], [null, null], `${name}: one lane where two cannot be painted`);
+      for (const l of [s.takes, ...s.lanes]) assert.ok(ok(l, x0, right), `${name}: split ${JSON.stringify(s)}`);
+      assert.ok(s.lanes[1] && s.lanes[0]!.x1 + 2 <= s.lanes[1].x0 && (!s.takes || s.takes.x1 + 2 <= s.lanes[0]!.x0), `${name}: in order, 2 px apart`);
+    } else assert.deepEqual([s.takes, s.lanes.length], [null, 1], `${name}: one lane where two cannot be painted`);
     if (w >= LANE_MIN_W) for (const l of [u.takes, u.levels]) assert.ok(ok(l, x0, right), `${name}: unsplit ${JSON.stringify(u)}`);
   }
   // The widths that broke: 9 px drops the take profits' lane, 10 px narrows it, the two lanes of levels always paintable.
-  assert.deepEqual(splitLanes(391, 400, true), { takes: null, left: { x0: 391, x1: 394 }, right: { x0: 396, x1: 400 } });
-  assert.deepEqual(splitLanes(390, 400, true), { takes: { x0: 390, x1: 392 }, left: { x0: 394, x1: 396 }, right: { x0: 398, x1: 400 } });
-  assert.deepEqual(splitLanes(100, 400, true), { takes: { x0: 100, x1: 190 }, left: { x0: 192, x1: 295 }, right: { x0: 297, x1: 400 } }, 'a wide stripe as before');
+  assert.deepEqual(splitLanes(391, 400, true), { takes: null, lanes: [{ x0: 391, x1: 394 }, { x0: 396, x1: 400 }] });
+  assert.deepEqual(splitLanes(390, 400, true), { takes: { x0: 390, x1: 392 }, lanes: [{ x0: 394, x1: 396 }, { x0: 398, x1: 400 }] });
+  assert.deepEqual(splitLanes(100, 400, true), { takes: { x0: 100, x1: 190 }, lanes: [{ x0: 192, x1: 295 }, { x0: 297, x1: 400 }] }, 'a wide stripe as before');
 });
 
 test('the painter at 9, 10, 11 and more px: every lane it reports (the hover lanes) was painted and is paintable, and only those are captioned, in both splits', async () => {
@@ -342,10 +327,10 @@ test('the painter at 9, 10, 11 and more px: every lane it reports (the hover lan
     const s = setting({ split });
     await show(src, s);
     for (const w of [9, 10, 11, 12, 30, 300]) {
-      const held: Held = { levels: null, takes: null, right: null }, f = frame(src, s, true, held, 400 - w, 400), p = f.painted!, name = `${split} ${w} px`;
-      assert.ok(p && p.lanes && p.right, `${name}: both lanes of levels painted`);
-      assert.equal(!!p.lanes.takes, w >= 10, `${name}: the take profits' lane from 10 px`);
-      const lanes = [p.lanes.levels, p.lanes.takes, p.right.lane].filter((l): l is Lane => !!l);
+      const held = noStripeHeld(), f = frame(src, s, true, held, 400 - w, 400), p = f.painted!, name = `${split} ${w} px`;
+      assert.ok(p && p.left && p.right, `${name}: both lanes of levels painted`);
+      assert.equal(!!p.takes, w >= 10, `${name}: the take profits' lane from 10 px`);
+      const lanes = [p.left!.lane, p.takes?.lane, p.right!.lane].filter((l): l is Lane => !!l);
       for (const l of lanes) {
         assert.ok(l.x1 - l.x0 >= LANE_MIN_W, `${name}: ${JSON.stringify(l)} paintable`);
         assert.ok(f.spans.some(sp => sp.x0 >= l.x0 && sp.x1 <= l.x1 && sp.x1 > sp.x0), `${name}: ${JSON.stringify(l)} painted`);
@@ -361,13 +346,13 @@ test('the painter at 9, 10, 11 and more px: every lane it reports (the hover lan
 test('a lane with nothing to paint has no caption and answers no pointer: the profitable traders\' lane without their stops, everyone\'s lane without theirs', async () => {
   const absent = familyService({ [U.triggersGroups]: { status: 404, body: null } }), stops = setting({ liq: false, takes: false, split: 'groups' });
   await show(absent, stops);
-  const a = frame(absent, stops, true, { levels: null, takes: null, right: null });
-  assert.ok(a.painted?.lanes && !a.painted.right, 'only everyone\'s stops painted');
+  const a = frame(absent, stops, true, noStripeHeld());
+  assert.ok(a.painted?.left && !a.painted.right, 'only everyone\'s stops painted');
   assert.deepEqual(a.painted.captions!.map(c => c.words), ['Stops · Everyone']);
   const busy = familyService({ [U.triggers]: { status: 503, body: null, retryAfter: 60 } });
   await show(busy, stops);
-  const b = frame(busy, stops, true, { levels: null, takes: null, right: null });
-  assert.ok(b.painted && !b.painted.lanes && b.painted.right, 'only the profitable traders\' stops painted');
+  const b = frame(busy, stops, true, noStripeHeld());
+  assert.ok(b.painted && !b.painted.left && b.painted.right, 'only the profitable traders\' stops painted');
   assert.deepEqual(b.painted.captions!.map(c => c.words), ['Stops · +PnL']);
 });
 
@@ -385,13 +370,13 @@ function noteBefore(src: LiqLevelsSource, view: LiqView, pair: LiqPair | null, t
   const note = src.levels && src.state === 'ready' ? liqNote(said, both ?? view, src.levels.asOf) : liqWhy(src, src.asOfs().liq) || 'Liquidation levels are loading.';
   return two && pair?.split === 'groups' && src.right?.ordersAbsent() ? `${note} · ${ordersAbsent('profitable')}` : note;
 }
-const noteOf = (src: LiqLevelsSource, s: LiqLevelSettings, drawn = true): string => stripeNote(src, effectiveView(s, true), splitPair(s, true), stripePlan(splitPair(s, true), drawn));
+const noteOf = (src: LiqLevelsSource, s: LiqLevelSettings, drawn = true): string => stripeNote(src, effectiveView(s, true), splitPair(s, true), stripePlan(splitPair(s, true), drawn ? 300 : 0));
 
 test('beside the two group lanes the note says the profitable traders\' own times, named, wherever they are not what everyone\'s part says', async () => {
   // Their orders four hours old, everyone's current: their stops still drawn, and their age said.
   const old = familyService({ [U.triggersGroups]: ordersOf(4 * HOUR) }), s = setting({ split: 'groups' });
   await show(old, s);
-  assert.ok(frame(old, s, true, { levels: null, takes: null, right: null }).painted?.right, 'their lane still draws');
+  assert.ok(frame(old, s, true, noStripeHeld()).painted?.right, 'their lane still draws');
   assert.equal(noteOf(old, s), `${liqNote(old, effectiveView(s, true), AS_OF)} · +PnL traders: Stops out of date: no newer order file yet · +PnL traders: stops as of ${clock(AS_OF - 4 * HOUR)}`);
   // Stops alone, theirs an hour behind (not old by the three-hour rule, but not the time everyone's part says).
   const behind = familyService({ [U.triggersGroups]: ordersOf(HOUR) }), stops = setting({ liq: false, takes: false, split: 'groups' });
@@ -433,7 +418,7 @@ test('the note is what it was wherever both groups\' times agree and in every ot
   for (const [n, src] of services.entries()) for (const v of views) for (const [lv, drawn] of modes) {
     const s = setting({ ...v, ...lv }), pair = splitPair(s, true), name = `${n} ${JSON.stringify(s)} ${drawn}`;
     await show(src, s);
-    assert.equal(noteOf(src, s, drawn), noteBefore(src, effectiveView(s, true), pair, stripePlan(pair, drawn).two), name);
+    assert.equal(noteOf(src, s, drawn), noteBefore(src, effectiveView(s, true), pair, stripePlan(pair, drawn ? 300 : 0).lanes.length > 1), name);
   }
   // Two group lanes, both families on the same snapshot and nothing missing: the same words as before.
   const same = familyService();

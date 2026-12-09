@@ -1,4 +1,4 @@
-import type { CandleRow, OiBar } from '../store.ts';
+import type { CandleRow, OiBar } from '../types.ts';
 import type { NlnsCandle } from '../delta/nlns.ts';
 import { heldOiAt, type OiPart } from '../oi-change.ts';
 

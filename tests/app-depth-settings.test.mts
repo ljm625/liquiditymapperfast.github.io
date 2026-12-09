@@ -1,15 +1,73 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DEPTH_DEFAULT, LENS_KINDS, LENS_MAX, MAX_BANDS, PRESET_BANDS, bandEditText, bandText, bandsOf, cleanBands, parseBands, readDepthSettings, watchedBand } from '../src/app/depth-settings.ts';
+import { DEPTH_DEFAULT, LENS_KINDS, LENS_MAX, LIQ_DEFAULT, MAX_BANDS, PRESET_BANDS, SOURCE_PRESETS, bandEditText, bandText, bandsOf, cleanBands, parseBands, presetMenu, presetReadable, readDepthSettings, watchedBand, type DepthPreset } from '../src/app/depth-settings.ts';
 
 test('the default is five doubling bands from ±0.31 % to ±5 %, drawn in full on a linear scale with the table', () => {
   const s = readDepthSettings(undefined);
   assert.deepEqual(s, DEPTH_DEFAULT);
+  assert.deepEqual(readDepthSettings(undefined, 'book'), DEPTH_DEFAULT);
   assert.deepEqual(bandsOf(s).map(bandText), ['0.31', '0.63', '1.25', '2.5', '5']);
   assert.deepEqual(PRESET_BANDS.near.map(bandText), ['0.13', '0.25', '0.5', '1', '2']);
   assert.deepEqual(PRESET_BANDS.wide.map(bandText), ['1.25', '2.5', '5', '10', '20']);
-  for (const bands of Object.values(PRESET_BANDS)) for (let i = 1; i < bands.length; i++) assert.ok(Math.abs(bands[i]! / bands[i - 1]! - 2) < 1e-12, 'each band doubles the last');
+  for (const preset of SOURCE_PRESETS.book) if (preset !== 'custom') {
+    const bands = PRESET_BANDS[preset];
+    for (let i = 1; i < bands.length; i++) assert.ok(Math.abs(bands[i]! / bands[i - 1]! - 2) < 1e-12, `${preset}: each band doubles the last`);
+  }
   assert.equal(watchedBand(s), 4, 'nothing brought forward: the widest is watched');
+});
+
+test('the liquidation levels open on Standard, Karl\'s ±1, 5, 10, 15, 20, 25 %, and every preset of theirs has six bands within the history\'s ±25 %', () => {
+  const s = readDepthSettings(undefined, 'liq');
+  assert.deepEqual(s, LIQ_DEFAULT);
+  assert.equal(s.preset, 'standard');
+  assert.deepEqual(bandsOf(s).map(bandText), ['1', '5', '10', '15', '20', '25']);
+  assert.deepEqual(s.custom, [...PRESET_BANDS.standard], 'Custom starts from the bands drawn');
+  assert.equal(watchedBand(s), 5, 'the sixth band, ±25 %, is the widest');
+  assert.deepEqual(PRESET_BANDS.narrow.map(bandText), ['1', '1.5', '2', '3', '4', '5']);
+  assert.deepEqual(PRESET_BANDS.medium.map(bandText), ['1', '2', '3', '5', '7.5', '10']);
+  assert.deepEqual(PRESET_BANDS.log.map(bandText), ['1.25', '2.5', '5', '10', '20', '25']);
+  for (const preset of SOURCE_PRESETS.liq) if (preset !== 'custom') {
+    const bands = PRESET_BANDS[preset];
+    assert.equal(bands.length, MAX_BANDS, `${preset} uses all six bands`);
+    assert.deepEqual(cleanBands([...bands]), [...bands], `${preset}: ascending, without repeats, within the limits`);
+    assert.ok(bands[bands.length - 1]! <= 0.25 + 1e-12, `${preset} stays within the recorded ±25 %`);
+    assert.equal(SOURCE_PRESETS.book.includes(preset), false, `${preset} is not the order book's`);
+  }
+  assert.equal(readDepthSettings({ preset: 'standard', focus: 5 }, 'liq').focus, 5, 'the sixth band can be brought forward');
+});
+
+test('each source reads its own presets: a returning visitor\'s Wide stays Wide on the levels, and a preset of the levels is no preset of the order book', () => {
+  // Every save since 2026-11-05 wrote the levels' bands down, Wide unless another was picked: read as it is (no revision of the defaults).
+  const kept = readDepthSettings({ preset: 'wide', focus: 4, custom: [0.01, 0.025, 0.05, 0.1, 0.2] }, 'liq');
+  assert.deepEqual([kept.preset, kept.focus, kept.custom], ['wide', 4, [0.01, 0.025, 0.05, 0.1, 0.2]]);
+  for (const legacy of ['near', 'balanced', 'wide'] as const) assert.equal(readDepthSettings({ preset: legacy }, 'liq').preset, legacy);
+  for (const own of ['narrow', 'medium', 'standard', 'log', 'custom'] as const) assert.equal(readDepthSettings({ preset: own }, 'liq').preset, own);
+  assert.equal(readDepthSettings({ preset: 'huge' }, 'liq').preset, 'standard', 'one it does not know: the levels\' default');
+  // The order book never offered the levels' presets: one in its save (a layout written by hand) reads as the book's default, and so does the focus.
+  for (const liq of ['narrow', 'medium', 'standard', 'log'] as const) {
+    const read = readDepthSettings({ preset: liq, focus: 5 }, 'book');
+    assert.deepEqual([read.preset, read.focus], ['balanced', null], liq);
+  }
+  assert.equal(presetReadable('book', 'wide'), true);
+  assert.equal(presetReadable('book', 'log'), false);
+  assert.equal(presetReadable('liq', 'wide'), true);
+  assert.equal(presetReadable('liq', 'nope'), false);
+});
+
+test('each source\'s Bands menu: its own presets by reach, then Custom; a levels preset from before 2026-12-03 listed by reach while it is chosen', () => {
+  assert.deepEqual(presetMenu('book', 'balanced'), ['near', 'balanced', 'wide', 'custom']);
+  assert.deepEqual(presetMenu('book', 'custom'), ['near', 'balanced', 'wide', 'custom']);
+  assert.deepEqual(presetMenu('book', 'standard'), ['near', 'balanced', 'wide', 'custom'], 'never a levels preset in the book\'s menu');
+  assert.deepEqual(presetMenu('liq', 'standard'), ['narrow', 'medium', 'standard', 'log', 'custom']);
+  assert.deepEqual(presetMenu('liq', 'custom'), ['narrow', 'medium', 'standard', 'log', 'custom']);
+  assert.deepEqual(presetMenu('liq', 'wide'), ['narrow', 'medium', 'wide', 'standard', 'log', 'custom'], 'Wide (±20 %) after Medium (±10 %)');
+  assert.deepEqual(presetMenu('liq', 'balanced'), ['narrow', 'balanced', 'medium', 'standard', 'log', 'custom'], 'Balanced (±5 %) after Narrow (±5 %)');
+  assert.deepEqual(presetMenu('liq', 'near'), ['near', 'narrow', 'medium', 'standard', 'log', 'custom']);
+  const reach = (p: DepthPreset): number => p === 'custom' ? Infinity : PRESET_BANDS[p][PRESET_BANDS[p].length - 1]!;
+  for (const source of ['book', 'liq'] as const) for (const current of [...SOURCE_PRESETS[source], 'near', 'balanced', 'wide'] as const) {
+    const menu = presetMenu(source, current);
+    for (let i = 1; i < menu.length; i++) assert.ok(reach(menu[i]!) >= reach(menu[i - 1]!), `${source} ${current}: by reach, ${menu.join(', ')}`);
+  }
 });
 
 test('a save or a layout from anywhere: every field checked, anything else its default', () => {
@@ -63,5 +121,6 @@ test('the lens: on by default with the Log curve at 0.1 (an older save, without 
   assert.deepEqual([bad.lens, bad.lensKind, bad.lensStrength], [true, 'log', 0.1]);
   assert.equal(readDepthSettings({ lensStrength: -0.1 }).lensStrength, 0.1);
   assert.equal(readDepthSettings({ lensStrength: Number.NaN }).lensStrength, 0.1);
-  assert.equal(readDepthSettings({ lens: false }, { ...DEPTH_DEFAULT, lens: true }).lens, false);
+  assert.equal(readDepthSettings({ lens: false }, 'book', { ...DEPTH_DEFAULT, lens: true }).lens, false);
+  assert.equal(readDepthSettings({}, 'liq', { ...LIQ_DEFAULT, lens: false }).lens, false, 'a fallback of its own');
 });

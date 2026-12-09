@@ -211,3 +211,30 @@ test('an empty older read is asked again three times a key, however the view mov
   }
   assert.equal(again, 0, 'a view that stays asks nothing more');
 });
+
+test('a deeper zoom while an older OI read is in flight chains immediately when it finishes, and onHistory clears stale older state', async () => {
+  const r = await rig(), now = Date.now();
+  const whole = r.hub.loadOi(); await turn(); r.answer(); await whole;
+
+  // Start an older read back to -800m; while it is in flight, zoom out further to -1200m.
+  r.hub.oiReach(now - 800 * MIN); await settle();
+  const firstPending = r.source.asked.splice(0);
+  assert.equal(firstPending.length, 2, 'first older read in flight');
+  r.hub.oiReach(now - 1200 * MIN);
+  // Resolve the first older read: the queued -1200m read must chain immediately without waiting another settle cycle.
+  for (const q of firstPending) q.resolve(bars(q.id, q.from, q.to));
+  await turn(); await turn();
+  const chained = r.answer();
+  assert.equal(chained.length, 2, 'deeper zoom chained immediately');
+  assert.ok(chained.every(q => q.from === (Math.floor((now - 1200 * MIN) / MIN) - 1) * MIN), 'chained read covers the deeper window');
+  await turn();
+  assert.ok(r.first().every(t => t <= now - 1190 * MIN));
+
+  // Background history arriving resets older/empty cache so a fresh reach re-reads newly imported history.
+  r.source.handlers?.onHistory?.(false);
+  await turn();
+  r.answer();
+  await turn();
+  r.hub.oiReach(now - 900 * MIN); await settle();
+  assert.equal(r.answer().length, 2, 'onHistory cleared stale older cache so oiReach re-reads full history');
+});

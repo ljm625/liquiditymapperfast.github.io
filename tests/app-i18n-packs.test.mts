@@ -12,9 +12,12 @@ const packsDir = path.join(appRoot, 'i18n');
  * Files that carry the page's words: everything but the guide's long text, the language machinery, workers and brand tables, and the scripts'
  * language (`script/lang/`: its words are the language's own, `Math` or `Invalid Date`, which scripts read as code; what a person reads of it
  * goes through `script/messages.ts`), the tools offered to agents in the browser (`agent/`: English for agents, like the published reference),
- * and the frame-rate panel's report for an AI assistant (`fps/report.ts`, English for the same reason).
+ * the frame-rate panel's report for an AI assistant (`fps/report.ts`, English for the same reason), the Run locally prompt and its commands
+ * (`run-local/prompt.ts`, English for an assistant to follow, with a line asking it to answer in the page's language), and the standalone
+ * heatmap WebGL2 core (`heatmap/gl.ts`: its diagnostic errors are caught by `canvas.ts` and logged to `console.info`, never shown to the user),
+ * and the columns and README of the data downloads (`data/csv.ts`: files read the same in every language).
  */
-const SKIPPED = /^(format\.ts|guide\/|venues\.ts|i18n|boot\.ts|worker\/|wire\.ts|watermark\.ts|theme\.ts$|browser\/feeds|script\/lang\/|agent\/|fps\/report\.ts)/;
+const SKIPPED = /^(format\.ts|guide\/|venues\.ts|i18n|boot\.ts|worker\/|wire\.ts|watermark\.ts|theme\.ts$|browser\/feeds|script\/lang\/|agent\/|fps\/report\.ts|run-local\/prompt\.ts|ai-connect\/prompt\.ts|heatmap\/gl\.ts$|data\/csv\.ts)/;
 
 /** Every English text the page asks to have translated (the calls to t() and tn() in the source, the guide's own chrome included). */
 const keysInPage = (): Set<string> => new Set(keysInSource().keys());
@@ -123,9 +126,11 @@ function untranslated(): string[] {
 
 /** Words that are deliberately the same in every language: names, abbreviations, the status words a server sends and code reads. */
 const ALLOWED = new Set<string>();
+/** Files that hold only such names: the trader groups' nicknames, HyperTracker's own, the same in every language. */
+const NAME_FILES = ['trader-names.ts:'];
 
 test('no text a person reads is left outside t() (add a new sentence to the page the way the others are: t(\'...\'))', () => {
-  const left = untranslated().filter(line => !ALLOWED.has(line));
+  const left = untranslated().filter(line => !ALLOWED.has(line) && !NAME_FILES.some(file => line.startsWith(file)));
   assert.deepEqual(left, []);
 });
 

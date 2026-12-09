@@ -1,4 +1,4 @@
-import { isBestFirst, markBestFirst } from '../core/sorted-levels.mts';
+import { isBestFirst, markBestFirst, mergeBestFirst } from '../core/sorted-levels.mts';
 import { arrayValue, type AdapterOptions, type BookSessionFlags, type DepthSessionIdentity, type DepthSessionMessageOptions, type DepthSessionResult } from './common.mts';
 import type { DepthSnapshot, DepthDelta, PriceAmount } from '../domain/contracts.ts';
 export type PublicDepthUpdate = (DepthSnapshot | DepthDelta) & { sequenceReset?: boolean; continuity?: string; previousSequence?: number | string; };
@@ -24,6 +24,9 @@ function compareSequence(left: unknown, right: unknown) {
   } catch { return String(left) < String(right) ? -1 : String(left) > String(right) ? 1 : 0; }
 }
 
+const priceOfLevel = (level: PriceAmount): number => level.price;
+const frozenLevel = (price: number, amount: number): PriceAmount => Object.freeze({ price, amount });
+
 /**
  * Apply update rows (amount 0 deletes) to a book that is already sorted best-first and cap it at `depth` levels.
  * Updates are merged into the sorted array and untouched levels keep their objects: books of 1,000-2,000 levels see dozens
@@ -48,15 +51,8 @@ export function applyRows(rows: PriceAmount[] | null | undefined, existing: read
     const sorted = [...rebuilt].sort((a, b) => descending ? b[0] - a[0] : a[0] - b[0]).map(([price, amount]) => Object.freeze({ price, amount }));
     return markBestFirst(sorted.length > limit ? sorted.slice(0, limit) : sorted, descending);
   }
-  // Edit a copy of the sorted array by binary search and splice: the cost follows the updates, not the 2,000-level book.
-  const out = base.slice();
-  for (const [price, amount] of updates) {
-    let lo = 0, hi = out.length;
-    while (lo < hi) { const mid = (lo + hi) >>> 1; if (descending ? out[mid]!.price > price : out[mid]!.price < price) lo = mid + 1; else hi = mid; }
-    const hit = lo < out.length && out[lo]!.price === price;
-    if (amount > 0) { const level = Object.freeze({ price, amount }); if (hit) out[lo] = level; else out.splice(lo, 0, level); } else if (hit) out.splice(lo, 1);
-  }
-  if (out.length > limit) out.length = limit;
+  // Binary search and copy into one array of the final length: the cost follows the updates, not the 2,000-level book.
+  const out = mergeBestFirst(base, updates, descending, priceOfLevel, frozenLevel, limit);
   return markBestFirst(out, descending);
 }
 

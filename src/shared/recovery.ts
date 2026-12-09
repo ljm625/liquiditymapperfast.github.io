@@ -17,6 +17,7 @@
 import type { CoinVenue, Listing } from './coins.ts';
 import { complement, type CoverGap, type SeamTrade } from './coverage.ts';
 import { OrderBuilder, type MarketOrder } from './orders.ts';
+import { BINANCE_ROUTES, SPOT_REST, onRoute } from './binance-routes.ts';
 
 const HOUR = 3_600_000, MINUTE = 60_000;
 
@@ -173,9 +174,28 @@ const REQUEST_MS = 10_000;
 
 /** A venue's answer: its status and parsed body (null when it was not JSON). Rejects when the request did not complete. */
 export type HistoryFetch = (request: PageRequest, signal: AbortSignal) => Promise<{ ok: boolean; status: number; body: unknown }>;
+/**
+ * The browser's fetch. Binance spot's pages are asked by its REST route (shared/binance-routes.ts), as the page's other spot reads are: of
+ * its market-data host where api.binance.com refuses the visitor. A 451 still reaches the caller as an answer where the route stays.
+ */
 export const webHistoryFetch: HistoryFetch = async (request, signal) => {
-  const response = await fetch(request.url, { ...request.init, signal, cache: 'no-store' });
-  return { ok: response.ok, status: response.status, body: await response.json().catch(() => null) };
+  const once = async (url: string): Promise<{ ok: boolean; status: number; body: unknown }> => {
+    const response = await fetch(url, { ...request.init, signal, cache: 'no-store' });
+    return { ok: response.ok, status: response.status, body: await response.json().catch(() => null) };
+  };
+  if (!request.url.startsWith(`${SPOT_REST.usual}/`)) return once(request.url);
+  const path = request.url.slice(SPOT_REST.usual.length);
+  try {
+    return await onRoute(BINANCE_ROUTES.spotRest, async host => {
+      const answer = await once(`${SPOT_REST[host]}${path}`);
+      if (answer.status === 451) throw Object.assign(new Error('HTTP 451'), { status: 451, answer });
+      return answer;
+    });
+  } catch (error) {
+    const answer = error !== null && typeof error === 'object' ? (error as { answer?: { ok: boolean; status: number; body: unknown } }).answer : undefined;
+    if (answer) return answer;
+    throw error;
+  }
 };
 
 export interface RecoveryRun {

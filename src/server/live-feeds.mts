@@ -2334,9 +2334,12 @@ export class LiveFeedManager {
         this.#fail(feed.id, new Error(`transport ${current.reason}`), feed.socket);
         return;
       }
+      // A subscription that delivered nothing for transportIdleMs is a socket that went silent (a network outage the socket did not notice:
+      // a venue with neither a heartbeat frame nor a server heartbeat, Coinbase or Kraken, observes itself at every beat and never times out). It is
+      // closed and opened again like any failed feed. Retired for good, as it was until 2026-12-05, a 20-minute outage on 2026-12-04 left
+      // Coinbase's book out of the recording for the next day with nothing to reopen it (feeds 29 of 30 specs, watched only for none).
       if (this.transportIdleMs > 0 && feed.subscriptionKey && this.transportBudget.idleSubscriptions(feed.spec.venue, this.transportIdleMs).includes(String(feed.subscriptionKey))) {
-        this.#setStatus(feed.id, { state: 'stopped', lastError: 'idle transport retired', nextRetryAt: null });
-        this.#retireFeed(feed.id);
+        this.#fail(feed.id, new Error('transport idle'), feed.socket);
         return;
       }
       // Nothing awaits a timer's promise: a failed send fails the feed here, and a retired configuration ends the beat quietly.

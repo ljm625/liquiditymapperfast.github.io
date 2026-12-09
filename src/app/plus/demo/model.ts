@@ -8,6 +8,13 @@
 import { BANDS, HH, LIQ, PMAX, PMIN, ROW0, ROW_STEP, ROWS, SNAP_HH, SNAPS, STOP, TP, bandIndex, priceAt, type DemoData } from './data.ts';
 import type { DemoLevels } from './store.ts';
 
+/**
+ * What the chart shows beside the levels, under the tiers alone (scenes.ts `TIERS_SCENES`): the column as always (`one`), the column split
+ * into the +PnL traders beside the −PnL traders on one dollar scale (`pair`), or the +PnL positions over the trace and their 6-hour blocks in the
+ * strip under it (`positions`).
+ */
+export type DemoView = 'one' | 'pair' | 'positions';
+
 /** How much of each layer is drawn, 0 to 1 (between two choices while the chart moves from one to the other). */
 export interface Weights {
   liq: number; stop: number; tp: number;
@@ -85,6 +92,29 @@ export function levelsAt(d: DemoData, bk: readonly Bucket[], end: number, w: Wei
   for (let b = pb; b < n; b++) cumMax = Math.max(cumMax, cU[b]!, tU[b]!);
   for (let b = pb; b >= 0; b--) cumMax = Math.max(cumMax, cD[b]!, tD[b]!);
   out.pb = pb; out.price = P; out.levelMax = levelMax; out.levelRef = levelRef; out.cumMax = cumMax;
+  return out;
+}
+
+/**
+ * The −PnL traders' levels: everyone's (`all`) less the +PnL traders' (`pnl`), bucket by bucket, as the page works them out from the two files
+ * of one snapshot (liq-levels.ts `subtractLevels`), with their running totals out from the price and the figures `levelsAt` gives, for the
+ * choice `w` (take profits never in the curve). Into `out`.
+ */
+export function lessLevels(all: Levels, pnl: Levels, w: Weights, out: Levels): Levels {
+  const n = all.lS.length, pb = all.pb;
+  for (const k of ['lS', 'lL', 'sS', 'sL', 'tL', 'tS'] as const) for (let b = 0; b < n; b++) out[k][b] = Math.max(0, all[k][b]! - pnl[k][b]!);
+  const { lS, lL, sS, sL, tL, tS, cU, cD, tU, tD } = out;
+  let levelMax = 1, levelRef = 1;
+  for (let b = 0; b < n; b++) {
+    levelMax = Math.max(levelMax, w.liq * lS[b]! + w.stop * sS[b]!, w.liq * lL[b]! + w.stop * sL[b]!, w.tp * tL[b]!, w.tp * tS[b]!);
+    levelRef = Math.max(levelRef, lS[b]!, lL[b]!, sS[b]!, sL[b]!, tL[b]!, tS[b]!);
+  }
+  cU.fill(0); cD.fill(0); tU.fill(0); tD.fill(0);
+  let run = 0, cumMax = 1;
+  for (let b = pb; b < n; b++) { run += w.liq * lS[b]! + w.stop * sS[b]!; cU[b] = run; cumMax = Math.max(cumMax, run); }
+  run = 0;
+  for (let b = pb; b >= 0; b--) { run += w.liq * lL[b]! + w.stop * sL[b]!; cD[b] = run; cumMax = Math.max(cumMax, run); }
+  out.pb = pb; out.price = all.price; out.levelMax = levelMax; out.levelRef = levelRef; out.cumMax = cumMax;
   return out;
 }
 

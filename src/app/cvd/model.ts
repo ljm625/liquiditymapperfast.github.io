@@ -31,6 +31,11 @@ export interface LaneLine extends LaneFigures {
   coins?: LaneFigures;
   /** Nothing traded in the last five completed minutes. */
   quiet: boolean;
+  /**
+   * A size line in coins: how many of its bars in the window have no price yet, which it passes over (the line breaks there and goes on from
+   * where it stood), so where it ends is a sum short of them: its net over the window is not known (a dash, as its figures are: review 2026-11-27).
+   */
+  unpriced?: number;
 }
 /** `gross` is the ranking's dollars; `coins` its coins (its lanes' added up), on a model built with `coins`. */
 export interface FamilyRow { key: string; rank: number; share: number; gross: number; quiet: boolean; lanes: LaneLine[]; coins?: { gross: number } }

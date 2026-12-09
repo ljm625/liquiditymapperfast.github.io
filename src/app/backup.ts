@@ -37,9 +37,10 @@ export const MAX_BACKUP_CHARS = 6_000_000;
 export const RESTORED_KEY = 'hlm-restored-at';
 /**
  * Keys that belong to this browser and never travel: when this browser opened each coin's recordings, by which it deletes the old ones
- * (coin.ts `keepCoinRecordings`; another browser's dates would delete recordings made here), and the restore's own mark.
+ * (coin.ts `keepCoinRecordings`; another browser's dates would delete recordings made here), whether the person's AI
+ * may use the membership of this one (ai-connect/member.ts), and the restore's own mark.
  */
-const LOCAL_ONLY: readonly string[] = ['lmf.coins.opened', RESTORED_KEY];
+const LOCAL_ONLY: readonly string[] = ['lmf.coins.opened', 'lmf.ai.member', RESTORED_KEY];
 /** A key a backup holds and a restore replaces: one of the page's own (`ownKey`) that is not this browser's alone. */
 export const backedKey = (key: string): boolean => ownKey(key) && !LOCAL_ONLY.includes(key);
 

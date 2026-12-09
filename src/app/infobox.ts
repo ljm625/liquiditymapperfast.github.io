@@ -108,7 +108,7 @@ const fontOf = (bold: boolean, kind: InfoKind): string => `${bold ? '600 ' : ''}
 
 /** The theme's edge and shadow tones for a palette, worked out once. */
 const chromes = new WeakMap<Palette, Chrome>();
-const chromeOf = (p: Palette): Chrome => { let c = chromes.get(p); if (!c) { c = chromeFor(p); chromes.set(p, c); } return c; };
+export const chromeOf = (p: Palette): Chrome => { let c = chromes.get(p); if (!c) { c = chromeFor(p); chromes.set(p, c); } return c; };
 
 export interface InfoOptions {
   /** How far the box stands off the pointer sideways, where something under it (a bubble) is wider than the usual 14 px. */
@@ -123,6 +123,8 @@ export interface InfoOptions {
   at?: { x: number; y: number };
   /** How wide a wrapped line may run (`INFO.wrapAt` by default), as the caller measured the box with. */
   wrapAt?: number;
+  /** The box is at least this wide (a drawer under it, `heatmap/rest-card.ts`, makes it as wide as itself). */
+  minW?: number;
 }
 
 /** Where a box was drawn, in the canvas's own coordinates (what a tap on it is checked against). */
@@ -141,8 +143,8 @@ export function paintInfoBox(ctx: CanvasRenderingContext2D, lines: readonly Info
   if (!lines.length) return null;
   const pick = options.pick ?? ((c: InfoColor): string => c === 'above' ? p.ask : c === 'below' ? p.bid : c === 'buy' ? p.candleUp : c === 'sell' ? p.candleDown : c === 'muted' ? p.muted : p.text);
   ctx.save(); ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
-  const { rows, width: w, height: h } = layoutInfo((text, bold, kind) => { ctx.font = fontOf(bold, kind); return ctx.measureText(text).width; }, lines, options.wrapAt);
-  const { pad, lineH } = INFO;
+  const { rows, width, height: h } = layoutInfo((text, bold, kind) => { ctx.font = fontOf(bold, kind); return ctx.measureText(text).width; }, lines, options.wrapAt);
+  const w = Math.max(width, options.minW ?? 0), { pad, lineH } = INFO;
   const gap = options.gap ?? 14;
   let bx = options.at ? options.at.x : x + gap; if (!options.at && bx + w > bounds.x1) bx = x - gap - w;
   bx = Math.max(bounds.x0 + 2, Math.min(bx, bounds.x1 - w - 2));

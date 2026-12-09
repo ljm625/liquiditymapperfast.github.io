@@ -235,5 +235,5 @@ test('reloading the minute candles does not flatten the live marks into minute s
 
 test('a first visit starts with the flow column on a wide window or a phone (which has a tab), and without it on a medium one', () => {
   assert.deepEqual([390, 640, 820, 1180, 1499, 1500, 1920, 3440].map(w => defaultShow(w).cvd), [true, true, false, false, false, true, true, true]);
-  assert.ok([390, 1180, 1920].every(w => defaultShow(w).book), 'the book is on everywhere');
+  assert.deepEqual([390, 640, 641, 1180, 1920].map(w => defaultShow(w).book), [true, true, false, false, false], 'the book: a phone tab, collapsed on a desktop (2026-12-02)');
 });

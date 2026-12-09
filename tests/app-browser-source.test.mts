@@ -169,3 +169,17 @@ test('handlers connected after the history landed are told at once: what was ask
   await turn();
   assert.equal(told, 1);
 });
+
+test('where the long history begins is known ahead of it (a first view is framed on it), and is let go when the history comes without it', () => {
+  const { worker, source } = make();
+  let told = 0;
+  source.connect({ onOpen() {}, onClose() {}, onLevels() {}, onTick() {}, onLayers() {}, onPrints() {}, onDepthFrom: () => { told++; } });
+  say(worker, { type: 'ready' });
+  assert.equal(source.archiveAhead(), null);
+  say(worker, { type: 'depthFrom', first: 1_000 });
+  assert.equal(told, 1);
+  assert.equal(source.archiveAhead(), 1_000);
+  assert.equal(source.archiveFirst(), null, 'nothing is drawn from it yet');
+  say(worker, { type: 'history' });
+  assert.equal(source.archiveAhead(), null);
+});

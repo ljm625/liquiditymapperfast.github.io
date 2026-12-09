@@ -1,5 +1,5 @@
 import { dayWindows, monthWindows, offsetMs, weekWindows, type ProfileWindow } from '../traded/sessions.ts';
-import type { CandleRow } from '../store.ts';
+import type { CandleRow } from '../types.ts';
 
 /**
  * Key levels: where the previous day, week and month traded (their high, low and the middle of the two), where the one under way opened, and

@@ -268,7 +268,7 @@ test('Sol 4 (P2): the feature sections stack on a narrow page as in the sheet: o
   assert.match(present, /@container px \(max-width: 600px\) \{\s*\.px-feat \{ grid-template-columns: minmax\(0, 1fr\);/);
   assert.match(page, /\.plus-page \{[^}]*container: px \/ inline-size;/, 'the page is the container');
   assert.match(sheet, /\.px-body \{[^}]*container: px \/ inline-size;/, 'so is the sheet\'s body');
-  assert.ok(!/\.px-feat \{/.test(sheet), 'the rule lives in one place');
+  assert.ok(!/^\s*\.px-feat \{/m.test(sheet), 'the rule lives in one place');
   // The hero's phone sizes are shared too.
   assert.match(present, /@media \(max-width: 639\.98px\) \{[\s\S]*\.px-hero h1 \{ font-size: 30px;/);
   assert.match(read('src/app/plus/page.ts'), /import '\.\/present\.css';/);

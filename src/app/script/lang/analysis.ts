@@ -5,7 +5,7 @@ import { fromData, own, plain, type Value } from './values.ts';
 import { rgb } from './colors.ts';
 import type { OptionDecl, PlotKind, Warning } from '../protocol.ts';
 import { filterKey, type SourceFilter } from '../inputs.ts';
-import type { OptionValue } from '../records.ts';
+import type { OptionValue } from '../types.ts';
 
 /**
  * Reading a script without running it: what it declares (its options), which sets of markets it reads (`source(...)`), which names it keeps

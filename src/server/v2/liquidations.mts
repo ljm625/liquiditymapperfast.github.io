@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { commit } from './slow-log.mts';
 import { LiquidationStream as LiquidationCore, type Liquidation, type LiquidationStore } from '../../shared/liquidations.ts';
 
 export { LIQUIDATION_FLOOR_USD, LIQUIDATIONS_PER_ANSWER, toWire } from '../../shared/liquidations.ts';
@@ -30,7 +31,7 @@ export class SqliteLiquidationStore implements LiquidationStore {
     try {
       for (const l of rows) insert.run(l.t, l.id, l.side, l.price, l.usd, l.reported, l.kind);
       db.prepare('DELETE FROM liquidations WHERE t < ?').run(expireBefore);
-      db.exec('COMMIT');
+      commit(db, 'liquidations');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
   }
   close(): void { this.#db.close(); }

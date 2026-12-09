@@ -15,10 +15,13 @@ export function nativeTailBaselineMatches(capturedRevision: unknown, baselineRev
   const baseline = nativeTailRecoveryRevision(baselineRevision);
   return captured !== null && baseline !== null && captured === baseline;
 }
-/** Reducer-owned rows only. Scalar scan; no history/index copies or retained memo. */
+/**
+ * Reducer-owned rows only. Scalar scan; no history/index copies or retained memo. From the end: the series is ordered by start, so an
+ * older candle meets the later rows first and is answered in three steps (the count, and so the answer, is the same in any order).
+ */
 export function candleOutsideNativeTail(rows: readonly RuntimeCandle[], incoming: RuntimeCandle): boolean {
   let later = 0;
-  for (let index = 0; index < rows.length; index++) {
+  for (let index = rows.length - 1; index >= 0; index--) {
     const row = rows[index]!;
     if (row.interval === incoming.interval && row.start > incoming.start && ++later >= 3) return true;
   }

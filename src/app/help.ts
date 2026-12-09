@@ -3,6 +3,7 @@ import { lazy } from './lazy.ts';
 import { note, openedPanel, togglePanel } from './ui.ts';
 import { t } from './i18n.ts';
 import { FREE_DAYS } from './plus/config.ts';
+import { averageFigure } from './positions/average-figure.ts';
 
 /**
  * What each part of the page is, in two sizes: a one-sentence tooltip (`tip`) and a short explanation (`body`) behind a "?" button,
@@ -12,7 +13,7 @@ import { FREE_DAYS } from './plus/config.ts';
  * button opens (Trades, Absorption, Highlights, Sounds) has it in its panel's tool strip; a settings window opened from a pane's header
  * shares that pane's. Windows that only do a job (About, Install, the venue menu, the venue and coin pickers) explain themselves and have none.
  */
-export type HelpId = 'profile' | 'traded' | 'absorption' | 'depth' | 'oi' | 'candles' | 'footprint' | 'lt' | 'mirror' | 'volume' | 'bubbles' | 'heatmap' | 'depthPane' | 'oiPane' | 'ltPane' | 'stats' | 'orderBook' | 'cvd' | 'trades' | 'book' | 'highlights' | 'sounds' | 'range' | 'liquidations' | 'liqLevels' | 'keyLevels' | 'vwap' | 'tpo' | 'delta' | 'deltaPane' | 'ls' | 'lsPane' | 'funding' | 'fundingPane' | 'replay' | 'candlePane' | 'script' | 'scriptPane' | 'sizes' | 'notify' | 'cvdSizes';
+export type HelpId = 'profile' | 'traded' | 'absorption' | 'depth' | 'oi' | 'candles' | 'footprint' | 'lt' | 'mirror' | 'volume' | 'bubbles' | 'heatmap' | 'depthPane' | 'oiPane' | 'ltPane' | 'stats' | 'orderBook' | 'cvd' | 'trades' | 'book' | 'highlights' | 'sounds' | 'range' | 'liquidations' | 'liqLevels' | 'keyLevels' | 'vwap' | 'tpo' | 'delta' | 'deltaPane' | 'ls' | 'lsPane' | 'funding' | 'fundingPane' | 'replay' | 'candlePane' | 'script' | 'scriptPane' | 'sizes' | 'notify' | 'cvdSizes' | 'positions';
 
 export interface HelpTopic {
   title: string;
@@ -20,9 +21,16 @@ export interface HelpTopic {
   tip: string;
   /** Short paragraphs for the "?" panel. */
   body: string[];
+  /** Where a list says it better than a paragraph: what a mark's parts mean, a name and its meaning each. */
+  rows?: readonly (readonly [name: string, meaning: string])[];
+  /** Short sections under headings of their own, after the paragraphs. */
+  sections?: readonly HelpSection[];
   /** Section id in the guide. */
   guide: string;
 }
+
+/** A part of an explanation under its own heading; `id` is what `openHelpAt` finds it by, `figure` draws a small picture above its paragraphs. */
+export interface HelpSection { id: string; title: string; text: readonly string[]; figure?: () => Element }
 
 export const HELP: Readonly<Record<HelpId, HelpTopic>> = {
   profile: {
@@ -81,7 +89,7 @@ export const HELP: Readonly<Record<HelpId, HelpTopic>> = {
   deltaPane: {
     title: t('Delta'), guide: 'delta',
     tip: t('What taker buys outweighed sells by in each candle, over the exchanges the flow column adds up.'),
-    body: [t('Each candle\'s delta is what was bought at market minus what was sold, in dollars, over the same markets as the flow column\'s ALL VENUES lines (the exchanges switched on, inside Spot / Perp). As bars it is each candle on its own; as CVD candles it adds up from the left edge of the chart, or starts again each day or week, and a dotted line marks where it starts again.'),
+    body: [t('Each candle\'s delta is what was bought at market minus what was sold, in dollars or the coin as the whole page counts, over the same markets as the flow column\'s ALL VENUES lines (the exchanges switched on, inside Spot / Perp). As bars it is each candle on its own; as CVD candles it adds up from the left edge of the chart, or starts again each day or week, and a dotted line marks where it starts again.'),
       t('A CVD candle opens and closes where the running delta was at the candle\'s start and end. Its high and low are sampled sixteen times through the candle, since the extremes of a sum over several exchanges are not kept, so a wick can be a little short.'),
       t('It comes from the flow the page holds: a day a second at a time, and older minutes where the server keeps them. Candles before that have none. After a stretch with nothing recorded the CVD carries on from where it stopped, past a dotted line: what traded in the stretch is not counted.'),
       t('Divergences join two swing highs in a row where the price made the higher high and the CVD the lower one (in the sell colour, above the highs), or two swing lows where the price made the lower low and the CVD the higher one (in the buy colour, below the lows), on the CVD candles and on the map. A swing must stand beyond the chosen number of closed candles each side, so a divergence appears that many candles after its newer swing, and swings on either side of a restart of the CVD are not compared. They need the chart to show the market\'s own candles. They show where buying or selling faded against the price; they have not been tested as a signal.'),
@@ -101,14 +109,16 @@ export const HELP: Readonly<Record<HelpId, HelpTopic>> = {
   },
   lsPane: {
     title: t('Long/Short'), guide: 'ls',
-    tip: t('The share of each exchange\'s accounts that is net long, as the exchange publishes it.'),
+    tip: t('The share of each exchange\'s accounts that is net long, as the exchange publishes it, and of Hyperliquid\'s wallets by group.'),
     body: [t('Each line is one exchange\'s share of accounts that are net long, as the exchange publishes it, for the open-interest markets (the OI pane\'s Venues) on Binance, Bybit, OKX and Bitget, and Gate\'s perpetual when the OI pane counts every market, with the exchange\'s mark where its line ends. The scale fits the lines, which move by tenths of a percent; the dashed line is 50 %, where it falls inside it.'),
       t('These count accounts (or, for the top traders by positions, the size of their positions) as each exchange classifies them, never coins: every contract has a long and a short holder, so in coins the two sides are always equal. A ratio of 1.25 is 1.25 long accounts for each short one, not 25 % more BTC long. The exchanges count different people, so their lines are not added together.'),
       t('Binance, OKX, Bitget and Gate publish three series each (all accounts, their top traders by accounts, and by positions; the header chooses): Binance for years (its last 30 days from its API, the days before from its daily data archive; COIN-M markets the last 30 days only), OKX its top traders for about 30 days and only to a server (a page cannot read it), Gate for 90 days and more, its top traders being its large holders as Gate counts them, and Bitget its newest 30 readings only, so its line starts there, its top traders being the ones it calls active in English and large traders in Chinese, without saying how it picks them. Bybit publishes one. HTX, Kraken Futures and Bitfinex publish theirs only to servers (no web page may read them), and Hyperliquid publishes none. Readings come every five minutes at the finest and hold until the next; nothing is filled in where an exchange has none. They have not been tested as a signal.'),
       t('Hyperliquid publishes no ratio of its own. Its lines are counted from HyperTracker\'s snapshots of every wallet\'s BTC position, about every 29 minutes and some 35 minutes old: the share of wallets that is long for everyone, for the profitable traders (all-time PnL above zero, +PnL) and for the losing ones (−PnL), or, with the Hyperliquid choice in the header, for each of HyperTracker\'s eight bands of all-time PnL or of size, each wallet in the band its snapshot gives it. Count switches to the dollars each side holds; everyone is then always half long, since every long has a short, and that line is left out. They show while Hyperliquid\'s BTC perpetual is one of the open-interest markets, from mid-June 2026 on. They have not been tested as a signal.'),
       t('HyperTracker sorts every wallet again each snapshot by an all-time PnL that counts its open positions, so a rally alone moves long holders into +PnL and short ones out: the +PnL line rises with price even when nobody trades. With the choice ending "fixed", +PnL and −PnL keep the wallets they held at the start of the view\'s first day (for a view of more than a month, the Monday before it) and count those wallets wherever their PnL goes; a member that closes its position drops out until it opens one again. The popup says when they were fixed and how many still hold BTC.'),
+      t('Exchanges, first in the header, chooses the exchanges\' series, or Off: Hyperliquid\'s lines alone, on a scale of their own, and nothing read from the exchanges. Hyperliquid\'s own choice has an Off too. A choice that would change nothing is not shown: Hyperliquid\'s on another coin than BTC or without its perpetual among the open-interest markets, Count while its lines are off.'),
       t("A venue whose last update could not be read keeps showing its earlier readings, muted in the header and in the table, until an update comes in."),
-      t('The table reads every venue at the pointer\'s time, else the newest: beside the chart where there is room, else over its left end while you point at the pane.')],
+      t('The table reads every line at the pointer\'s time, else the newest: beside the chart where there is room, else over its left end while you point at the pane. × is how many times the larger side is the smaller, in its colour, and muted where the two are within 2 % of each other.'),
+      t('Point at a row of the table, or at a line in the header\'s Lines menu, to bring that line forward, the others faded. Click or tap a row to hide its line or show it again: the scale then fits the lines shown, and the row stays in the table, muted, its box empty. Lines lists every line with a switch, and Show all; it reads 3/5 while some are hidden. What you hide is kept in this browser.')],
   },
   funding: {
     title: t('Funding'), guide: 'funding',
@@ -121,7 +131,7 @@ export const HELP: Readonly<Record<HelpId, HelpTopic>> = {
     body: [t('Funding is what holders of a perpetual pay each other each interval to keep its price near the index. Above the zero line, filled in the buy colour, it is positive and longs pay shorts; below it, in the sell colour, shorts pay longs. It is made of the premium (how far the perpetual\'s price sits from the index) plus a clamp that holds it at a base rate while the premium stays close: 0.01 % per eight hours on Hyperliquid, Binance, Bybit, OKX and Bitget. Every rate here is per eight hours, so the base rate (dashed) is the same on every venue that has one, and so is the band around it: two dotted lines in the premium\'s colour, between which the premium moves while funding stays at the base rate, and outside which funding follows the premium. Deribit\'s funding is continuous and has neither. The popup gives each venue\'s own interval (Hyperliquid settles every hour) and the yearly rate, and the value under the pointer shows on both edges of the pane.'),
       t('Under the venues the table also says what the popup would of the venue shown: when it settles and, on Hyperliquid, who opened. Where it holds all of that it takes the popup\'s place; where it cannot, the popup stays.'),
       t('The thick steps are funding as it settled, each over the interval it paid for, and the dashed step the one accruing now. The thin line is the premium, where the venue publishes its history (Hyperliquid each hour, Binance and Bybit per candle); OKX, Bitget and Deribit show their funding only, without the band.'),
-      t('Every venue, first under Venue, draws each venue\'s funding as a thin line in its colour, its mark where it ends, and their median as the thick line: at each time, the middle of the venues that have a rate then (a rate still accruing counted, dashed), drawn where at least half of the venues listing the coin, and two at least, have one. A median and not an average: Hyperliquid sits at the base rate most hours while the exchanges rarely do, and an average weighted by open interest mostly follows Binance. The table names the lines; click a venue to see its premium and, on Hyperliquid, who opened.'),
+      t('Every venue, first under Venue, draws each venue\'s funding as a thin line in its colour, its mark where it ends, and their median as the thick line: at each time, the middle of the venues that have a rate then (a rate still accruing counted, dashed), drawn where at least half of the venues listing the coin, and two at least, have one. A median and not an average: Hyperliquid sits at the base rate most hours while the exchanges rarely do, and an average weighted by open interest mostly follows Binance. The table names the lines: point at a venue to bring its line forward, click it to hide or show its line (the median still counts every venue), or choose it under Venue to see its premium and, on Hyperliquid, who opened.'),
       t('On Hyperliquid, under each hour, the share of new positions that buyers opened at market (NL/NS worked out minute by minute, as in the OI and Delta panes): up in the buy colour where buyers opened more than half, down in the sell colour where sellers did. It shows where Hyperliquid\'s minute readings and flow are held (the last day in this browser, the last week on a server, from the dotted mark), with its perpetual among the markets the OI pane counts. Measured on every Hyperliquid trade of BTC and ETH, hour by hour within a day, funding moved with that share (on BTC the premium more so, on ETH about as much), and across days more strongly; on other venues the link was not measured. It is context: whether any of it says where the price goes was not tested.'),
       t('The table reads every venue at the pointer\'s time, else the newest: beside the chart where there is room, else over its left end while you point at the pane.')],
   },
@@ -192,10 +202,31 @@ export const HELP: Readonly<Record<HelpId, HelpTopic>> = {
       t('They are drawn as a stripe right of the newest candle, so the heatmap keeps its own colours, and their own column beside the profile column adds them up: in each row what still stands, and a curve of everything from the price out to each price, the dollars that go if price gets there. On a computer, point anywhere on the map and the column reads the curve at that price; hover the column itself to compare the longs below with the shorts as far above.'),
       t('Only Hyperliquid\'s positions are known, and only for BTC. A trade can reach a level a few basis points before the mark price that liquidates it, and a position can be closed or topped up before price gets there, so a level is where forced orders could start, not a promise that they will.'),
       t('Point at the line between the liquidation column and the profile column to weigh the book against the liquidations: on each side, what rests in the book against what would be liquidated, from the price out to the pointer and as far the other way, how many books send data that far, and how old the levels are.'),
-      t('History, the button under the column\'s figures, opens the Depth pane on these levels through time, whatever kinds are shown (liquidations, stops, take profits). The last {n} days are free; older history is part of Plus.', { n: FREE_DAYS }),
-      t('With Plus, the button at the top of the liquidation column opens the Levels control (the Liq levels panel and the Depth pane\'s levels button open the same one; on a phone, the Liq tab\'s own buttons make the same choice): three switches, liquidations, stops and take profits, any of them together and one always on, and whose levels they are: everyone\'s; the +PnL traders\', the wallets in HyperTracker\'s four cohorts with a positive all-time perp profit; or the −PnL traders\', everyone else\'s (everyone\'s levels less the +PnL traders\'). Take profits are always dashed: beside the others a lane of their own next to the newest candle and bars from the column\'s right edge, on alone a curve of their own. Where the +PnL traders\' stops and take profits are not on the server yet, the page says they are not available yet and draws nothing in their place. The Depth pane\'s history follows the same choice.'),
-      t('Split (Plus) draws the column as two or three: liquidations beside stops on one scale; everyone beside the +PnL traders, each on its own; the +PnL beside the −PnL traders on one dollar scale; or everyone, the +PnL and the −PnL traders, three columns in the map\'s column only. The stripe gives each column of two a lane of its own, captioned the same way; pointing at a level there names whose it is. Too narrow, it draws liquidations and stops added up, or everyone\'s levels (everyone\'s alone on the stripe too), and says so. The phone\'s Liq tab draws two or three columns of its own, every group\'s on one dollar scale. A kind the split needs switched off draws one column until it is on again. Under a split of traders, Traders shows no group chosen, and a group pressed ends the split. The Depth pane is not split: it draws as without a split, everyone\'s levels under a split of traders; Add Depth panels, at the foot of the Levels control, gives each column a Depth panel of its own.'),
+      t('History, the button under the column\'s figures, opens the Depth pane on these levels through time, whatever kinds are shown (liquidations, stops, take profits). Today and the previous {n} UTC days are free; older history is part of Plus, and so are views wider than 120 days, read as four-hour rows.', { n: FREE_DAYS }),
+      t('The button at the top of the liquidation column opens the Levels control (the Liq levels panel and the Depth pane\'s levels button open the same one; on a phone, the Liq tab\'s own buttons make the same choice): three switches, liquidations, stops and take profits, any of them together and one always on, and whose levels they are: everyone\'s; the +PnL traders\', the wallets in HyperTracker\'s four cohorts with a positive all-time perp profit; or the −PnL traders\', everyone else\'s (everyone\'s levels less the +PnL traders\'). Take profits are always dashed: beside the others a lane of their own next to the newest candle and bars from the column\'s right edge, on alone a curve of their own. Where the +PnL traders\' stops and take profits are not on the server yet, the page says they are not available yet and draws nothing in their place. The Depth pane\'s history follows the same choice.'),
+      t('Liquidations and stops, side by side, draws the liquidations beside the stops on one scale. With Plus, Traders is a grid: tick each group, everyone, the +PnL or the −PnL traders, for a lane of levels on the map, a profile in the column, or both, up to three of each. Side by side then sets each group\'s liquidations beside its stops. Profile scale puts the profiles on one scale or each on its own; Lane strength does the same for the lanes\' colour. Without Plus it is one group at a time, with a switch each for its lane and its profile. Where the map has too little room, fewer are drawn. The phone\'s Liq tab draws two or three columns of its own, on one dollar scale. The Depth pane is not split; Add Depth panels, at the foot of the Levels control, gives each group or kind a Depth panel of its own.'),
       t('The curve totals the liquidations and stops that are on. Take profits are dashed bars beside it, or, on alone, a dashed curve of their own.')],
+  },
+  // The +PnL positions (positions/, under the tiers only: nothing outside them links here).
+  positions: {
+    title: t('+PnL positions'), guide: 'positions',
+    tip: t('Each dot is a BTC position on Hyperliquid.'),
+    body: [],
+    rows: [[t('Left to right'), t('when the position was first seen open')], [t('Up and down'), t('its average entry price')],
+      [t('Size'), t('its value')], [t('Colour'), t('longs in the buy colour, shorts in the sell colour')]],
+    sections: [
+      { id: 'why', title: t('Why are some dots away from the price?'), figure: averageFigure,
+        text: [t('When a trader adds to a position, its average entry price moves. The dot moves up or down with it, but stays at the time the position was opened.'),
+          t('So in a fall, some dots hang below the candles: longs that bought more lower, and shorts that sold more lower. In a rise, they float above.')] },
+      { id: 'which', title: t('Which positions are shown?'), text: [t('Those still open at the end of each UTC day (today: at the latest snapshot). They show past entries, not where price will go.')] },
+      { id: 'size', title: t('Too many dots?'), text: [t('Set Size in the pane\'s header to show only the larger positions.')] },
+      { id: 'pane', title: t('The pane under the chart'), text: [t('It counts positions per 6 hours, longs up and shorts down. Hover a block in the pane to light its dots on the chart.'), t('Its table gives each side\'s numbers. Point at Longs or Shorts in it to light that side alone.'), t('Groups compares each trader group\'s net buying or selling in the last 24 hours against its own usual day.')] },
+      { id: 'flow', title: t('Market orders'), text: [
+        t('Switch the pane to Market orders to see each chart candle\'s market buys less market sells for the chosen traders (bars up where they bought more, down where they sold more). Hollow bars were recorded in part; gaps had no recording. Click a group in the table to show that group\'s bars alone, and click it again to go back.'),
+        t('It counts BTC market orders on Hyperliquid alone. Each trader\'s group comes from the newest snapshot, updated hourly or so. The split into opened longs, closed shorts, opened shorts and closed longs is an estimate; orders whose prior position could not be told are shown as not known.'),
+      ] },
+      { id: 'range', title: t('To sum up a stretch'), text: [t('Press Select and drag over the chart or the pane. A panel compares the longs and shorts there and lights the largest positions.')] },
+    ],
   },
   highlights: {
     title: t('Highlights'), guide: 'highlights',
@@ -221,6 +252,7 @@ export const HELP: Readonly<Record<HelpId, HelpTopic>> = {
       t('Every market order fills resting orders on its own exchange, so the prices that took the most are where the resting orders were that absorbed them. The absorption marks and the resting orders are the ones the map draws.'),
       t('On a narrow band the average order leans: a sweep that began inside the band and ran out of it counts here with only part of its volume, one that began outside counts its volume here without the order.'),
       t('A drag across the Open Interest pane holds whole candles and sums up that pane in its own terms: the known change and the line\'s level, what NL/NS estimates was added and reduced, each venue\'s part, and how the stretch compares with the ones held. Show at the top of the panel switches between the map\'s summary and the pane\'s for the same stretch.'),
+      t('With +PnL positions switched on, the panel leads with the positions in the selection: their longs against their shorts, by number and by value, the largest of them, and their average entry prices. Point at a part of the panel to light its dots on the chart. A drag across the positions pane takes whole 6-hour blocks at every price, and adds how many of the positions seen open stayed open.'),
       t('A drag across the Delta pane does the same in its terms: the recorded taker flow (bought, sold, the delta and its share of the volume), the price over the same candles, the CVD inside a daily or weekly run, how the delta was spread, and with NL/NS the estimated added and reduced.'),
       t('A drag across the Bar stats pane sums up the statistics chosen there, each by its own rule: volumes, dollars and counts added up, ratios worked out from the sums (never averaged candle by candle), the point of control of all the rows together, each CVD\'s change, the marks counted kind by kind, and how much of the stretch the recording holds. A point of control\'s move is per candle only and says so.'),
       t('A drag across the Long/Short pane sums up each venue on its own, grouped by who it counts: its first and last long share and the change in percentage points, the lowest and highest drawn, the time mean, how long the long or the short side was the majority and the longest unbroken stretch, and how much of the stretch its readings cover; venues of one kind are also compared over the moments all of them are drawn, each against itself, with the gap between the highest and the lowest. No share of all venues is given: their populations differ.'),
@@ -244,11 +276,11 @@ export const HELP: Readonly<Record<HelpId, HelpTopic>> = {
       t('The table reads every band at the pointer\'s time, else the newest: beside the chart where there is room, else over its left end while you point at the pane. Click a row to bring that band forward: it is drawn with the bands inside it at its own scale, and the header and Highlights read it.'),
       t('× in the table is how many times the larger side is the smaller, in its colour: 2.50× is two and a half times as much on that side; ∞, the other side has none.'),
       t('Δ in the table is what would be bought less what would be sold, in the colour of the larger side: the bids less the asks; with the liquidation levels the shorts less the longs, as a short is closed by a buy and a long by a sale.'),
-      t('Each band is drawn as a sheet lying on the next wider one, with every band\'s edge inked. Pointing at a band lights it up, its neighbours less and the same band on the other side of the price at half, and the table lights its row.'),
+      t('Each band is drawn as a sheet lying on the next wider one, with every band\'s edge inked. Pointing at a band lights it up, its neighbours less and the same band on the other side of the price at half, and the table lights its row; pointing at a row lights its band the same way. The map shades that band too: the order book\'s along the past, brighter at the moment the table reads. With the liquidation levels it is brighter at the time their positions describe, named "positions as of …", its edges carried on, dashed, to the moment the table reads, and their stripe right of the newest candle shades it for the levels the stripe draws.'),
       t('Under the table (in the card with Table off), Bids and Asks say where the band you point at (else the one brought forward, else the widest) stands among the book\'s earlier readings, one every 16 minutes over up to the last 7 days: above 87 % means 87 % of them were lower; in a pane too short for those lines, one row under the table says both. A view coarser than 2-minute columns ranks the newest of those readings at or before the moment instead, and says its time. Order book only; it needs 48 hours of readings: where fewer are kept (the public site keeps about a day, in your browser), the card says the band\'s Rank in view instead.'),
       t('When one side of the band brought forward (else the widest) is unusually larger than the other over a candle, compared with the candles before it (see Highlights), that side\'s edge is drawn thick across the candle. Zooming and panning do not change it; on a fine timeframe zoomed far out (more than about 500 candles on screen) each pixel column is judged instead. It answers: is there more resting liquidity above or below, and is that changing?'),
-      t('Source Liquidation levels adds up the same bands for the liquidation levels of Hyperliquid\'s BTC positions instead: longs that would be liquidated below the price, shorts above, from HyperTracker\'s snapshot about every 30 minutes (the positions are some 35 minutes older), each snapshot standing until the next. Its bands are its own, Wide by default, since these levels sit further from the price than resting orders. It shows where that money sits, not what will be liquidated or where the price will go.'),
-      t('With Plus it shows what the liquidation column shows: stops, or liquidations and stops added together (only snapshots that have both, about one an hour, since not every snapshot has its orders read), a trader group\'s liquidations, and take profits as a dashed line each side of the band you watch. A view wider than 120 days reads a row per four hours, in the preset bands only.'),
+      t('Source Liquidation levels adds up the same bands for the liquidation levels of Hyperliquid\'s BTC positions instead: longs that would be liquidated below the price, shorts above, from HyperTracker\'s snapshot about every 30 minutes (the positions are some 35 minutes older), each snapshot standing until the next. Its bands are its own, six to a preset and Standard (±1 % to ±25 %) by default, since these levels sit further from the price than resting orders. It shows where that money sits, not what will be liquidated or where the price will go.'),
+      t('It shows what the liquidation column shows: stops, or liquidations and stops added together (only snapshots that have both, about one an hour, since not every snapshot has its orders read), a trader group\'s liquidations, and take profits as a dashed line each side of the band you watch. A view wider than 120 days reads a row per four hours, with fewer bands: all of Log\'s, all of Standard\'s but ±15 %; a band missing there is left out. That older history is part of Plus.'),
       t('With liquidation levels, each side is coloured by whether its orders would buy or sell, as in the map\'s liquidation column: shorts above in the buy colour, since a short is closed by buying, and longs below in the sell colour, in the table and the header too; take profits alone are the book\'s way round, buys below and sells above.'),
       t('The Sound box plays a slow, low swell when, over a recorded minute, the balance goes further one way than in all but the rarest minutes of the hours before: by default the 99th percentile of six hours, within 20 % of the price. The Sounds panel sets the range, how rare and how many hours.'),
       t('More than one: the + beside the pane\'s ⋯ button puts a copy of it right under it with a setup of its own (its source, bands and levels), as does Add a Depth panel in its menu or at the foot of its Levels control; under a split, that control offers a panel for each column instead. Up to four, on a desktop.')],
@@ -299,22 +331,22 @@ export const HELP: Readonly<Record<HelpId, HelpTopic>> = {
       t("Its size rows count the markets the footprint and the Bar stats count (set in either panel). Switch it on with its button in the Panels deck (on a phone or tablet, in Settings), in the flow column's settings or in the Bar stats' settings. It reads the history before the view that its comparisons need, so a bar's brightness can change a little once older candles have loaded.")],
   },
   cvd: {
-    title: t('Flow'), guide: 'flow',
+    title: t('Flow by venue'), guide: 'flow',
     tip: t('The taker-flow column left of the map: for every exchange, how much was bought and sold at market over time (cumulative volume delta), spot and perpetual each in a colour of its own (the dots by S and P on each row), biggest exchanges first. The top row adds them all.'),
     body: [t('Passive liquidity (the heatmap and the book) is what traders have placed and may pull; flow is what they have actually done. A line rising means buyers are lifting offers faster than sellers are hitting bids.'),
-      t('Rows are ranked by volume over the window you choose and re-ranked now and then. Every line has its own scale, so compare shapes, not heights. The labels are on the left so that the ends of the lines stay clear. Hover a row for its numbers; the gear sets how many exchanges, how tall each row is and when the order changes.'),
+      t("The figure beside each line is its net over the span drawn, which the top row names (Last 7 days, or where a span that ends earlier ends). Rows are ranked by volume over a window set in the gear (1h at first) and re-ranked now and then: the top row gives each kind's net over that window too, set apart under its own, and each exchange its share of the volume over it (1h share 41%). Every line has its own scale, so compare shapes, not heights. The labels are on the left so that the ends of the lines stay clear. Hover a row for its buys and sells and its net up to the pointer; the gear sets how many exchanges, how tall each row is and when the order changes."),
       t('A small triangle on a line marks a burst: in ten seconds that exchange bought (up) or sold (down) far more at market than it usually does, judged against its last half hour, and at least the smallest burst. Only bursts seen while the page is open are marked, so a reload clears them. The marks are off until switched on in the gear, which also sets how big and how unusual a burst must be.')],
   },
   cvdSizes: {
-    title: t('Sizes'), guide: 'flow-sizes',
-    tip: t("The flow column's third view: market orders by size, a row for each of the Flow history's six sizes, each with its spot and its perpetual cumulative volume delta. The top row adds them all."),
+    title: t('Flow by size'), guide: 'flow-sizes',
+    tip: t("The flow column by size: market orders by size, a row for each of the Flow history's six sizes, each with its spot and its perpetual cumulative volume delta. The top row adds them all."),
     body: [t("Whose money moves the price? Each row is one size of market order, from under $25K to $5M and over (smaller sizes for smaller coins): its lines are what orders of that size bought less what they sold, spot and perpetual each in its own colour, from zero at the left edge. Added together, the six rows make the top row."),
-      t("Every line has its own scale, so compare shapes, not heights. Beside each row: each kind's net over the window set in the gear, and the size's share of the volume of all six. Hover a row for its numbers."),
-      t("The sizes are kept only as each minute's order statistics, so these lines move a minute at a time (over a long span, five minutes or more) where the Flow view's move every second. A stretch recorded before order sizes were kept has none: the lines break there. The markets are those of the top row, and the Spot / Perp filter counts here too.")],
+      t("Every line has its own scale, so compare shapes, not heights. Beside each row: each kind's net over the span drawn (≈ where bars without order sizes fall in it: the figure leaves them out), and the size's share of the volume of all six over the window set in the gear. Hover a row for its numbers."),
+      t("The sizes are kept only as each minute's order statistics, so these lines move a minute at a time (over a long span, five minutes or more) where the By venue view's move every second. A stretch recorded before order sizes were kept has none: the lines break there. The markets are those of the top row, and the Spot / Perp filter counts here too.")],
   },
   trades: {
     title: t('Tape'), guide: 'flow-trades',
-    tip: t('The flow column\'s second view: what was bought and sold at market, newest on top: each order at first (a burst of them one row), or a block of time per row. It holds what this page received and the history it already read, and asks the exchanges for nothing.'),
+    tip: t('The flow column\'s Tape: what was bought and sold at market, newest on top: each order at first (a burst of them one row), or a block of time per row. It holds what this page received and the history it already read, and asks the exchanges for nothing.'),
     body: [t('Each block shows its time and, under it, how far the reference market\'s price moved. Then the dollars bought (▲) over the dollars sold (▼), each with a bar split by exchange, and the largest buy and the largest sell.'),
       t('A bar grows with the square root of its dollars, full at about the busiest one percent of blocks in a week: a side ten times larger draws about three times longer, and › marks one past full.'),
       t('Group by sets what a row is: each order, a second, a minute, five or fifteen minutes, or a length of your own. The size menu leaves out smaller orders before they are added up. Older blocks come from what the page already holds: any size from its per-second record, from $25,000 from its recording, smaller sizes only from when it began listening.'),
@@ -371,18 +403,24 @@ let tourStarter: (() => void) | null = null;
 export const setTourStarter = (start: () => void): void => { tourStarter = start; };
 export const takeTour = (): void => { if (tourStarter) tourStarter(); else showTour(); };
 
-/** What a "?" opens: a title, its lead sentence, short paragraphs, and the section of the guide that goes further (without one, no link). */
-export interface Explanation { title: string; tip: string; body: readonly string[]; guide?: string }
+/** What a "?" opens: a title, its lead sentence, short paragraphs, a list and sections where it has them, and the section of the guide that goes further (without one, no link). */
+export interface Explanation { title: string; tip: string; body: readonly string[]; rows?: HelpTopic['rows']; sections?: readonly HelpSection[]; guide?: string }
 
 /** The round "?" itself, named for what it explains. */
 export const questionButton = (title: string): HTMLButtonElement =>
   el('button', { type: 'button', class: 'help', textContent: '?', tip: t('What is this? {topic}', { topic: title }), ariaLabel: t('Explain: {topic}', { topic: title }) });
 
-/** Write an explanation into `body`: its lead sentence, its paragraphs and, where the guide goes further, the way there. */
+/** Write an explanation into `body`: its lead sentence, its paragraphs, its list, its sections and, where the guide goes further, the way there. */
 export function explain(body: HTMLElement, topic: Explanation): void {
   body.classList.add('help-body');
   body.append(el('p', { class: 'lead', textContent: topic.tip }));
   for (const paragraph of topic.body) body.append(note(paragraph));
+  if (topic.rows) body.append(el('dl', { class: 'help-rows' }, ...topic.rows.flatMap(([name, meaning]) => [el('dt', { textContent: name }), el('dd', { textContent: meaning })])));
+  for (const section of topic.sections ?? []) {
+    const title = el('h5', { class: 'help-h', textContent: section.title, tabIndex: -1 });
+    title.dataset.part = section.id;
+    body.append(title, ...(section.figure ? [section.figure()] : []), ...section.text.map(note));
+  }
   const guide = topic.guide;
   if (guide !== undefined) body.append(el('button', { type: 'button', class: 'more', textContent: t('More in the guide →'), onclick: () => { showGuide(guide); } }));
 }
@@ -390,26 +428,52 @@ export function explain(body: HTMLElement, topic: Explanation): void {
 /** Open an explanation in a panel of its own beside `anchor`, or close it when it is the one open there. */
 export const toggleExplanation = (anchor: HTMLElement, topic: Explanation): void => { togglePanel(anchor, { title: topic.title, width: 340, align: 'left' }, (_tools, body) => explain(body, topic)); };
 
+/** The text a "?" opened in `panel`, or null. */
+const inlineHelp = (panel: Element, id: HelpId): HTMLElement | null => panel.querySelector<HTMLElement>(`.help-inline[data-topic="${id}"]`);
+
+/**
+ * Open or close the text of `id` in the panel its "?" (`button`) stands in: at the top of the panel's body, which scrolls, so a text longer than
+ * the window leaves both its end and the panel's controls within reach (`openPanel`'s render keeps it there). It stood above the body until
+ * 2026-12-07: on a laptop's screen a long one was cut off and took all of the controls' room.
+ */
+function toggleInline(panel: Element, button: HTMLElement, id: HelpId): void {
+  const shown = inlineHelp(panel, id);
+  if (shown) shown.remove();
+  else {
+    const box = el('div', { class: 'help-inline' }), body = panel.querySelector('.panel-body');
+    box.dataset.topic = id;
+    explain(box, HELP[id]);
+    body?.prepend(box);
+    if (body) body.scrollTop = 0;
+  }
+  button.classList.toggle('open', !shown);
+  openedPanel()?.reposition();
+}
+
+/** From a control in a panel whose tool strip holds the "?" of `id`: open its text there and bring the section `part` to the top, the keyboard with it. */
+export function openHelpAt(from: HTMLElement, id: HelpId, part: string): void {
+  const panel = from.closest('.panel'), button = panel?.querySelector<HTMLElement>(`.panel-tools button.help[data-topic="${id}"]`);
+  if (!panel || !button) return;
+  if (!inlineHelp(panel, id)) toggleInline(panel, button, id);
+  const title = inlineHelp(panel, id)?.querySelector<HTMLElement>(`[data-part="${part}"]`), body = panel.querySelector('.panel-body');
+  if (!title || !body) return;
+  title.focus({ preventScroll: true });
+  body.scrollTop += title.getBoundingClientRect().top - body.getBoundingClientRect().top - 6;
+}
+
 /** A small "?" button that opens the explanation of `id`; the panel closes with Esc, a click elsewhere, or the same button. */
 export function helpButton(id: HelpId): HTMLButtonElement {
   const topic = HELP[id];
   const button = questionButton(topic.title);
-  const fill = (body: HTMLElement): void => explain(body, topic);
+  button.dataset.topic = id;
   // A panel draws its tools again on every change; the new "?" shows as open while its text is still showing below it.
-  queueMicrotask(() => { if (button.closest('.panel')?.querySelector(`.help-inline[data-topic="${id}"]`)) button.classList.add('open'); });
+  queueMicrotask(() => { const panel = button.closest('.panel'); if (panel && inlineHelp(panel, id)) button.classList.add('open'); });
   button.onclick = event => {
     event.stopPropagation();
-    // Inside a panel the explanation opens in that panel, right under its tool strip: as a panel of its own it would close this one (one
-    // panel at a time), and with it the button it was to be placed by, so it landed in the corner of the page.
+    // Inside a panel the explanation opens in that panel: as a panel of its own it would close this one (one panel at a time), and with it
+    // the button it was to be placed by, so it landed in the corner of the page.
     const panel = button.closest('.panel');
-    if (panel) {
-      const shown = panel.querySelector(`.help-inline[data-topic="${id}"]`);
-      if (shown) shown.remove();
-      else { const box = el('div', { class: 'help-inline' }); box.dataset.topic = id; fill(box); panel.querySelector('.panel-body')?.before(box); }
-      button.classList.toggle('open', !shown);
-      openedPanel()?.reposition();
-      return;
-    }
+    if (panel) { toggleInline(panel, button, id); return; }
     toggleExplanation(button, topic);
   };
   return button;

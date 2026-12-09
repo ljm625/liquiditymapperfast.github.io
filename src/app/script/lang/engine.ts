@@ -8,7 +8,7 @@ import { BUILTINS, MAX_WINDOW, makeInstance, type Candle, type Instance } from '
 import { COLOR_NAMES, interpolateColors, rgb, safeColor } from './colors.ts';
 import { ALERT_SOUNDS, ALERT_TEXT, MARK_TEXT, MARK_TIP, MAX_ALERTS, PLOT_FIELDS, type AlertOut, type AlertSound, type PlotKind, type PlotOut, type ScriptResult, type SegmentOut } from '../protocol.ts';
 import { DEFAULT_SCRIPT_THEME, filterKey, type BarInputs, type SourceFilter, type SourceInputs } from '../inputs.ts';
-import type { OptionValue } from '../records.ts';
+import type { OptionValue } from '../types.ts';
 
 /**
  * A script from text to plots. `analyze` reads it without running it (what it declares, which sets of markets it reads), so the page can

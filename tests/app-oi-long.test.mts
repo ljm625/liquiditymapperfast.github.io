@@ -142,6 +142,9 @@ test('the long view is chained over the venues read at both ends of each step; w
   const both = oiLongChain(rows, P, { t: seamT, level: 300, at });
   assert.deepEqual(both.bars.map(b => b[4]), [300 * 135 / 150 * 120 / 135, 300 * 135 / 150]);
   assert.deepEqual(both.venues, [['binance:BTCUSDT', 'bybit:BTCUSDT'], ['binance:BTCUSDT', 'bybit:BTCUSDT']]);
+  assert.deepEqual(both.at[0]!.get('binance:BTCUSDT'), { oi: 80, change: null });
+  assert.deepEqual(both.at[1]!.get('binance:BTCUSDT'), { oi: 90, change: 10 });
+  assert.deepEqual(both.at[1]!.get('bybit:BTCUSDT'), { oi: 45, change: 5 });
   // Bybit alone: its readings times the line over its own at the seam (the long view as shipped on 2026-10-30), shapes and sums too.
   const one = oiLongChain(new Map([['bybit:BTCUSDT', rows.get('bybit:BTCUSDT')!]]), P, { t: seamT, level: 300, at: new Map([['bybit:BTCUSDT', 50]]) });
   assert.deepEqual(one.bars.map(b => b[4]), [40 * 6, 45 * 6]);

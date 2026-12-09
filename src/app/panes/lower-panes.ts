@@ -2,7 +2,7 @@ import { PALETTES, mixHex, textOn, type Palette, paletteOf } from '../theme.ts';
 import { setTip } from '../tip.ts';
 import { helpButton } from '../help.ts';
 import { TIMEFRAMES, type DepthAnswer, type Hub } from '../hub.ts';
-import { DEPTH_PRESETS, LENS_KINDS, LENS_MAX, bandEditText, bandText, bandsOf, parseBands, type DepthPreset, type DepthSettings, type LensKind } from '../depth-settings.ts';
+import { DEPTH_DEFAULT, LENS_KINDS, LENS_MAX, LIQ_DEFAULT, bandEditText, bandText, bandsOf, parseBands, presetMenu, presetReadable, type DepthPreset, type DepthSettings, type LensKind } from '../depth-settings.ts';
 import { DEFAULT_BAR_STATS, type Store, type AppState, type OiBar, type CandleRow } from '../store.ts';
 import { chainedOi, heldOiAt, oiChangeByTime, oiDeltas, oiPartsUntil, oiSumOf, oiUsdChangeByTime, oiVenuesAt, type OiPart, type OiVenue } from '../oi-change.ts';
 import { anomalies, type Anomalies, type HighlightOptions } from '../anomaly.ts';
@@ -24,23 +24,26 @@ import type { InfoLine } from '../infobox.ts';
 import { barAt, columnAt, depthCardLines, depthColumns, depthKey, depthRankBrief, liqCardLines, liqColumnRows, liqReading, liqTakesLine, ltCardLines, oiCardLines, oiTail, readAt, readsBooksNow, slotAt } from './pane-cards.ts';
 import { LiqHistory, bandIndex, bandOnEdge, type LiqRow } from '../liq-history.ts';
 import { TAKE_DASH, type LevelsKind } from '../liq-levels.ts';
+import { liqLevelsUrl } from '../liq-url.ts';
 import { bidAskKey, depthBuyLessSell, depthOrderSides, levelsOrderSide, type DepthSides } from '../order-side.ts';
 import { curveOf, groupTitle, kindName, levelsDescription, viewKey, type LiqView } from '../liq-view.ts';
 import { closeLevels, levelsOpen, toggleLevels } from '../levels-control.ts';
 import { firstDepthSetup, type DepthSetup } from '../depth-setup.ts';
-import { depthName } from '../depth-copies.ts';
+import { depthName, isDepthPane } from '../depth-copies.ts';
 import { depthUnderSplit, ordersAbsent, readFailed } from '../liq-words.ts';
 import { wrapText } from '../text-fit.ts';
-import { FREE_DAYS, FREE_PASS, freeFrom, plusFree, plusOnSale } from '../plus/config.ts';
+import { DAY_MS, FREE_DAYS, plusTiers } from '../plus/config.ts';
+import { DEPTH_HISTORY_ACCESS } from '../plus/tiers.ts';
 import { plus } from '../plus/pass.ts';
 import { togglePlus } from '../plus/panel.ts';
 import type { StatOptions } from '../stat-options.ts';
-import { el } from '../dom.ts';
+import { el, setHidden } from '../dom.ts';
 import { addTune, settingsIcon, type Tune } from '../pane-tune.ts';
 import { PaneTable, headed, ratioCell, ratioFigure, sideRatio, tableInk, tableLines, tableRowCap, type TableCell, type TablePlace, type TableRoom } from './pane-table.ts';
 import { isPhone } from '../device.ts';
-import { BandLayer, LitPainter, bandUnder, depthLook, type LitBand } from './depth-look.ts';
-import { depthZoneOn, ringOf, sameZone, type DepthZone } from '../depth-zone.ts';
+import { gapText, liqGaps, paintGaps, type LiqGap } from './depth-gaps.ts';
+import { BandLayer, LitPainter, bandUnder, depthLook, paneLit, type LitBand } from './depth-look.ts';
+import { depthZoneOn, ringOf, stripeRing, zoneAfter, type DepthZone } from '../depth-zone.ts';
 import { lensWeights, logBend, logShare, logValue, moneyAt, warpColumns, type LensSpec } from './depth-lens.ts';
 import { DepthHistory, RANK_FINE_MS, cannotRank, rankAt, rankKind, rankValue, type BandRank, type RankSide } from '../depth-history.ts';
 import { niceTicks } from '../cvd/hero.ts';
@@ -74,6 +77,7 @@ import type { BarsPaneHeld } from '../range/bars-lines.ts';
 import type { Bar } from './footprint.ts';
 import { ltHeldKey, type LtPaneHeld } from '../range/lt-lines.ts';
 import { depthHeldKey, type DepthPaneHeld } from '../range/depth-lines.ts';
+import { HAND_MS, paneFrames, type PaneJob } from './pane-frames.ts';
 
 /**
  * Header readouts are rewritten on every pointer move by every pane. Assigning the text a node already has still re-parses it and
@@ -82,6 +86,9 @@ import { depthHeldKey, type DepthPaneHeld } from '../range/depth-lines.ts';
 const written = new WeakMap<Element, string>();
 export const setHtml = (node: Element | null, html: string): void => { if (!node || written.get(node) === html) return; written.set(node, html); node.innerHTML = html; };
 export const setText = (node: Element | null, text: string): void => { if (!node || written.get(node) === text) return; written.set(node, text); node.textContent = text; };
+
+/** Every time pane on the page (a Depth copy until it is closed), so that one taking another Depth pane's reading lets go of its pin (`takeReading`). */
+const timePanes = new Set<TimePane>();
 
 /** A canvas pane whose x axis is the main chart's time axis. */
 export abstract class TimePane {
@@ -109,7 +116,7 @@ export abstract class TimePane {
     this.#covered = on;
     if (!on) { this.invalidate(); return; }
     this.#endPan();
-    if (this.#frame) { cancelAnimationFrame(this.#frame); this.#frame = 0; }
+    paneFrames.cancel(this.#job);
     if (this.#pinned) this.#unpin();
     this.undrawn();
   }
@@ -123,15 +130,16 @@ export abstract class TimePane {
    */
   protected dispose(): void {
     this.#covered = true; this.#endPan();
-    if (this.#frame) { cancelAnimationFrame(this.#frame); this.#frame = 0; }
+    paneFrames.cancel(this.#job);
     if (this.#pinned) this.#unpin();
     this.undrawn();
-    this.#resizer.disconnect(); unsharpen(this.#sharp);
+    this.#resizer.disconnect(); unsharpen(this.#sharp); timePanes.delete(this);
     this.root.remove();
   }
   get #left(): number { return leftGutter(this.store.state); }
   protected palette = PALETTES.light!;
-  #frame = 0;
+  /** Its drawing in the panes' turns (pane-frames.ts): ahead of the others while the hand moves on it. */
+  readonly #job: PaneJob = { run: () => this.#prepare(), first: () => this.#pointer !== null && performance.now() - this.#handAt < HAND_MS };
   /** What the map does with a gesture on the time axis these panes share with it (set by `useTimeGestures`). */
   #time: ReturnType<HeatPane['timeGestures']> | null = null;
   /** What the map does with a wheel turn over a pane: it zooms the time axis they share (set by `useTimeGestures`). */
@@ -147,7 +155,11 @@ export abstract class TimePane {
   readonly #sharp: { resize(): void; paint(): void };
   readonly #resizer: ResizeObserver;
   /** Where the pointer (or the pinned finger) is, in the page, for a popup that is a page element rather than canvas drawing. */
-  protected pointer: { x: number; y: number } | null = null;
+  #pointer: { x: number; y: number } | null = null;
+  /** When the hand last moved here (pointed, pinned or left): its drawings go first in the panes' turns for `HAND_MS` after (pane-frames.ts). */
+  #handAt = -Infinity;
+  protected get pointer(): { x: number; y: number } | null { return this.#pointer; }
+  protected set pointer(p: { x: number; y: number } | null) { this.#pointer = p; this.#handAt = performance.now(); }
   /** The Range tool (set by the page), and a stretch of time being selected here: where the drag began, and where a finger last was. */
   #range: RangeTool | null = null;
   #selecting: { x: number; id: number } | null = null;
@@ -167,6 +179,7 @@ export abstract class TimePane {
     this.#sharp = { resize: () => this.#resize(), paint: () => { if (!this.#covered && this.canvas.getBoundingClientRect().width > 0) this.#prepare(); } };
     sharpens(this.#sharp);
     const source = this.#source = id;
+    timePanes.add(this);
     // A drag across a pane selects a stretch of time for the Range tool while it is armed, or with Ctrl (Cmd on a Mac) held. Otherwise a drag with
     // the main button moves the time axis the panes share with the map, as a finger's does: not from a table's rows it chooses (`ownsPress`), and
     // only once it has gone DRAG_MIN_PX, so a click (a table's row, a Bar stats candle) and a double click (maximize) stay what they were.
@@ -265,7 +278,7 @@ export abstract class TimePane {
   #touchHandlers(): GestureHandlers {
     const pin = (p: Pt): void => {
       if (p.x < 0 || p.x > this.plotW) { this.#unpin(); return; }
-      this.#pinned = p;
+      this.#pinned = p; this.pinChanged();
       const box = this.canvas.getBoundingClientRect(); this.pointer = { x: box.left + this.#left + p.x, y: box.top + p.y };
       this.store.set({ hover: { t: this.view.tOf(p.x, this.plotW), price: null, y: p.y, source: this.#source, touch: true } });
     };
@@ -292,9 +305,22 @@ export abstract class TimePane {
     };
   }
   #unpin(): void {
-    // The pointer the pin set goes with it: left set, a table on a plate stayed over the chart after the finger had let go.
-    this.#pinned = null; this.pointer = null;
+    this.#dropPin();
     if (this.store.state.hover?.touch) this.store.set({ hover: null }); else this.invalidate();
+  }
+  /** Let go of a finger's pin here; the pointer the pin set goes with it (left set, a table on a plate stayed over the chart after the finger had let go). */
+  #dropPin(): void { this.#pinned = null; this.pointer = null; this.pinChanged(); }
+  /**
+   * Take the page's reading for what a finger chose of this pane's own (the Depth pane's row it holds lit, pane-table.ts `holdTap`), as a pin here
+   * takes it, where the reading is one `from` names (another Depth pane's): it goes, and a finger's pin there with it. A pin here stays, and so does
+   * a reading on the map or another kind of pane, which lights no Depth band. One reading among the Depth panes, so one Depth band lit (review of
+   * 74680393: a row tapped in one Depth pane lit beside another pane's pinned band).
+   */
+  protected takeReading(from: (source: string) => boolean): void {
+    const hv = this.store.state.hover;
+    if (!hv || hv.source === this.#source || !from(hv.source)) return;
+    for (const pane of timePanes) if (pane !== this && pane.#source === hv.source && pane.#pinned) pane.#dropPin();
+    this.store.set({ hover: null });
   }
   /**
    * Pin the pointer at `p` (plot coordinates) for what the pane itself answers there (a script's tag, past the plot): no time is pinned, and
@@ -314,16 +340,19 @@ export abstract class TimePane {
   protected ownsPress(_x: number): boolean { return false; }
   /** Whether a tap at `p` (plot coordinates) is the pane's own (a row of its table), rather than one that pins the readout. */
   protected claimTap(_p: Pt): boolean { return false; }
+  /** A finger's pin was set, moved or let go of: what a tap held for the pane itself goes with it (the Depth pane's row, pane-table.ts `holdTap`). */
+  protected pinChanged(): void {}
   /** Header element, the grip target for drag-reordering. */
   get header(): HTMLElement { return this.head; }
   get plotW(): number { return Math.max(1, this.w - gutter(this.store.state)); }
   setPalette(name: string): void { this.palette = paletteOf(name); this.invalidate(); }
   /**
-   * Draw again at the next frame, unless the canvas has no width: a pane not on screen asks for nothing (on a phone the panes under the map
-   * sit in tabs, and the shown tab's data changes asked the hidden ones for frames several times a second, each only to find it had no
-   * room). Its canvas getting a width again (the resize) draws it.
+   * Draw again in the panes' turns (pane-frames.ts: at the next frame, or one or two later while other panes draw), unless the canvas has no
+   * width: a pane not on screen asks for nothing (on a phone the panes under the map sit in tabs, and the shown tab's data changes asked the
+   * hidden ones for frames several times a second, each only to find it had no room). Its canvas getting a width again (the resize) draws it.
+   * `urgent`: at the next frame whatever the turns, for the map's window moved by a hand, which every pane must follow in the same frame.
    */
-  invalidate(): void { if (!this.#frame && !this.#hidden && !this.#covered) this.#frame = requestAnimationFrame(() => { this.#frame = 0; this.#prepare(); }); }
+  invalidate(urgent = false): void { if (!this.#hidden && !this.#covered) paneFrames.request(this.#job, urgent); }
   #resize(): void {
     // Hidden is no width (closed, or a phone tab not shown); a pane squeezed to no height still draws its header's readout and its marks.
     const r = this.canvas.getBoundingClientRect(), hidden = r.width < 1, was = this.#hidden;
@@ -332,7 +361,8 @@ export abstract class TimePane {
     this.#hidden = hidden;
     // Hidden now: the pane draws nothing once, as it did each frame before (its table, card and marks are put away), then waits.
     if (hidden) { this.#endPan(); if (!was) this.#prepare(); return; }
-    this.invalidate();
+    // Urgent: the canvas was just cleared by its new size, and is blank until it draws (a splitter dragged, a pane maximized or given back).
+    this.invalidate(true);
   }
   #afterMask: (() => void) | null = null;
   /** Schedule a pane table draw after the replay mask and range band so a right-aligned plate over the plot is never erased by the mask. */
@@ -433,6 +463,8 @@ type LiqSeries = {
   closed: { from: number; to: number } | null;
   /** Where what is closed to this visitor ends (`LiqHistory.closedBefore`, not cut to the view, so a view wholly closed draws and reads nothing), or -Infinity. */
   closedTo: number;
+  /** The stretches nothing can fill (depth-gaps.ts), marked as such. */
+  gaps: LiqGap[];
   /** What it shows (`liq-view.ts`), how long a row stands without a later one (90 minutes; a rollup's four hours and that), whether it is the rollups. */
   view: LiqView; holdMs: number; wide: boolean;
   /** The profitable traders' orders the view shows are not on the server for some of this stretch (`LiqHistory.ordersAbsent`): said, never borrowed. */
@@ -497,7 +529,9 @@ function lensIcon(): SVGSVGElement {
 /** The liquidation levels' history every Depth pane reads (made at the first one's start), and the panes told when an answer lands. */
 let sharedDepthHistory: LiqHistory | null = null;
 const depthHistoryListeners = new Set<() => void>();
-const depthHistory = (): LiqHistory => sharedDepthHistory ??= new LiqHistory(undefined, { freeFrom, onSale: plusOnSale, pass: now => plusFree() ? FREE_PASS : plus().pass(now), refused: pass => { if (!plusFree()) plus().refused(pass); } });
+// Who reads which days (plus/tiers.ts): while Plus is free without tiers every day with no pass; under the tiers the days before the free ones
+// with a pass of Plus's level only, closed otherwise as before 11-24 (Addendum A, 2026-12-02).
+const depthHistory = (): LiqHistory => sharedDepthHistory ??= new LiqHistory(undefined, DEPTH_HISTORY_ACCESS);
 const depthHistoryChanged = (): void => { for (const listener of depthHistoryListeners) listener(); };
 
 export class DepthPane extends TimePane {
@@ -519,7 +553,10 @@ export class DepthPane extends TimePane {
     // for this view and these bands (the rollups have bands of their own: `#liqSeries`).
     const reach = this.#liqReach, bands = bandsOf(setup.bands('liq')), view = viewKey(setup.view()), drawn = this.#liqDrawn;
     const radii = drawn?.key === `${view}|${bands.join(',')}` ? drawn.radii : reach === null ? bands : bands.filter(r => r <= reach * (1 + 1e-9));
-    return depthHeldKey('liq', [], radii, view);
+    // Under the tiers, where the history is closed now (null while a pass counts): a snapshot of another cutoff is not summed. A wide view's
+    // rollups too once Plus went, whatever the loader's wide flag still says: only a drawing changes it (Sol r2, P2-1).
+    const cutoff = plusTiers() ? this.#history.closedBefore(Date.now()) : null;
+    return depthHeldKey('liq', [], radii, view, cutoff);
   }
   /** Why the liquidation levels have nothing to sum up, or '': another coin, or every band beyond the history's reach. */
   rangeEmpty(coin: string): string {
@@ -541,8 +578,11 @@ export class DepthPane extends TimePane {
   /** The pane is too short for a popup drawn on it, so where the table is not drawn what the pointer is over is said in a page element. */
   #card = new HoverCard();
   #lines: InfoLine[] | null = null;
-  /** The bands' figures on the pane (pane-table.ts): a click on a row brings that band forward, or puts it back. */
-  readonly #table = new PaneTable({ canvas: this.canvas, left: () => leftGutter(this.store.state), rangeGesture: () => this.rangeGesture, invalidate: () => this.invalidate(), defer: fn => this.deferOverlay(fn) }, row => this.#clickRow(row));
+  /**
+   * The bands' figures on the pane (pane-table.ts): a click on a row brings that band forward, or puts it back; a row under the pointer lights its
+   * band on the chart and the map as the pointer over that band does (`rowBand`), and a finger's tap holds it so, as a tap on the chart does.
+   */
+  readonly #table = new PaneTable({ canvas: this.canvas, left: () => leftGutter(this.store.state), rangeGesture: () => this.rangeGesture, invalidate: () => this.invalidate(), defer: fn => this.deferOverlay(fn), holdTap: true }, row => this.#clickRow(row));
   /** The bands drawn as terraces (depth-look.ts), cached: a pointer move only copies them. */
   readonly #bandLayer = new BandLayer();
   /** The band under the pointer, lit with its neighbours (depth-look.ts), and the one lit last (kept while the pointer stays near its edges). */
@@ -558,6 +598,9 @@ export class DepthPane extends TimePane {
   /** The Sound box in the header (the depth sound's switch). */
   #bell = document.createElement('input');
   readonly #preset = document.createElement('select');
+  /** The Bands control (its tip says the source's presets), and the menu it lists now (`presetMenu`, joined), filled again only when that changes. */
+  #bandsLabel: HTMLElement | null = null;
+  #presetList = '';
   readonly #edit = document.createElement('button');
   readonly #scale = document.createElement('select');
   readonly #tableBox = document.createElement('input');
@@ -613,8 +656,9 @@ export class DepthPane extends TimePane {
     this.head.querySelector('strong')!.after(helpButton('depthPane'));
     // What the bands add up: the order book's resting orders, or the liquidation levels of Hyperliquid's BTC positions.
     const source = el('label', { class: 'ctl', tip: t('What the bands add up: the order book\'s resting bids and asks, or the liquidation levels of Hyperliquid\'s BTC positions (longs below the price, shorts above), from HyperTracker about every 30 minutes.') }, t('Source'));
-    this.#source.append(new Option(t('Order book'), 'book'), new Option(t('Levels'), 'liq'));
-    this.#source.onchange = () => this.setup.setSource(this.#source.value === 'liq' ? 'liq' : 'book');
+    this.#source.append(new Option(t('Order book'), 'book'));
+    if (liqLevelsUrl()) this.#source.append(new Option(t('Levels'), 'liq'));
+    this.#source.onchange = () => this.setup.setSource(this.#source.value === 'liq' && liqLevelsUrl() ? 'liq' : 'book');
     source.append(this.#source);
     this.#levelsButton.setAttribute('aria-haspopup', 'dialog'); this.#levelsButton.setAttribute('aria-expanded', 'false');
     // The first pane opens the page's one choice (the liquidation column's too); a copy its own, which has no columns to split.
@@ -626,10 +670,12 @@ export class DepthPane extends TimePane {
     // Whose books: the venues switched on, the chart market's, or the markets chosen (shared with the Liquidity Tracker).
     this.#venues = new BookVenues(store);
     // The bands: a preset, or the person's own (Edit… opens them in a panel).
-    const bands = el('label', { class: 'ctl', tip: t('The distances from the price the pane adds up, each band holding the ones inside it: Near ±0.13 % to ±2 %, Balanced ±0.31 % to ±5 %, Wide ±1.25 % to ±20 %, or your own.') }, t('Bands'));
-    for (const [value, label] of [['near', t('Near ±2 %')], ['balanced', t('Balanced ±5 %')], ['wide', t('Wide ±20 %')], ['custom', t('Custom')]] as const) this.#preset.append(new Option(label, value));
+    // Each source its own presets (`presetMenu`), listed by `#sync`.
+    const bands = el('label', { class: 'ctl' }, t('Bands'));
+    this.#bandsLabel = bands;
     this.#preset.onchange = () => {
-      const preset = (DEPTH_PRESETS as readonly string[]).includes(this.#preset.value) ? this.#preset.value as DepthPreset : 'balanced';
+      const source = this.setup.source(), value = this.#preset.value;
+      const preset = presetReadable(source, value) ? value : (source === 'liq' ? LIQ_DEFAULT : DEPTH_DEFAULT).preset;
       this.#set({ preset, focus: null });
       if (preset === 'custom' && !this.#panel) this.#openEdit();
     };
@@ -674,6 +720,7 @@ export class DepthPane extends TimePane {
     // On a phone the source stays in the row and the rest waits behind the key (pane-tune.ts); on a desktop the venues fold last.
     this.#tune = addTune(this.head, [this.#venues.root, group, scale, bell, table], name, { fold: true });
     this.#lock.onclick = () => { togglePlus(this.#lock); };
+    this.#armDay();
     this.root.append(this.#lock);
     // A pass that comes or goes opens or closes the older days: the series is built again from what may now be read.
     this.#offPlus = plus().subscribe(() => { this.#history.accessChanged(); this.#liq = null; this.invalidate(); this.rangeStale(); });
@@ -687,9 +734,21 @@ export class DepthPane extends TimePane {
   destroy(): void {
     if (levelsOpen(this.#levelsButton)) closeLevels(false);
     this.#panel?.close();
-    this.#offPlus(); depthHistoryListeners.delete(this.#onHistory);
+    this.#offPlus(); depthHistoryListeners.delete(this.#onHistory); window.clearTimeout(this.#dayTimer); this.#dayTimer = 0;
     this.#tune?.dispose(); this.#card.remove(); this.#venues.close();
     this.dispose();
+  }
+  /** Under the tiers, the timer that wakes the pane at the next UTC midnight, when the free days move. */
+  #dayTimer = 0;
+  /**
+   * Under the tiers the free days end at UTC midnight: the pane draws again then and its Range summary is read again, a hidden pane's included,
+   * which its key then says is of another cutoff (Sol, P2-7). Off the tiers nothing is armed.
+   */
+  #armDay(): void {
+    window.clearTimeout(this.#dayTimer); this.#dayTimer = 0;
+    if (!plusTiers()) return;
+    const now = Date.now(), next = Math.floor(now / DAY_MS) * DAY_MS + DAY_MS + 1_000;
+    this.#dayTimer = window.setTimeout(() => { this.#dayTimer = 0; this.#liq = null; this.invalidate(); this.rangeStale(); this.#armDay(); }, next - now);
   }
   /** The lock at the near end of the closed stretch, under the header and inside the plot; out of sight when nothing in view is closed. */
   #placeLock(): void {
@@ -730,6 +789,7 @@ export class DepthPane extends TimePane {
     // The depth sound is judged on the first pane's bands: a copy has no switch for it (it is in the Sounds panel too).
     if (this.#bellLabel) this.#bellLabel.hidden = liq || !this.setup.first;
     this.#venues.root.hidden = liq; this.#venues.sync();
+    this.#listPresets(liq, s.preset);
     this.#preset.value = s.preset; this.#edit.hidden = s.preset !== 'custom';
     this.#scale.value = s.scale; this.#tableBox.checked = s.table;
     // The lens: lit while on; its kind and strength shown only then.
@@ -741,6 +801,23 @@ export class DepthPane extends TimePane {
     if (this.#lensKind.value !== s.lensKind) this.#lensKind.value = s.lensKind;
     if (this.#lensStrength.value !== String(s.lensStrength)) this.#lensStrength.value = String(s.lensStrength);
     this.#lensValue.textContent = s.lensStrength.toFixed(2);
+  }
+  /**
+   * The Bands menu of the source shown, with `current` chosen (`presetMenu`: a preset of the levels' from before 2026-12-03 is listed while it is
+   * the one chosen), and the control's tip naming the source's presets. The same select, so a menu open on it stays the one shown.
+   */
+  #listPresets(liq: boolean, current: DepthPreset): void {
+    const menu = presetMenu(liq ? 'liq' : 'book', current), list = `${liq ? 'liq' : 'book'}:${menu.join(',')}`;
+    if (list === this.#presetList) return;
+    const tip = liq ? t('The distances from the price the pane adds up, each band holding the ones inside it: Narrow ±1 % to ±5 %, Medium ±1 % to ±10 %, Standard ±1 %, then ±5 % to ±25 % in steps of 5 %, Log ±1.25 % doubling to ±20 %, then ±25 %, or your own.')
+      : t('The distances from the price the pane adds up, each band holding the ones inside it: Near ±0.13 % to ±2 %, Balanced ±0.31 % to ±5 %, Wide ±1.25 % to ±20 %, or your own.');
+    if (this.#presetList.split(':')[0] !== list.split(':')[0] && this.#bandsLabel) setTip(this.#bandsLabel, tip);
+    this.#presetList = list;
+    const names: Record<DepthPreset, string> = {
+      near: t('Near ±2 %'), balanced: t('Balanced ±5 %'), wide: t('Wide ±20 %'),
+      narrow: t('Narrow ±5 %'), medium: t('Medium ±10 %'), standard: t('Standard ±25 %'), log: t('Log ±25 %'), custom: t('Custom'),
+    };
+    this.#preset.replaceChildren(...menu.map(p => new Option(names[p], p)));
   }
   /** The lens's controls on the plot's top left, under the header (the Plus lock, when shown, goes under them). */
   #placeLens(): void {
@@ -790,19 +867,25 @@ export class DepthPane extends TimePane {
     const at = this.pointer;
     if (this.#lines && at) this.#card.show(this.#lines, at.x, at.y); else this.#card.hide();
   }
-  protected override undrawn(): void { this.#lines = null; this.#table.clear(); this.#card.hide(); this.#lockAt = null; this.#zone = null; this.#shareZone(null); this.#placeLens(); this.#placeLock(); }
+  protected override undrawn(): void { this.#lines = null; this.#table.clear(); this.#table.release(); this.#card.hide(); this.#lockAt = null; this.#zone = null; this.#shareZone(null); this.#placeLens(); this.#placeLock(); }
   /**
    * Share the band lit here with the map (`depthHover`), which shades where its money lies, or let go of it where this pane shared it: another
-   * Depth pane's is never let go of from here (each pane draws at its own times). The page is told only when the zone changed.
+   * Depth pane's is never let go of from here (each pane draws at its own times). The page is told only when the zone changed (depth-zone.ts `zoneAfter`).
    */
   #shareZone(zone: DepthZone | null): void {
-    const cur = this.store.state.depthHover;
-    if (zone === null ? cur === null || cur.pane !== this.paneSource : cur !== null && sameZone(cur, zone)) return;
-    this.store.set({ depthHover: zone });
+    const next = zoneAfter(this.store.state.depthHover, this.paneSource, zone);
+    if (next !== undefined) this.store.set({ depthHover: next });
   }
   protected override ownsPoint(x: number): boolean { return this.#table.owns(x, this.pointer); }
   protected override ownsPress(x: number): boolean { return this.#table.takesPress(x, this.pointer); }
-  protected override claimTap(p: Pt): boolean { return this.#table.tap(p); }
+  /** A finger's tap on a row: its band brought forward or put back, and the row held lit, which takes another Depth pane's reading (`takeReading`). */
+  protected override claimTap(p: Pt): boolean {
+    if (!this.#table.tap(p)) return false;
+    if (this.#table.pointed) this.takeReading(isDepthPane);
+    return true;
+  }
+  /** A finger's row lit by its tap goes when the finger pins, scrubs or lets go of a reading on the chart. */
+  protected override pinChanged(): void { this.#table.release(); }
   #clickRow(row: number): void { const s = this.#settings(); this.#set({ focus: s.focus === row ? null : row }); }
 
   /**
@@ -824,12 +907,13 @@ export class DepthPane extends TimePane {
     // too (round 2); only a read still to come is loading (Sol, review 2026-11-19).
     if (!edges) return shape.failed ? readFailed(shape.failed, view) : this.#history.ordersAbsent(view, v.t0, v.t1) ? ordersAbsent(view.group) : t('The liquidation levels\' history is loading…');
     // The history's buckets end at its last edge (±25 %): a wider band would leave out what lies past it, so it is not drawn. The rollups'
-    // thirteen buckets end on the presets' bands: a band between two of their edges would read a narrower one, so it is not drawn either.
+    // thirteen buckets end on the order book's preset bands and the levels' Log: a band between two of their edges (Standard's ±15 %) would
+    // read a narrower one, so it is not drawn either.
     const reach = edges[edges.length - 1]! / 100, bucket = (r: number): number => shape.wide ? bandOnEdge(edges, r) : bandIndex(edges, r);
     const inReach = radii.filter(r => r <= reach * (1 + 1e-9) && (!shape.wide || bucket(r) >= 0)), omitted = radii.filter(r => !inReach.includes(r));
     this.#liqReach = reach;
     this.#liqDrawn = { key: `${vk}|${asked.join(',')}`, radii: inReach };
-    if (!inReach.length) return shape.wide ? t('Views this wide read the 4-hour history, which has the preset bands only.') : t('Liquidation levels reach ±{pct} % at most.', { pct: reach * 100 });
+    if (!inReach.length) return shape.wide ? t('Views this wide read the 4-hour history, which has none of these bands; every band of the Log preset is in it.') : t('Liquidation levels reach ±{pct} % at most.', { pct: reach * 100 });
     radii = inReach;
     const w = depthColumns(pw), k = radii.length, t0 = v.t0, t1 = v.t1, until = replaying() ? pageNow() : now;
     // Plus: the history before the free days is closed to a visitor without a pass, from where the recording begins.
@@ -855,7 +939,12 @@ export class DepthPane extends TimePane {
       return { bid, ask, bidCoin, askCoin, rowAt };
     };
     const main = build(s.rows);
-    this.#liq = { key, series: { t0, t1, w, radii, answer: { k, bid: main.bid, ask: main.ask, bidCoin: main.bidCoin, askCoin: main.askCoin } }, rowAt: main.rowAt, rows: s.rows, idx, omitted, edges, closed,
+    // The gaps that cannot be filled: rows past the view are read only where the view's own stop short of its end, to see what ends a gap.
+    const last = s.rows[s.rows.length - 1], beyond = !!last && Math.min(t1, until) - last.fetchedAt > s.holdMs;
+    const rowsOf = (of: LiqView): LiqRow[] => this.#history.rows(t0, beyond ? t1 + 2 * 86_400_000 : t1, of);
+    const gaps = liqGaps(beyond ? rowsOf(view) : s.rows, { t0, t1, until, holdMs: s.holdMs, closedTo: closedTo ?? -Infinity, held: (from, to) => this.#history.holds(view, from, to),
+      liq: () => view.liq ? rowsOf({ ...view, stops: false, takes: false }) : null });
+    this.#liq = { key, series: { t0, t1, w, radii, answer: { k, bid: main.bid, ask: main.ask, bidCoin: main.bidCoin, askCoin: main.askCoin } }, rowAt: main.rowAt, rows: s.rows, idx, omitted, edges, closed, gaps,
       view, holdMs: s.holdMs, wide: s.wide, absent: s.ordersAbsent, takes: s.takes ? build(s.takes) : null, takeRows: s.takes, closedTo: closedTo ?? -Infinity };
     return this.#liq;
   }
@@ -919,12 +1008,14 @@ export class DepthPane extends TimePane {
       const was = this.#held, rows = liqHeld ? liqHeld.rows : null;
       // Liquidation levels: a rebuild for a view that moved (following live, every frame) says the same until its snapshots, bands or whole minutes
       // of its span change.
-      const sameLiq = (): boolean => !!was && !!rows && !!was.rows && was.source === 'liq' && was.key === depthHeldKey('liq', [], s.radii, liqHeld ? viewKey(liqHeld.view) : '') && was.rows.length === rows.length && rows.every((r, i) => r === was.rows![i])
+      // Under the tiers the snapshot's key carries where its history was closed (`depthHeldKey`'s cutoff), as the pane's `rangeKey` does now.
+      const cutoff = plusTiers() && liqHeld && Number.isFinite(liqHeld.closedTo) ? liqHeld.closedTo : null;
+      const sameLiq = (): boolean => !!was && !!rows && !!was.rows && was.source === 'liq' && was.key === depthHeldKey('liq', [], s.radii, liqHeld ? viewKey(liqHeld.view) : '', cutoff) && was.rows.length === rows.length && rows.every((r, i) => r === was.rows![i])
         && was.radii.join(',') === s.radii.join(',') && Math.floor(was.t0 / MINUTE) === Math.floor(s.t0 / MINUTE) && Math.floor(was.t1 / MINUTE) === Math.floor(s.t1 / MINUTE)
         && was.t1 >= pageNow() && (was.ordersAbsent ?? false) === (liqHeld?.absent ?? false) && (was.closedBefore ?? -Infinity) === (liqHeld ? liqHeld.closedTo : -Infinity);
       if (!was || (was.bid !== s.answer.bid && !sameLiq()) || was.coins !== coins || was.focus !== top || was.coin !== coin) {
         const ids = liqHeld ? [] : (this.#series?.ids ?? []);
-        this.#publish({ key: depthHeldKey(liqHeld ? 'liq' : 'book', ids, s.radii, liqHeld ? viewKey(liqHeld.view) : ''), source: liqHeld ? 'liq' : 'book', ids, t0: s.t0, t1: s.t1, w: s.w, radii: s.radii,
+        this.#publish({ key: depthHeldKey(liqHeld ? 'liq' : 'book', ids, s.radii, liqHeld ? viewKey(liqHeld.view) : '', cutoff), source: liqHeld ? 'liq' : 'book', ids, t0: s.t0, t1: s.t1, w: s.w, radii: s.radii,
           bid: s.answer.bid, ask: s.answer.ask, bidCoin: s.answer.bidCoin, askCoin: s.answer.askCoin, present: liqHeld ? null : s.answer.present ?? null,
           centred: liqHeld ? null : s.answer.centred ?? null, stepMs: liqHeld ? 0 : s.answer.stepMs ?? MINUTE, answeredAt: liqHeld ? Infinity : this.#series?.answeredAt ?? 0,
           rows, buckets: liqHeld ? liqHeld.idx : null, omitted: liqHeld ? liqHeld.omitted : [], coins, coin, focus: top, ...(liqHeld?.closed ? { closedFrom: liqHeld.closed.from, closedTo: liqHeld.closed.to } : {}), ...(liqHeld && Number.isFinite(liqHeld.closedTo) ? { closedBefore: liqHeld.closedTo } : {}),
@@ -952,6 +1043,7 @@ export class DepthPane extends TimePane {
     const closed = liqHeld?.closed ?? null, closedX = closed ? Math.min(pw, v.xOf(closed.to, pw)) : 0;
     if (liq && lastX < 0) {
       if (closed) { say(t('This stretch of the liquidation levels\' history is part of Plus.')); this.#lockAt = closedX; return; }
+      if (liqHeld?.gaps.length) { say(gapText(liqHeld.gaps[0]!)); return; }
       const kind = liqHeld ? curveOf(liqHeld.view) : 'liq';
       // The profitable traders' orders the server does not have yet: said so, never everyone's drawn under their name.
       if (liqHeld?.absent) { say(ordersAbsent(liqHeld.view.group)); return; }
@@ -1064,10 +1156,34 @@ export class DepthPane extends TimePane {
       }
       ctx.lineWidth = 1;
     }
+    // The table's reading (see above): each band's figures, and what its foot says of them; read before the band lit, which a row of the table
+    // can choose. Pointing at the column that holds now, or past the newest column, reads the books now too: that column is a mean of the minutes in it.
+    const nowX = Math.max(0, Math.min(s.w - 1, Math.floor((newestT - s.t0) / (s.t1 - s.t0) * s.w)));
+    let rows: { r: number; bid: number; ask: number }[], foot: string, readRow: LiqRow | null = null, readTake: LiqRow | null = null, live = false;
+    if (liq) {
+      ({ row: readRow, take: readTake } = liqRead(pointed ? hv!.t : null));
+      rows = s.radii.map((r, j) => ({ r, bid: readRow ? liqFigure(readRow, 'long', j) : NaN, ask: readRow ? liqFigure(readRow, 'short', j) : NaN }));
+      const gap = !readRow && pointed ? liqHeld!.gaps.find(g => hv!.t >= g.from && hv!.t < g.to) : undefined;
+      foot = readRow ? t('positions as of {time}', { time: clock(readRow.asOf, true) }) : gap ? gapText(gap) : '';
+    } else {
+      live = !!liveNow && readsBooksNow({ liveAt: liveNow.at, until, t1: s.t1, replay: replaying(), pointer: pointed ? hv!.t : null, nowColumnStart: colT(nowX), pastNewest: readX >= 0 && readX === lastX && !has(under) }).table;
+      rows = s.radii.map((r, j) => ({ r, bid: live ? liveFigure('bid', j) : readX >= 0 ? bid[at(readX, j)]! : NaN, ask: live ? liveFigure('ask', j) : readX >= 0 ? ask[at(readX, j)]! : NaN }));
+      if (live) { readTime = liveNow!.at; if (pointed) this.cursorT = newestT; }
+      foot = Number.isFinite(readTime) ? (pointed && !live ? clock(readTime, true) : `${t('newest')} ${clock(readTime)}`) : '';
+    }
     // The band under the pointer, in this pane, lit with its neighbours and the same band across the price; the table lights its row and its
-    // lines speak of it (Karl, 2026-11-22). Over bare ground, past the newest column or in another pane, nothing is lit.
+    // lines speak of it (Karl, 2026-11-22). Over bare ground, past the newest column or in another pane, nothing is lit. A row of the table under
+    // the pointer, or tapped, lights its band as the pointer over that band would (`rowBand`; Karl, 2026-12-03: "the same effect basically that
+    // happens if you hover over the depth map directly, but from the summary table"), ahead of a reading a finger pinned on the chart, at the
+    // moment the table reads, which the map shades from the column holding it (`litCol`: the pinned one; with no pin, or one past the newest
+    // such as a tap in the empty strip the table stands in, the levels' newest snapshot's, the books now, or the newest column, as the table
+    // reads them there). The mouse is never over both: over the plot no row is lit. One Depth pane on the page lights a band (`paneLit`): a row
+    // lit here goes once the reading is another Depth pane's.
     const overPlot = pointed && hv!.source === this.paneSource && under >= 0 && hv!.y >= 0 && hv!.y <= ph;
-    const lit = this.#lit = overPlot ? bandUnder({ k, top, bid: dBid, ask: dAsk, mid, yOf }, under, hv!.y, this.#lit, ph > 320 ? 3 : 1.5) : null;
+    const { lit, fromRow } = paneLit({ table: this.#table, on: settings.table, own: this.paneSource, hover: hv, rows, top,
+      plot: () => overPlot ? bandUnder({ k, top, bid: dBid, ask: dAsk, mid, yOf }, under, hv!.y, this.#lit, ph > 320 ? 3 : 1.5) : null });
+    this.#lit = lit;
+    const litCol = !fromRow ? under : liq ? (pointed && hv!.t < until ? under : lastX) : live ? nowX : readX;
     if (lit) this.#litPainter.paint(ctx, { look: 'terraces', palette: p, up: upInk, down: downInk, w: s.w, k, top, bid: dBid, ask: dAsk, xs, mid, yOf, pw, ph }, lit, this.dpr);
     // The take profits of the watched band: a dashed line in the text's ink each side (`TAKE_DASH`, their look everywhere), so they read apart
     // from the levels' rings; each dash cased in the page's ground, so it stands out on the bands' fills as well as on the empty plot.
@@ -1112,6 +1228,7 @@ export class DepthPane extends TimePane {
       }
     }
     ctx.strokeStyle = p.line; ctx.beginPath(); ctx.moveTo(0, mid + 0.5); ctx.lineTo(pw, mid + 0.5); ctx.stroke();
+    if (liqHeld) paintGaps(ctx, liqHeld.gaps, { xOf: time => v.xOf(time, pw), pw, ph, mid, muted: p.muted, bg: p.bg });
     // The scale: the top, half the height (a quarter of the top on Detail, which is the square root) and zero, the same up and down.
     // Through a weighted lens no one figure stands for a height across the columns: the scale keeps its zero alone (the crosshair's tag reads the column).
     const axisX = this.w - AXIS_W + 6, halfValue = shareValue(0.5);
@@ -1132,34 +1249,22 @@ export class DepthPane extends TimePane {
       ctx.globalAlpha = 0.85; ctx.fillStyle = p.bg; ctx.fillRect(8, 4 + below, Math.max(0, ...lines.map(measure)) + 8, 2 + 14 * lines.length);
       ctx.globalAlpha = 1; ctx.fillStyle = p.muted; lines.forEach((line, i) => ctx.fillText(line, 12, 11 + below + 14 * i)); ctx.restore();
     }
-    // The table's reading (see above): each band's figures, and what its foot says of them.
-    let rows: { r: number; bid: number; ask: number }[], foot: string, readRow: LiqRow | null = null, readTake: LiqRow | null = null, live = false;
-    if (liq) {
-      ({ row: readRow, take: readTake } = liqRead(pointed ? hv!.t : null));
-      rows = s.radii.map((r, j) => ({ r, bid: readRow ? liqFigure(readRow, 'long', j) : NaN, ask: readRow ? liqFigure(readRow, 'short', j) : NaN }));
-      foot = readRow ? t('positions as of {time}', { time: clock(readRow.asOf, true) }) : '';
-    } else {
-      // Pointing at the column that holds now, or past the newest column, reads the books now too: that column is a mean of the minutes in it.
-      const nowX = Math.max(0, Math.min(s.w - 1, Math.floor((newestT - s.t0) / (s.t1 - s.t0) * s.w)));
-      live = !!liveNow && readsBooksNow({ liveAt: liveNow.at, until, t1: s.t1, replay: replaying(), pointer: pointed ? hv!.t : null, nowColumnStart: colT(nowX), pastNewest: readX >= 0 && readX === lastX && !has(under) }).table;
-      rows = s.radii.map((r, j) => ({ r, bid: live ? liveFigure('bid', j) : readX >= 0 ? bid[at(readX, j)]! : NaN, ask: live ? liveFigure('ask', j) : readX >= 0 ? ask[at(readX, j)]! : NaN }));
-      if (live) { readTime = liveNow!.at; if (pointed) this.cursorT = newestT; }
-      foot = Number.isFinite(readTime) ? (pointed && !live ? clock(readTime, true) : `${t('newest')} ${clock(readTime)}`) : '';
-    }
     // The lit band, shaded on the map where its money lies (depth-zone.ts): its ring from the band inside it to its own edge, measured from the
     // price its figure was. The order book's on each column's own centre (the books now where the table reads them); the levels' from the read
-    // snapshot's mark out to the bucket edges their figures reach, with the newest snapshot's across the stripe (not in a replay, which has none).
+    // snapshot's mark out to the bucket edges their figures reach, at the time its positions describe, with the ring across the stripe from the
+    // snapshot the stripe draws (`stripeRing`: the live levels, else the history's newest; not in a replay, which has none).
     if (lit && depthZoneOn()) {
       const inkOf = (side: 'up' | 'down'): 'bid' | 'ask' => bidAskKey(side === 'up' ? sides.above : sides.below);
-      const ink = inkOf(lit.side), across = inkOf(lit.side === 'up' ? 'down' : 'up'), m0 = colT(under), m1 = colT(under + 1);
+      const ink = inkOf(lit.side), across = inkOf(lit.side === 'up' ? 'down' : 'up'), m0 = colT(litCol), m1 = colT(litCol + 1);
       const ring = ringOf(s.radii, lit.j, liqHeld ? { edges: liqHeld.edges, idx: liqHeld.idx } : undefined);
       if (ring && liqHeld) {
-        const row = readRow ?? liqHeld.rows[liqHeld.rowAt[under] ?? -1] ?? null, newest = liqRead(null).row;
-        if (row) this.#zone = { pane: this.paneSource, source: 'liq', side: lit.side, ...ring, ink, across, moment: { t0: m0, t1: m1, centre: row.mark }, ribbon: null,
-          now: newest && !replaying() ? { centre: newest.mark, strong: newest === row } : null };
+        const row = readRow ?? liqHeld.rows[liqHeld.rowAt[litCol] ?? -1] ?? null, newest = liqRead(null).row, src = this.hub.liqLevels;
+        const drawn = src.state === 'off' || src.state === 'other-coin' ? null : src.levels;
+        if (row) this.#zone = { pane: this.paneSource, source: 'liq', side: lit.side, ...ring, ink, across, moment: { t0: m0, t1: m1, centre: row.mark, asOf: row.asOf }, ribbon: null,
+          now: replaying() ? null : stripeRing(drawn, newest, row) };
       } else if (ring) {
-        const mids = s.answer.mid ?? null, centre = live && liveNow ? liveNow.mid : mids?.[under] ?? NaN;
-        if (centre > 0) this.#zone = { pane: this.paneSource, source: 'book', side: lit.side, ...ring, ink, across, moment: { t0: m0, t1: m1, centre },
+        const mids = s.answer.mid ?? null, centre = live && liveNow ? liveNow.mid : mids?.[litCol] ?? NaN;
+        if (centre > 0) this.#zone = { pane: this.paneSource, source: 'book', side: lit.side, ...ring, ink, across, moment: { t0: m0, t1: m1, centre, asOf: null },
           ribbon: mids ? { t0: s.t0, t1: s.t1, w: s.w, mid: mids, cut: cutW } : null, now: null };
       }
     }
@@ -1237,7 +1342,7 @@ export class DepthPane extends TimePane {
     // A table on a plate over the plot starts under the lens's controls at its top left where it reaches that far across.
     const lensH = this.#lensRoot.offsetHeight, lensW = this.#lensRoot.offsetWidth;
     return this.#table.draw(ctx, p, { w: this.w, h: this.h, plotW: this.plotW, axisW: AXIS_W, pointing, rest, ...(lensH > 0 ? { plateTop: lensH + 10, plateTopX: lensW + 14 } : {}) }, {
-      heads, minCols: 3, focus, lit, foot: `${time}${unit}`, rows: depthTableRows(rows, p, sides, ranks), lines, brief, briefRoom: keepBrief, restKey,
+      heads, minCols: 3, focus, lit, foot: rows.some(r => Number.isFinite(r.bid)) ? `${time}${unit}` : time, rows: depthTableRows(rows, p, sides, ranks), lines, brief, briefRoom: keepBrief, restKey,
     });
   }
 
@@ -1359,9 +1464,103 @@ export function depthLiqReadout(h: { whose: string; band: string; long: number; 
   return `${h.whose}±${h.band}% ${letters[0]} <b class="${below}">${amountText(h.long, h.coins)}</b> ${letters[1]} <b class="${above}">${amountText(h.short, h.coins)}</b> Δ <b${d ? ` class="${d > 0 ? 'bid' : 'ask'}"` : ''}>${h.coins ? tableSigned(d) : signedText(d)}</b>${h.unit}${larger}${tp} · ${t('positions as of {time}', { time: h.asOf })}`;
 }
 
+/**
+ * What the OI table says under its rows where its card's lines do not fit (`TableSpec.brief`): the figures (the level, the change, the candle before,
+ * the rank, who opened and closed) without the sentences that say how they were read, which take two or three rows each. The pane shows no card
+ * beside its table (Karl, 2026-12-05), so these are what is left of a candle with a note more than the pane has room for.
+ */
+export const oiTableBrief = (lines: readonly InfoLine[]): InfoLine[] => lines.filter(line => !line.wrap);
+
+const SHORT_SIGMA = /[-−]?\d+(?:\.\d+)?(?:e[+-]?\d+)?σ/i;
+const sameInfoLines = (a: readonly InfoLine[], b: readonly InfoLine[]): boolean =>
+  a.length === b.length && a.every((x, i) => x === b[i] || (x.label === b[i]!.label && x.text === b[i]!.text && x.rule === b[i]!.rule));
+const compactUnusual = (lines: readonly InfoLine[], sigma?: number | null): InfoLine[] => {
+  const unusual = t('Unusual');
+  const direct = sigma !== undefined && sigma !== null && Number.isFinite(sigma) ? `${sigma.toFixed(1)}σ` : null;
+  return lines.map(line => {
+    if (line.label !== unusual) return line;
+    const text = direct ?? SHORT_SIGMA.exec(line.text)?.[0] ?? line.text;
+    return text !== line.text ? { ...line, text } : line;
+  });
+};
+const stripCoinSuffix = (lines: readonly InfoLine[], coin: string): InfoLine[] => {
+  if (!coin) return [...lines];
+  const suffix = ` ${coin}`;
+  return lines.map(line => line.label !== undefined && line.text.endsWith(suffix) ? { ...line, text: line.text.slice(0, -suffix.length) } : line);
+};
+
+/**
+ * Progressive fallbacks for the OI table's summary under its rows (`TableSpec.briefs`, Karl 2026-12-06). A flagged big candle adds `Unusual`
+ * (one row taller and often wider across translations), and active candles often add `Takers even` or `Side unknown` (10–11 rows vs 9): stripping
+ * only wrapped notes (`oiTableBrief`) left the whole summary blank whenever one extra row or wide line missed the pane's room. Each step sheds
+ * less essential context (and drops the redundant trailing coin unit, already in the foot, when width is tight) so `New longs` / `New shorts` /
+ * `Longs closed` / `Shorts closed` stay together and visible wherever they fit, keeping `Takers even` / `Side unknown` when they are the only
+ * attribution on the candle.
+ */
+export function oiTableBriefs(lines: readonly InfoLine[], opts: { coin?: string; sigma?: number | null } = {}): InfoLine[][] {
+  const base = oiTableBrief(lines), out: InfoLine[][] = [], coin = opts.coin ?? '';
+  const push = (next: InfoLine[]): void => { if (next.length && (!out.length || !sameInfoLines(next, out[out.length - 1]!))) out.push(next); };
+  const pushTight = (next: InfoLine[]): void => { push(next); if (coin) push(stripCoinSuffix(next, coin)); };
+  const unusual = t('Unusual'), rank = t('Rank in view'), before = t('Candle before'), oiLabel = t('Open interest');
+  const even = t('Takers even'), unknown = t('Side unknown');
+  const who = new Set([t('New longs'), t('New shorts'), t('Longs closed'), t('Shorts closed')]);
+  const hasWho = (xs: readonly InfoLine[]): boolean => xs.some(l => l.label !== undefined && who.has(l.label));
+  let cur = base;
+  push(cur);
+  cur = compactUnusual(cur, opts.sigma); pushTight(cur);
+  cur = cur.filter(l => !(l.label === undefined && l.color === 'muted')); pushTight(cur);
+  if (hasWho(cur)) { cur = cur.filter(l => l.label !== even && l.label !== unknown); pushTight(cur); }
+  cur = cur.filter(l => l.label !== unusual); pushTight(cur);
+  cur = cur.filter(l => l.label !== rank); pushTight(cur);
+  cur = cur.filter(l => l.label !== before); pushTight(cur);
+  cur = cur.filter(l => !(l.label === undefined && l.color === 'above')); pushTight(cur);
+  cur = cur.filter(l => l.label !== even && l.label !== unknown); pushTight(cur);
+  if (hasWho(cur)) {
+    cur = cur.filter(l => l.label !== oiLabel); pushTight(cur);
+    cur = cur.filter(l => l.label !== 'Δ'); pushTight(cur);
+  }
+  push(base.filter(l => l.label === oiLabel || l.label === 'Δ'));
+  push(base.filter(l => l.label === 'Δ'));
+  push(base.filter(l => l.label === oiLabel));
+  return out;
+}
+
+/**
+ * Room the OI table reserves at rest when Highlights is on: one extra row for `Unusual` where the pane fits it, so hovering a flagged big candle
+ * keeps every line without shifting the venue rows.
+ */
+export function oiTableReserve(lines: readonly InfoLine[], highlightOn: boolean): InfoLine[][] | undefined {
+  if (!highlightOn) return undefined;
+  const base = compactUnusual(oiTableBrief(lines)), unusual = t('Unusual');
+  if (!base.length || base.some(l => l.label === unusual)) return undefined;
+  return [[...base, { label: unusual, text: '99.9σ', bold: true }]];
+}
+
 /** The OI pane's table: a venue a row, its open interest in coins, its change over the candle read and its share of those read then. */
 export function oiTableRows(venues: readonly OiVenue[], p: Pick<Palette, 'bid' | 'ask' | 'text' | 'muted'>): TableCell[][] {
   return venues.map(v => [{ text: venueLabel(v.id) }, { text: tableText(v.oi) }, { text: v.change === null ? '–' : tableSigned(v.change), color: v.change ? tableInk(v.change > 0 ? p.bid : p.ask, p) : undefined }, { text: `${Math.round(v.share * 100)}%`, color: p.muted }]);
+}
+
+/**
+ * The OI pane's table rows over the historical estimate before the seam (or a gap candle with no per-venue readings): keeps the same venue
+ * order as `oiVenuesAt` (newest OI descending) so rows never jump across the seam, fills each venue read in the estimate with its OI, Δ, and
+ * share of the estimated total, and shows muted dashes for venues whose history does not reach back that far.
+ */
+export function oiEstimateTableRows(parts: readonly OiPart[], at: ReadonlyMap<string, { oi: number; change: number | null }> | undefined, estimateLevel: number, p: Pick<Palette, 'bid' | 'ask' | 'text' | 'muted'>): TableCell[][] {
+  const ordered = [...parts].sort((a, b) => (b.bars[b.bars.length - 1]?.[4] ?? 0) - (a.bars[a.bars.length - 1]?.[4] ?? 0));
+  // Never over the whole: a venue that returns after a gap is not in the estimate yet, though its reading is here.
+  let read = 0; for (const part of parts) read += at?.get(part.id)?.oi ?? 0;
+  const whole = estimateLevel > 0 ? Math.max(estimateLevel, read) : 0;
+  return ordered.map(part => {
+    const v = at?.get(part.id);
+    if (!v) return [{ text: venueLabel(part.id) }, { text: '–', color: p.muted }, { text: '–', color: p.muted }, { text: '–', color: p.muted }];
+    return [
+      { text: venueLabel(part.id) },
+      { text: tableText(v.oi) },
+      { text: v.change === null ? '–' : tableSigned(v.change), color: v.change ? tableInk(v.change > 0 ? p.bid : p.ask, p) : undefined },
+      { text: whole > 0 ? `${Math.round(v.oi / whole * 100)}%` : '–', color: p.muted },
+    ];
+  });
 }
 
 /** The OI change bars' alpha with Highlights off (on: 1 for a bar that stands out, 0.38 for the rest), and the faintest an NL/NS bar's weaker side is drawn. */
@@ -1544,14 +1743,14 @@ export class OiPane extends TimePane {
     return binanceOiArchive(listing.symbol, from, to, webGet).then(rows => aggregateOi(rows.map(r => ({ ...r, base: Number(r.base) * listing.unit })), period));
   }, () => this.invalidate());
   #seam: { parts: readonly OiPart[]; oi: readonly OiBar[]; id: string; seam: OiLongAnchor | null } | null = null;
-  #chained: { seam: OiLongAnchor; period: number; rows: readonly (readonly OiBar[])[]; out: { bars: OiBar[]; venues: string[][]; sums: number[] } } | null = null;
+  #chained: { seam: OiLongAnchor; period: number; rows: readonly (readonly OiBar[])[]; out: { bars: OiBar[]; venues: string[][]; sums: number[]; at: ReadonlyMap<string, { oi: number; change: number | null }>[] } } | null = null;
   /**
    * The long view, for venues added together that count Binance's or Bybit's perpetual and a view that starts before the readings held: the
    * seam (`oiLongSeamOf`), the venues' readings before it chained back from the line's level there (`oiLongChain`: each step moves by the
    * venues read at both its ends), and their period (the chart's while none are held yet). Null otherwise, and in a replay, which shows what
    * was known at its moment. Not for a view inside the readings held (review, 2026-10-30: the estimate took the place of the readings).
    */
-  #extension(parts: readonly OiPart[], oi: readonly OiBar[], tf: number): { seam: OiLongAnchor; period: number; bars: readonly OiBar[]; venues: readonly (readonly string[])[]; sums: readonly number[] } | null {
+  #extension(parts: readonly OiPart[], oi: readonly OiBar[], tf: number): { seam: OiLongAnchor; period: number; bars: readonly OiBar[]; venues: readonly (readonly string[])[]; sums: readonly number[]; at: readonly ReadonlyMap<string, { oi: number; change: number | null }>[] } | null {
     if (replaying() || parts.length < 2) return null;
     const markets = currentCoin().markets;
     const bybit = markets.bybit && !markets.bybit.inverse ? `bybit:${markets.bybit.symbol}` : null, binance = markets.binance && !markets.binance.inverse ? `binance:${markets.binance.symbol}` : null;
@@ -1567,7 +1766,7 @@ export class OiPane extends TimePane {
       const rows = reader.rows(id, period, v, seam.t);
       if (rows) held.set(id, rows);
     }
-    if (!held.size) return { seam, period: tf, bars: [], venues: [], sums: [] };
+    if (!held.size) return { seam, period: tf, bars: [], venues: [], sums: [], at: [] };
     // One period for the chain: the one asked where a venue holds it, else the nearest held; a venue still being read at it waits.
     const use = [...held.values()].some(h => h.period === period) ? period : [...held.values()][0]!.period;
     const rows = new Map([...held].filter(([, h]) => h.period === use).map(([id, h]) => [id, h.bars] as const)), list = [...rows.values()];
@@ -1575,13 +1774,13 @@ export class OiPane extends TimePane {
     const sameSeam = (a: OiLongAnchor): boolean => a.t === seam.t && a.level === seam.level && a.at.size === seam.at.size && [...a.at].every(([id, x]) => seam.at.get(id) === x);
     if (!was || !sameSeam(was.seam) || was.period !== use || was.rows.length !== list.length || list.some((r, i) => r !== was.rows[i])) this.#chained = { seam, period: use, rows: list, out: oiLongChain(rows, use, seam) };
     const out = this.#chained!.out;
-    return { seam, period: use, bars: out.bars, venues: out.venues, sums: out.sums };
+    return { seam, period: use, bars: out.bars, venues: out.venues, sums: out.sums, at: out.at };
   }
   #paint(): void {
     const { ctx, palette: p, view: v } = this, pw = this.plotW, ph = this.h, state: AppState = this.store.state;
     // Replay: the bar under way at its moment would carry what came after; only bars that ended by then.
     if (this.#venues.value !== state.oiMarkets) this.#venues.value = state.oiMarkets;
-    this.#choose.hidden = state.oiMarkets !== 'custom';
+    setHidden(this.#choose, state.oiMarkets !== 'custom');
     // Venues added together: the sum is made of the bars that ended by the replay's moment (oiPartsUntil), as NL/NS makes its own.
     const chartTf = TIMEFRAMES[state.timeframe] ?? 3_600_000, chartParts = oiPartsUntil(state.oiParts, chartTf, replaying() ? Math.floor(pageNow() / chartTf) * chartTf : Infinity);
     // Venues added together: the level chained from the bars' changes (it ends at the total now), so a venue whose readings start or stop
@@ -1753,17 +1952,25 @@ export class OiPane extends TimePane {
     if (split && visible.length) { ctx.fillText(`±${amount(scaleDelta)}`, this.w - AXIS_W + 6, mid); }
     // Readout: the hovered sample, else the newest, with where the data comes from and how old it is.
     const hover = state.hover;
-    // Over the venues' history: the estimate there, marked as one, with the venues it was chained over.
+    // Over the venues' history: the estimate there, marked as one, with the venues it was chained over. Keep the Table drawn across the seam too
+    // (Karl, 2026-12-06: hovering left of the seam on 1m zoomed out made the table vanish and popped the floating card back up).
     if (hover && early.length && hover.t < oi[seamI]![0]) {
       let j = 0;
       while (j + 1 < early.length && early[j + 1]![0] <= hover.t) j++;
       const there = early[j]!, change = j > 0 ? there[4] - early[j - 1]![4] : null, sign = change === null ? '' : change > 0 ? '+' : change < 0 ? '−' : '';
+      const before = j > 1 ? early[j - 1]![4] - early[j - 2]![4] : null;
       const name = Object.entries(TIMEFRAMES).find(([, ms]) => ms === ep)?.[0] ?? '';
       const venues = ext!.venues[j] ?? [], sum = ext!.sums[j] ?? 0, k = sum > 0 ? (there[4] / sum).toFixed(2) : '';
       const from = venues.length > 1 ? t('from Binance\'s and Bybit\'s {period} history, scaled to meet the line', { period: name })
         : venues[0]?.startsWith('binance:') ? t('from Binance\'s {period} history ×{k}, scaled to meet the line', { period: name, k })
         : t('from Bybit\'s {period} history ×{k}, scaled to meet the line', { period: name, k });
-      if (this.pointer) this.#lines = oiCardLines({ time: there[0], level: there[4], change, before: null, rank: null, of: 0, sigma: null, source: from, staleMin: null, estimate: true });
+      const card = oiCardLines({ time: there[0], level: there[4], change, before, rank: null, of: 0, sigma: null, source: from, staleMin: null, estimate: true });
+      if (this.pointer) this.#lines = card;
+      if (state.oiTable && parts.length > 1) {
+        const room: TableRoom = { w: this.w, h: ph, plotW: pw, axisW: AXIS_W, pointing: this.pointer !== null, rest: false }, foot = `${clock(there[0], true)} ${coinOf(state)}`;
+        const lines = tableLines(card), briefs = oiTableBriefs(lines, { coin: coinOf(state) });
+        if (this.#table.draw(ctx, p, room, { heads: ['', 'OI', 'Δ', t('Share')], minCols: 2, cardCols: 1, focus: -1, foot, rows: oiEstimateTableRows(parts, ext!.at[j], there[4], p), lines, briefs, briefRows: state.oiChange === 'who' ? 4 : 2, restKey: `${state.marketId}\u0001${state.timeframe}\u0001${state.oiChange}\u0001${highlight.on}` })) this.#lines = null;
+      }
       say(`${t('base')} <b>≈ ${fmtPrice(there[4], 1)}</b>${change === null ? '' : ` Δ <b class="${change > 0 ? 'bid' : change < 0 ? 'ask' : ''}">≈ ${sign}${fmtPrice(Math.abs(change), 1)}</b>`} <span class="muted">${from}</span>`);
       return;
     }
@@ -1794,7 +2001,10 @@ export class OiPane extends TimePane {
     };
     if (over >= 0) this.#lines = cardAt(over);
     // Who holds it and who moved it, at the bar read, and under them what the card says of that bar (its level, change, rank, who opened and closed).
-    // A table that holds all of it takes the card's place, as on every pane with one; beside a table that cannot, the card stays.
+    // With Table on the pane shows no card, as the Depth pane does (Karl, 2026-12-05: "when the table is enabled, it should never appear"): wherever
+    // the table is drawn the card is not, also beside a table too short for every line. A candle whose card says a note more than the one at rest
+    // (some venues not read minute by minute, a side the price decided) did not fit and brought the card back on that candle alone, so it came and
+    // went as the pointer crossed the candles. Where the lines do not fit, their figures without the notes do (`oiTableBrief`).
     // Grouped: the venues as read at the drawn candle's last chart candle (its level's), each with its own change over the drawn candle as the
     // chart candles count it (`groupVenues`), as the Range rows say.
     const venuesThen = state.oiTable && parts.length > 1 ? grouped
@@ -1803,7 +2013,18 @@ export class OiPane extends TimePane {
     if (venuesThen.length) {
       const room: TableRoom = { w: this.w, h: ph, plotW: pw, axisW: AXIS_W, pointing: this.pointer !== null, rest: !hover }, foot = `${hover ? clock(bar[0], true) : `${t('newest')} ${clock(bar[0])}`} ${coinOf(state)}`;
       const lines = tableLines(over === shown && this.#lines ? this.#lines : cardAt(shown));
-      if (this.#table.draw(ctx, p, room, { heads: ['', 'OI', 'Δ', t('Share')], minCols: 2, cardCols: 1, focus: -1, foot, rows: oiTableRows(venuesThen, p), lines, restKey: `${state.marketId}\u0001${state.timeframe}\u0001${state.oiChange}\u0001${highlight.on}` })?.complete) this.#lines = null;
+      const shownSigma = flagged && Number.isFinite(analysis.sigma[shown]) ? analysis.sigma[shown]! : null;
+      const briefs = oiTableBriefs(lines, { coin: coinOf(state), sigma: shownSigma });
+      const restLines = !hover && !this.pointer ? oiTableReserve(lines, highlight.on) : undefined;
+      if (this.#table.draw(ctx, p, room, { heads: ['', 'OI', 'Δ', t('Share')], minCols: 2, cardCols: 1, focus: -1, foot, rows: oiTableRows(venuesThen, p), lines, briefs, briefRows: state.oiChange === 'who' ? 4 : 2, restKey: `${state.marketId}\u0001${state.timeframe}\u0001${state.oiChange}\u0001${highlight.on}`, ...(restLines ? { restLines } : {}) })) this.#lines = null;
+    } else if (state.oiTable && parts.length > 1) {
+      // Gap candle with no per-venue readings: keep the venue list with muted dashes so the table never vanishes mid-hover.
+      const room: TableRoom = { w: this.w, h: ph, plotW: pw, axisW: AXIS_W, pointing: this.pointer !== null, rest: !hover }, foot = `${hover ? clock(bar[0], true) : `${t('newest')} ${clock(bar[0])}`} ${coinOf(state)}`;
+      const lines = tableLines(over === shown && this.#lines ? this.#lines : cardAt(shown));
+      const shownSigma = flagged && Number.isFinite(analysis.sigma[shown]) ? analysis.sigma[shown]! : null;
+      const briefs = oiTableBriefs(lines, { coin: coinOf(state), sigma: shownSigma });
+      const restLines = !hover && !this.pointer ? oiTableReserve(lines, highlight.on) : undefined;
+      if (this.#table.draw(ctx, p, room, { heads: ['', 'OI', 'Δ', t('Share')], minCols: 2, cardCols: 1, focus: -1, foot, rows: oiEstimateTableRows(parts, undefined, bar[4], p), lines, briefs, briefRows: state.oiChange === 'who' ? 4 : 2, restKey: `${state.marketId}\u0001${state.timeframe}\u0001${state.oiChange}\u0001${highlight.on}`, ...(restLines ? { restLines } : {}) })) this.#lines = null;
     }
     say(`${t('base')} <b>${fmtPrice(bar[4], 1)}</b> Δ <b class="${d > 0 ? 'bid' : d < 0 ? 'ask' : ''}">${sign}${fmtPrice(Math.abs(d), 1)}</b>${whoText(who?.get(bar[0]), d)}${sigma}${source}${stale ? ` <span class="ask">${t('last sample {n} min ago', { n: Math.round(age / 60_000) })}</span>` : ''}`);
   }
@@ -2084,11 +2305,13 @@ export class LtPane extends TimePane {
       // The order is the series' (worked out once for it): rows keep their places while the pointer moves and as the newest window changes. It
       // ranks the dollars in either units; the rows say the window's figures as shown (in coins each at the window's price).
       if (this.#rank?.series !== s || this.#rank.n !== n) this.#rank = { series: s, n, order: ltRank(parts, windows, s.ids.length, n) };
-      const rows = ltRowsAt(inCoin ? { times: s.times, bid: bidS, ask: askS, parts: inCoin.value.parts ?? parts } : s, bookNames(s.ids, state.markets), this.#rank.order, at, tableRowCap(ph));
+      const names = bookNames(s.ids, state.markets), cap = tableRowCap(ph);
+      const rows = ltRowsAt(inCoin ? { times: s.times, bid: bidS, ask: askS, parts: inCoin.value.parts ?? parts } : s, names, this.#rank.order, at, cap);
       const foot = `${s.estimated ? '≈ ' : ''}${state.hover ? clock(s.times[at]!, true) : `${t('newest')} ${clock(s.times[at]!)}`}`;
       // Per level is what the series was worked out with (its parts carry the weights), not the setting, which a new series may still be on its way for.
       const heads = ltHeads(parts), lines = headed(t('Total'), tableLines(over === at && this.#lines ? this.#lines : cardAt(at)));
-      if (rows.length && this.#table.draw(ctx, p, { w: this.w, h: ph, plotW: pw, axisW: AXIS_W, pointing: this.pointer !== null, rest: !state.hover }, { heads, minCols: 3, plateMin: heads.length - 1, cardCols: 1, focus: -1, foot, rows: ltTableRows(rows, p), lines, restKey: `${state.marketId}\u0001${state.timeframe}` })?.complete) this.#lines = null;
+      const cells = rows.length ? ltTableRows(rows, p) : this.#rank.order.slice(0, cap).map(m => [{ text: names[m] ?? '' }, ...Array.from({ length: heads.length - 1 }, () => ({ text: '–', color: p.muted }))]);
+      if (cells.length && this.#table.draw(ctx, p, { w: this.w, h: ph, plotW: pw, axisW: AXIS_W, pointing: this.pointer !== null, rest: !state.hover }, { heads, minCols: 3, plateMin: heads.length - 1, cardCols: 1, focus: -1, foot, rows: cells, lines, restKey: `${state.marketId}\u0001${state.timeframe}` })) this.#lines = null;
     }
   }
 }
@@ -2401,9 +2624,10 @@ export class BarStatsPane extends TimePane {
     const readout = this.head.querySelector('.readout'), daily = options.cvdFrom === 'day';
     // The bars without rows (dollars, order statistics, minutes, size lines: quick over any window), and the footprint's bars with rows, loaded
     // and read only for a statistic that reads rows or their markets, or the dollars from a source whose bars without rows carry none.
-    // In coins with CVD from each day's start the running sums read rows too (`readsRows`): their bars reach back past the chart's candles.
-    const coinRun = coinRunOf(inCoins(), options);
-    const sums = this.heat.statSums, rowData = this.heat.footprintData, fromRows = defs.map(def => readsRows(def, sums.totals, coinRun)), anyRows = fromRows.some(Boolean);
+    // In coins with CVD from each day's start, from a source whose bars without rows carry no coins (`FootprintData.coins`), the running sums
+    // read rows too (`readsRows`): their bars reach back past the chart's candles, which price such a bar.
+    const sums = this.heat.statSums, coinRun = coinRunOf(inCoins(), options, sums.coins);
+    const rowData = this.heat.footprintData, fromRows = defs.map(def => readsRows(def, sums.totals, coinRun)), anyRows = fromRows.some(Boolean);
     // Aggregated, the rows count every market the footprint adds together; open interest stays the OI pane's one market (as its row's tip says),
     // and the liquidations count the perpetuals whatever the Spot / Perp filter (`liquidationMarkets`, below).
     const markets = this.heat.footprintMarkets(state), stats = daily
@@ -2434,7 +2658,7 @@ export class BarStatsPane extends TimePane {
     // the loader), a UTC day per answer, over the days of the table's candles (none after now). A candle before the record reaches is not known:
     // the source keeps a week (a page's own engine a day), and only since the recording started. The edge is taken to the next whole minute (a
     // candle half expired is not known either), which also keeps it from changing on every frame.
-    const liqTo = Math.min(times[times.length - 1]! + tfMs, Date.now()), liqCover = liquidationCover(this.hub.source.kind, this.hub.recordedSince, Date.now());
+    const liqTo = Math.min(times[times.length - 1]! + tfMs, Date.now()), liqCover = liquidationCover(this.hub.source.kind, this.hub.recordedSince, Date.now(), this.hub.older?.first);
     // A list without a perpetual (the chart market or chosen markets all spot, or every perpetual venue switched off) has none to count: its
     // cells stay empty rather than read 0.
     const liqMarkets = this.heat.liquidationMarkets(state), liqPerps = liqMarkets.some(id => kindOf(state.markets, id) !== 'spot');
@@ -2451,7 +2675,7 @@ export class BarStatsPane extends TimePane {
     // In coins (units.ts) the figures are worked out in the coin too, each part at its own price (bar-stats.ts): the units are part of what the
     // table is.
     const coins = inCoins();
-    const key = [sums.version, sums.totals, sums.cuts, anyRows ? rowData.version : -1, anyRows ? rowData.step : 0, state.candles, state.oi, parts, state.oiPrice, state.barStats, options, taker, liquidations, zone, times[0], times[times.length - 1], times.length, tfMs, Math.floor(now / 60_000), perps, coins];
+    const key = [sums.version, sums.totals, sums.coins, sums.cuts, anyRows ? rowData.version : -1, anyRows ? rowData.step : 0, state.candles, state.oi, parts, state.oiPrice, state.barStats, options, taker, liquidations, zone, times[0], times[times.length - 1], times.length, tfMs, Math.floor(now / 60_000), perps, coins];
     let table = this.#table;
     if (!table || table.key.length !== key.length || table.key.some((k, i) => k !== key[i])) {
       const candles = new Map(state.candles.map(c => [c[0], c] as const));

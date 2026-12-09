@@ -58,7 +58,8 @@ test('an impossible window or an inherited timeframe name is a 400, never an exc
 
 test('a failure inside a route answers 500 and leaves the server running', async () => {
   await withServer(async ({ app, base }) => {
-    (app.history as unknown as { listCandles: () => never }).listCandles = () => { throw new Error('the store broke'); };
+    // The candles route reads its minutes a page at a time, between turns of the event loop: a page that fails still answers 500.
+    (app.history as unknown as { candleBars: () => never }).candleBars = () => { throw new Error('the store broke'); };
     const bad = await get(base, '/api/v2/candles?inst=x:BTC&tf=1m');
     assert.equal(bad.status, 500); assert.ok(typeof bad.body?.error === 'string');
     assert.equal((await get(base, '/api/v2/state')).status, 200, 'the next request is served');

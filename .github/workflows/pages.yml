@@ -29,10 +29,12 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      # Typechecks the three projects, then builds the page with relative URLs (it works under /<repository>/) and no source maps.
+      # Typechecks the four projects (including the standalone library config), then builds the page with relative URLs (it works under /<repository>/) and no source maps.
       - run: npm run build:site
         env:
           HLM_SOURCEMAP: 'off'
+      # Smoke-test standalone library declaration emit and Node ESM import.
+      - run: npm run build:lib && node --input-type=module -e "await Promise.all([import('./build/lib/shared/index.js'), import('./build/lib/app/script/lang/index.js')])"
       # The coin list (src/shared/coins.ts): a market whose list cannot be read from here (some exchanges refuse US addresses, where the
       # runners are) keeps its listings from the list the site has now; the copy in the repository stands in if that cannot be read.
       # A failure here never stops the deploy: the copy built into dist stays.

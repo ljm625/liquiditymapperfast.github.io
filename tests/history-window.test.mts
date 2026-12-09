@@ -66,8 +66,8 @@ test('a saved choice is read back; anything else is the default', () => {
 test('the worker reads only the hours asked for, and none at 0; its recordings keep their day; the setting redraws when chosen', () => {
   const worker = fs.readFileSync('src/app/browser/feeds.worker.ts', 'utf8');
   assert.match(worker, /if \(history && historyHours > 0\)/, 'no hours asked for: no request at all');
-  assert.match(worker, /since = importSince\(now, historyHours, BROWSER_RETENTION_MS\)/, 'the import window');
-  assert.match(worker, /openRecordings\(database, Date\.now\(\) - BROWSER_RETENTION_MS/, 'retention is not the import window');
+  assert.match(worker, /since = importSince\(now, historyHours, BROWSER_RETENTION_MS\), held = heldOf\(kept\.columns\.load\(since\), kept\.heldCoverage\(\)/, 'the import window, judged by the trades stored whole');
+  assert.match(worker, /openRecordings\(database, opened - BROWSER_RETENTION_MS/, 'retention is not the import window');
   const main = fs.readFileSync('src/app/main.ts', 'utf8');
   assert.match(main, /historyHours\(isHandheldPhone\(\), phoneHistory, savesData\(\), compactBar\(\)\)/, 'a phone in the hand, not the phone arrangement');
   assert.match(main, /'chartType', 'phoneHistory'\]\.some\(k => changed\.has\(k as never\)\)\) toolbar\.sync/, 'choosing redraws the choice');

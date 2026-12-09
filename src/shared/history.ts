@@ -1,6 +1,7 @@
 import { aggregateCandles, aggregateOi, withLiveOi, type Candle, type CandleRow, type OiBar, type OiRow } from './series.ts';
 import { BTC, type CoinVenue, type Listing } from './coins.ts';
 import { hyperliquidOneSide } from './oi-sides.ts';
+import { answeredBy, spotRouted } from './binance-routes.ts';
 
 /**
  * History straight from each exchange's public REST API, as a browser can read it (every endpoint here answers with CORS headers):
@@ -16,14 +17,24 @@ import { hyperliquidOneSide } from './oi-sides.ts';
  */
 export type Fetcher = (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal; cache?: 'default' | 'no-cache' | 'no-store' }) => Promise<unknown>;
 
-/** One request and its first reply over a WebSocket (see `Fetcher`). */
-function socketRequest(url: string, body: string, timeoutMs: number): Promise<unknown> {
+/**
+ * One request and its first reply over a WebSocket (see `Fetcher`; Binance's futures book snapshot where its REST refuses, shared/venues.ts).
+ * `signal`: ends it at once (its socket closed, its timer cleared) with the signal's reason, when what asked for it no longer needs it.
+ */
+export function socketRequest(url: string, body: string, timeoutMs: number, signal?: AbortSignal): Promise<unknown> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(signal.reason); return; }
     const socket = new WebSocket(url);
     let settled = false;
     const timer = setTimeout(() => settle(() => reject(new Error('the socket request timed out'))), timeoutMs);
-    const settle = (finish: () => void): void => { if (settled) return; settled = true; clearTimeout(timer); try { socket.close(); } catch { /* already closed */ } finish(); };
-    socket.onopen = () => socket.send(body);
+    const stop = (): void => settle(() => reject(signal?.reason));
+    const settle = (finish: () => void): void => {
+      if (settled) return; settled = true; clearTimeout(timer); signal?.removeEventListener('abort', stop);
+      try { socket.close(); } catch { /* already closed */ }
+      finish();
+    };
+    signal?.addEventListener('abort', stop, { once: true });
+    socket.onopen = () => { if (settled) return; try { socket.send(body); } catch (error) { settle(() => reject(error)); } };
     socket.onmessage = event => settle(() => { try { resolve(JSON.parse(String(event.data))); } catch (error) { reject(error); } });
     socket.onerror = () => settle(() => reject(new Error('the socket request failed')));
     socket.onclose = () => settle(() => reject(new Error('the socket closed before it answered')));
@@ -42,12 +53,22 @@ const ERROR_BODY_MS = 2_000;
  * sampler's round, which waits for each read, stopped with it; a Long/Short request had never settled the same way on 2026-10-15, and
  * Binance's REST poll (rest-retry.mts) froze once before it had a deadline of its own. The timer also aborts the request, so whatever fetch
  * does with that, the caller has its answer or its error in time. A caller's own signal settles it at once with the signal's reason, through a
- * listener (not `AbortSignal.any`, which older Safari and Firefox lack).
+ * listener (not `AbortSignal.any`, which older Safari and Firefox lack). In a browser, Binance spot's REST is asked by its route
+ * (shared/binance-routes.ts): its market-data host where api.binance.com refuses the visitor.
  */
 export const webGet: Fetcher = (url, init) => webGetWithin(WEB_GET_TIMEOUT_MS)(url, init);
 
-/** `webGet` with another limit (tests). */
-export const webGetWithin = (ms: number): Fetcher => async (url, init) => {
+/**
+ * `webGet` with another limit (tests). The limit is the request's, whichever hosts it asks: where Binance spot's REST is asked again of its
+ * other host (`spotRouted`), that ask has what is left of it.
+ */
+export const webGetWithin = (ms: number): Fetcher => (url, init) => {
+  const end = Date.now() + ms;
+  return spotRouted((address, options) => webGetOnce(Math.max(1, end - Date.now()))(address, options))(url, init);
+};
+
+/** One request within `ms`, at the address given. */
+const webGetOnce = (ms: number): Fetcher => async (url, init) => {
   if (url.startsWith('wss://')) return socketRequest(url, init?.body ?? '', ms);
   const controller = new AbortController(), given = init?.signal;
   let timer: ReturnType<typeof setTimeout> | undefined, onAbort: (() => void) | undefined;
@@ -66,7 +87,9 @@ export const webGetWithin = (ms: number): Fetcher => async (url, init) => {
       const body = await Promise.race([response.text().catch(() => ''), new Promise<string>(resolve => { bodyTimer = setTimeout(() => resolve(''), ERROR_BODY_MS); })]).finally(() => clearTimeout(bodyTimer));
       throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status, body: body.slice(0, 500) });
     }
-    return url.endsWith('.zip') ? new Uint8Array(await response.arrayBuffer()) : response.json();
+    // A body that breaks off after its status came is no refusal of the visitor: its host answered (shared/binance-routes.ts).
+    try { return url.endsWith('.zip') ? new Uint8Array(await response.arrayBuffer()) : await response.json(); }
+    catch (error) { throw answeredBy(error, response.status); }
   };
   try { return await Promise.race([read(), ended]); }
   finally { clearTimeout(timer); if (onAbort) given?.removeEventListener('abort', onAbort); }

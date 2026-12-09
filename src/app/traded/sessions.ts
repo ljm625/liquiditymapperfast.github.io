@@ -6,9 +6,18 @@
 
 const MINUTE = 60_000, DAY = 86_400_000;
 
-/** The zone the computer is set to, by its IANA name (UTC when the browser will not say). */
+const ZONE_READ_MS = 60_000;
+let zoneHeld = '', zoneReadAt = 0;
+
+/** The zone the computer is set to, by its IANA name (UTC when the browser will not say). Read again once a minute, not at every call: a read
+ * builds a date format (tens of microseconds) and the lines, the panes and their caches' keys ask for the zone thousands of times a second (67 ms
+ * of the late frames' own time on the 8787 page, 2026-12-04). A zone changed in the computer's settings is seen within the minute. */
 export function localZone(): string {
-  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch { return 'UTC'; }
+  const now = Date.now();
+  if (zoneHeld && now - zoneReadAt < ZONE_READ_MS) return zoneHeld;
+  zoneReadAt = now;
+  try { zoneHeld = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch { zoneHeld = 'UTC'; }
+  return zoneHeld;
 }
 
 const formats = new Map<string, Intl.DateTimeFormat>();

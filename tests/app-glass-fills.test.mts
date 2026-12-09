@@ -90,8 +90,9 @@ test('Both / Spot / Perp and the Tour are filled with the accent only in a phone
     for (const s of selectors) assert.ok(/^(:where\(\.sheet\)|\.sheet|\.sheet-tiles)[\s>]/.test(s), `${s} fills with the accent outside a phone's Settings`);
   }
   // Since 2026-11-17 the Tour is no button of the full bar (Plus stands in its place, the Guide's first button takes the tour): it is only
-  // the filled tile of a phone's Settings, and nothing lights it in the bar. Plus is lit there while the browser has Plus, as chosen buttons are.
+  // the filled tile of a phone's Settings, and nothing lights it in the bar. Plus is lit there while the browser has Plus, as chosen buttons are
+  // (`plusLit`: a good pass, and under the tiers of 2026-12-02 one of Plus's level).
   const toolbar = fs.readFileSync(path.join(process.cwd(), 'src', 'app', 'toolbar.ts'), 'utf8');
   assert.ok(!toolbar.includes("this.#tour.classList.toggle('on'"), 'the Tour is not lit: it is not in the bar');
-  assert.ok(toolbar.includes("this.#plus.classList.toggle('on', plus().on)"), 'Plus is lit while this browser has Plus');
+  assert.ok(toolbar.includes("const on = plusLit()") && toolbar.includes("this.#plus.classList.toggle('on', on && !compactBar())"), 'Plus is lit while this browser has Plus; the compact bar says it with its light');
 });

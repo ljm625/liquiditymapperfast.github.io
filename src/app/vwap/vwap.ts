@@ -1,6 +1,6 @@
 import { windowsOf, type PeriodKind } from '../keylevels/levels.ts';
 import { dayWindowsAt, type ProfileWindow } from '../traded/sessions.ts';
-import type { CandleRow } from '../store.ts';
+import type { CandleRow } from '../types.ts';
 import type { SumRow } from '../../shared/print-sums.ts';
 
 /**

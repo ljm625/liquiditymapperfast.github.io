@@ -1,9 +1,10 @@
 /**
- * Zooming the order book: its zoom is the price step per row. These are the pure parts: the steps it moves along, wheel deltas turned
- * into whole notches, and the scroll offset that keeps the price under the pointer where it was when the step changes.
+ * Zooming the order book. Its zoom is a scale (pixels per unit of price) that moves smoothly; the price step per row follows from it along one
+ * list of steps, and the rows grow between steps. These are the pure parts: the steps, the step for a scale, where the rows are, the offset
+ * that keeps a price at a height, and the wheel.
  */
 
-/** Price step per row in USD for BTC, finest to coarsest. The Group select, the wheel and the price-column drag all move along this one list. */
+/** Price step per row in USD for BTC, finest to coarsest. The Group select and every zoom (wheel, price-column drag, pinch) group along this one list. */
 export const GROUPS: readonly number[] = [0.1, 0.2, 0.5, 1, 2, 5, 10, 25, 50, 100, 250, 500, 1000];
 
 /**
@@ -32,82 +33,114 @@ export function stepBy(step: number, notches: number, steps: readonly number[] =
   return at < 0 ? step : steps[Math.max(0, at + notches + 1)]!;
 }
 
+
+/** The height a row is drawn at when its step was chosen (the Group list, Auto, a reset): the book at rest, and the least a zoom draws. */
+export const ROW_PX = 17;
+/** How tall the finest step's rows may grow at the most zoomed-in, as a share of `ROW_PX`. */
+export const MAX_ROW_RATIO = 2.5;
 /**
- * The wheel as the order book uses it. A mouse click is a notch, but a zoom step regroups the book by 2 to 2.5 times, so a hard spin must not
- * make a dozen of them: clicks give at most four steps a second and never more than one per event. A touchpad's small deltas make a notch per
- * 40 px (a gentle swipe zooms), at most three a second, so one swipe and its momentum are a few steps and not the whole list.
+ * The share by which a step's rows may pass the bounds before the zoom regroups (hysteresis): a step stays while its rows are at least
+ * 1 - slack of `ROW_PX`, and a finer one takes over only once its rows would be 1 + slack of it. A hand that wobbles about a boundary does not
+ * flap the step (each regroup saves the grouping and lets the cues go).
  */
-export const ladderWheel = (): WheelNotches => new WheelNotches(100, 250, 30, 40, 350, 250);
+export const STEP_SLACK = 0.06;
 
-/** The price at the middle of the bin shown on `row` (row 0 is the top; the book is centred `offsetRows` rows from the mark's bin). */
-export function priceAtRow(o: { mark: number; step: number; offsetRows: number; rows: number; row: number }): number {
-  return (Math.floor(o.mark / o.step) + o.offsetRows + Math.floor(o.rows / 2) - o.row + 0.5) * o.step;
-}
-
-/** The scroll offset (in rows from the mark's bin) that puts `price` on `row` when the book is grouped by `step`. */
-export function offsetKeepingPrice(o: { mark: number; step: number; rows: number; row: number; price: number }): number {
-  return Math.floor(o.price / o.step) - Math.floor(o.rows / 2) + o.row - Math.floor(o.mark / o.step);
+/**
+ * The zoom is a scale, pixels per unit of price, and it moves smoothly: the grouping is the finest step whose rows are at least `ROW_PX` tall
+ * at that scale, and the rows are as tall as the step makes them (from `ROW_PX` up to the next step's ratio, 2 to 2.5 times). Zooming in, the
+ * rows swell until the next finer step's rows would be `ROW_PX` tall, and the book regroups there: the prices stay where they were on screen,
+ * only the bins change. The scale's range: the coarsest step at `ROW_PX`, the finest at `MAX_ROW_RATIO` times it.
+ */
+export function scaleRange(steps: readonly number[] = GROUPS, minRow = ROW_PX): { min: number; max: number } {
+  return { min: minRow / steps[steps.length - 1]!, max: (minRow * MAX_ROW_RATIO) / steps[0]! };
 }
 
 /**
- * What a zoom holds still. The mark stays on the middle row while the book is centred on it (so the book swells and shrinks around the price
- * and nothing slides past), and the price under the pointer stays where it is once the book has been scrolled off the mark or with Alt held.
- * The wheel and a drag on the price column follow this one rule, and both pass the mark as it is at each step (it moves while the hand does).
+ * The step for `scale` (px per unit of price), keeping `current` (the step drawn now, which may be off the list: the automatic one) while its
+ * rows stay within `STEP_SLACK` of the bounds, so a zoom never regroups the moment it starts, and never back and forth about a boundary.
+ */
+export function stepForScale(scale: number, current: number, steps: readonly number[] = GROUPS, minRow = ROW_PX, slack = STEP_SLACK): number {
+  const eps = 1e-9;
+  if (current > 0 && current * scale >= minRow * (1 - slack) && !steps.some(g => g < current * (1 - eps) && g * scale >= minRow * (1 + slack))) return current;
+  return steps.find(g => g * scale >= minRow * (1 - eps)) ?? steps[steps.length - 1]!;
+}
+
+/**
+ * Where the book's rows are. The mark's bin is centred on the line `yc` (where the middle row of a book of `ROW_PX` rows has its centre) when
+ * the book is not scrolled (`offset` 0), and `offset` rows from it otherwise (positive: higher prices come down into view; it may be a fraction
+ * once a zoom has held a price under the pointer). The rows run from `head` to `yEnd` (the last whole row of `ROW_PX` rows, as at rest), the
+ * first and the last cut by those edges while they are taller than `ROW_PX`: row `r` shows bin `top - r` and starts at `y0 + r * rowH`. At
+ * `ROW_PX` with no offset this is exactly the book of whole rows from `head` down.
+ */
+export interface BookFrame { markBin: number; top: number; rows: number; y0: number; rowH: number; yc: number; yEnd: number }
+export function bookFrame(o: { mark: number; step: number; rowH: number; offset: number; head: number; h: number }): BookFrame {
+  const whole = Math.max(6, Math.floor((o.h - o.head) / ROW_PX));
+  const yc = o.head + Math.floor(whole / 2) * ROW_PX + ROW_PX / 2, yEnd = o.head + whole * ROW_PX;
+  const markBin = Math.floor(o.mark / o.step), rowH = o.rowH;
+  // The bin position at height y (a whole number on a row's top edge): the rows' bins are its floor.
+  const at = (y: number): number => markBin + 0.5 + o.offset + (yc - y) / rowH;
+  const top = Math.ceil(at(o.head) - 1e-9) - 1, bottom = Math.floor(at(yEnd) + 1e-9);
+  return { markBin, top, rows: Math.max(1, top - bottom + 1), y0: yc - (top + 1 - (markBin + 0.5 + o.offset)) * rowH, rowH, yc, yEnd };
+}
+
+/**
+ * The row whose drawn pixels hold height `y`: rows are drawn from whole pixels (`Math.round(y0 + r * rowH)`), so a point just above a rounded
+ * edge belongs to the row drawn there, not to the one the fractional edge would give (the pointer always names the row it is seen on).
+ */
+export function rowAtY(y: number, y0: number, rowH: number): number {
+  let r = Math.floor((y - y0) / rowH);
+  if (Math.round(y0 + (r + 1) * rowH) <= y) r++;
+  else if (Math.round(y0 + r * rowH) > y) r--;
+  return r;
+}
+
+/** The price at height `y` of a book laid out as `bookFrame` lays it out (continuous: the zoom holds this price at this height). */
+export function priceAtY(o: { mark: number; step: number; rowH: number; offset: number; yc: number; y: number }): number {
+  return (Math.floor(o.mark / o.step) + 0.5 + o.offset + (o.yc - o.y) / o.rowH) * o.step;
+}
+
+/** The offset (in rows, possibly a fraction) that puts `price` at height `y` when the book is grouped by `step` with rows `rowH` tall. */
+export function offsetHolding(o: { mark: number; step: number; rowH: number; price: number; y: number; yc: number }): number {
+  return o.price / o.step - (Math.floor(o.mark / o.step) + 0.5) - (o.yc - o.y) / o.rowH;
+}
+
+/**
+ * What a zoom holds still. The mark stays on its line while the book is centred on it (so the book swells and shrinks around the price and
+ * nothing slides past), and the price under the pointer stays where it is once the book has been scrolled off the mark or with Alt held.
+ * The wheel, a drag on the price column and a pinch follow this one rule.
  */
 export const holdsMark = (o: { offsetRows: number; alt: boolean; mark: number }): boolean => o.offsetRows === 0 && !o.alt && o.mark > 0;
 
 /**
- * Turns wheel deltas (pixels) into whole zoom notches: one click of a mouse wheel is one notch (whatever size the browser reports it in), and a trackpad's stream of small deltas
- * adds up to one per `fine` pixels (`size` for a device that never sends small ones). The first event after a pause counts at once when
- * it is a deliberate click, and turning the wheel the other way starts over, so the book never lags behind the hand.
- *
- * A precision touchpad sends a few pixels at a time, so a gentle swipe may total well under a hundred: `fine` is what makes that one
- * notch rather than none. A flick can total thousands, and a free-spinning wheel sends clicks as fast as a finger can turn it, so a zoom
- * must be limited in time and not only in size: with `gapMs` set the small deltas make at most one notch per `gapMs`, with `clickGapMs`
- * set the clicks make at most one per `clickGapMs` (and never more than one for an event, however many clicks the browser folded into it),
- * and what the hand sends meanwhile is dropped (a touchpad keeps one notch's worth waiting) instead of throwing the zoom from one end of
- * the list to the other. Turning the wheel back is never held up: that is the hand correcting itself.
+ * The wheel as the order book uses it: each event moves a goal for the scale (its logarithm) and the book follows the goal over a few frames,
+ * so a click of a mouse wheel is a short smooth zoom of `perClick` and a touchpad's small deltas zoom in proportion. A free-spinning wheel once
+ * threw the zoom from one end of the list to the other, so nothing is banked: an event moves the goal by `maxEvent` at most (however many
+ * clicks the browser folded into it), the goal never runs more than `lead` ahead of where the book is, and the book follows at `rate` at most
+ * (natural-log units a second: five of the list's steps a second). Turning the wheel back starts from where the book is, never held up.
  */
-export class WheelNotches {
-  #sum = 0;
-  #at = -Infinity;
-  /** When the last notch was given, and which way it went (0: none yet). */
-  #last = -Infinity;
-  #dir = 0;
-  /** How big one click of this wheel is: browsers send 100, but 80 or 66.7 at 125 % or 150 % scaling, so it is learned from the events. */
-  #unit: number;
-  constructor(private readonly size = 100, private readonly idleMs = 250, private readonly click = 30, private readonly fine = size, private readonly gapMs = 0, private readonly clickGapMs = 0) { this.#unit = size; }
-
-  /** Feed one event's vertical delta at `now` (ms); returns the notches to apply, positive for scrolling down. */
-  add(delta: number, now: number): number {
-    if (!delta) return 0;
-    const dir = Math.sign(delta), fresh = now - this.#at > this.idleMs;
-    this.#at = now;
-    if (fresh || dir !== Math.sign(this.#sum)) this.#sum = 0;
-    // A notch the other way from the last one is the hand turning back, and is never held up by the gap.
-    const turned = dir !== this.#dir, abs = Math.abs(delta);
-    if (abs >= this.click) {
-      // A click of a mouse wheel: its size is whatever single clicks have been (a lone event near the usual size is a click; a bigger one is
-      // several merged into one), and every click is a notch however the display is scaled.
-      if (abs >= 0.45 * this.size && abs <= 1.3 * this.size) this.#unit = abs;
-      this.#sum = 0;
-      if (this.clickGapMs > 0 && !turned && now - this.#last < this.clickGapMs) return 0;
-      this.#last = now; this.#dir = dir;
-      return dir * (this.clickGapMs > 0 ? 1 : Math.max(1, Math.round(abs / this.#unit)));
-    }
-    // Small deltas are weighed up so that `fine` of them make a notch; the sum is kept in the units of `size` either way.
-    this.#sum += delta * (this.size / this.fine);
-    if (this.gapMs > 0) {
-      // One notch's worth at most waits for the gap to pass: what a flick sends beyond that is not banked to trickle out after the hand has stopped.
-      this.#sum = Math.max(-this.size, Math.min(this.size, this.#sum));
-      if (!turned && now - this.#last < this.gapMs) return 0;
-      if (Math.abs(this.#sum) < this.size) return 0;
-      this.#sum -= dir * this.size; this.#last = now; this.#dir = dir;
-      return dir;
-    }
-    const notches = Math.trunc(this.#sum / this.size) || 0; // `|| 0` keeps a fraction of a notch from reading as -0
-    this.#sum -= notches * this.size;
-    if (notches) { this.#last = now; this.#dir = dir; }
-    return notches;
+export class WheelZoom {
+  #goal = 0;
+  #active = false;
+  constructor(readonly perClick = Math.log(1.2), readonly maxEvent = Math.log(1.25), readonly lead = Math.log(2), readonly rate = 5 * Math.log(2.5), readonly tauMs = 70) {}
+  get active(): boolean { return this.#active; }
+  get goal(): number { return this.#goal; }
+  /** An event's vertical delta (px; positive scrolls down, which zooms out) at the log scale `cur`, within [`lo`, `hi`]: the new goal. */
+  add(delta: number, cur: number, lo = -Infinity, hi = Infinity): number {
+    if (!delta) return this.#active ? this.#goal : cur;
+    const d = Math.max(-this.maxEvent, Math.min(this.maxEvent, (-delta * this.perClick) / 100));
+    if (!this.#active || (this.#goal - cur) * d < 0) this.#goal = cur;
+    this.#goal = Math.max(lo, Math.min(hi, Math.max(cur - this.lead, Math.min(cur + this.lead, this.#goal + d))));
+    this.#active = this.#goal !== cur;
+    return this.#goal;
   }
+  /** One frame `dtMs` after the last at log scale `cur`: where the book goes, or null once it has reached the goal (nothing more to draw). */
+  advance(cur: number, dtMs: number): number | null {
+    if (!this.#active) return null;
+    const diff = this.#goal - cur, limit = (this.rate * Math.max(0, dtMs)) / 1000;
+    let next = cur + Math.max(-limit, Math.min(limit, diff * (1 - Math.exp(-Math.max(0, dtMs) / this.tauMs))));
+    if (Math.abs(this.#goal - next) < 1e-3) { next = this.#goal; this.#active = false; }
+    return next;
+  }
+  /** Something else moved the zoom (a drag, a pinch, a Group pick): the wheel lets its goal go. */
+  stop(): void { this.#active = false; }
 }

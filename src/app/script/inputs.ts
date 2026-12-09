@@ -1,4 +1,4 @@
-import type { CandleRow, Market } from '../store.ts';
+import type { CandleRow, Market } from '../types.ts';
 import type { DepthReader } from './depth.ts';
 import type { CandleFlow } from '../delta/candles.ts';
 import { familyKey } from '../cvd/families.ts';

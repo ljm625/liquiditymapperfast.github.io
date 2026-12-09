@@ -54,5 +54,6 @@ test('the map\'s lane of take profits stands down only where the column draws th
   assert.equal((src.match(/this\.#paintTakeCurve\(/g) ?? []).length, 2, 'the unsplit column and each split sub-column');
   assert.ok(!src.includes('lineTo(right - len'), 'no dashed bars from a column\'s right edge any more');
   // The lane check reads the split's columns through the painter's own reading, so the two never disagree.
-  assert.equal((src.match(/this\.#splitColumns\(pair\)/g) ?? []).length, 2);
+  assert.match(src, /const \{ cols, sets, stands, tss \} = this\.#splitColumns\(pair\), n = cols\.length;/);
+  assert.match(src, /if \(drawn\) return this\.#splitColumns\(drawn\)\.tss\.some\(ts => !!ts\);/);
 });

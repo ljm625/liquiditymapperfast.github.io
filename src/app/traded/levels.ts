@@ -1,6 +1,6 @@
 import type { ProfileAnswer } from '../../shared/footprint.ts';
 import { levelsOf, rowOf, type ValueLevels } from '../../shared/profile.ts';
-import type { CandleRow } from '../store.ts';
+import type { CandleRow } from '../types.ts';
 import { carryPairs, type Carry } from './carry.ts';
 import { dayWindows, lastWindows, minutesOf, monthWindows, sessionWindows, weekWindows, type ProfileWindow } from './sessions.ts';
 import { linesSource, recordedCount, resolveZone, type KindSettings, type LineKind, type TradedSettings } from './settings.ts';

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULTS_REV, DEFAULT_THEME, PHONE_DARK_THEME, autoTheme, flippedTheme, initialState, themeChange } from '../src/app/store.ts';
-import { CAUTION, FRAMES, FRAME_STRENGTH, PALETTES, THEME_ORDER, chromeFor, mixHex, resolveThemeId, rgb, textOn, themeColorOf, themeVars, type Palette } from '../src/app/theme.ts';
+import { CAUTION, FRAMES, FRAME_STRENGTH, PALETTES, THEME_ORDER, chromeFor, hueGap, hueOf, mixHex, plusTone, resolveThemeId, rgb, textOn, themeColorOf, themeVars, type Palette } from '../src/app/theme.ts';
 import { WEAK_ALPHA, emphasisRamps } from '../src/app/traded/emphasis.ts';
 
 const luminance = (hex: string): number => {
@@ -138,6 +138,36 @@ test('a caution is amber that reads on the panel, the face and the title strip o
   }
 });
 
+test('the Plus tone stands clear of the panel and a face in every theme, and is never near the buy or sell colour, a caution or the accent', () => {
+  for (const [id, p] of Object.entries(PALETTES)) {
+    const tone = plusTone(p), hue = hueOf(tone);
+    assert.equal(themeVars(p).plus, tone, `${id}: the page gets it as --plus`);
+    for (const surface of [p.panel, chromeFor(p).face]) assert.ok(contrast(tone, surface) >= 3, `${id}: ${tone} on ${surface} is ${contrast(tone, surface).toFixed(2)}`);
+    assert.notEqual(tone, p.text, `${id}: a colour of its own, not the last resort`);
+    for (const [what, other] of Object.entries({ bid: p.bid, ask: p.ask, up: p.candleUp, down: p.candleDown, ui: p.ui, caution: CAUTION })) {
+      const h = hueOf(other);
+      if (hue !== null && h !== null) assert.ok(hueGap(hue, h) >= 30, `${id}: ${tone} is ${hueGap(hue, h).toFixed(0)} degrees from ${what} ${other}`);
+    }
+  }
+});
+
+test('in the colour-blind safe themes the Plus tone stays apart from the buy and sell colours to a red-green deficiency too', () => {
+  // Machado, Oliveira and Fernandes (2009), a whole deficiency, on linear light; told apart in OKLab.
+  const kinds = { deuteranopia: [[0.367322, 0.860646, -0.227968], [0.280085, 0.672501, 0.047413], [-0.01182, 0.04294, 0.968881]], protanopia: [[0.152286, 1.052583, -0.204868], [0.114503, 0.786281, 0.099216], [-0.003882, -0.048116, 1.051998]] };
+  const seen = (hex: string, kind: number[][]): number[] => {
+    const light = rgb(hex).map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+    const [r, g, b] = kind.map(row => Math.max(0, Math.min(1, row.reduce((sum, k, i) => sum + k * light[i]!, 0)))) as [number, number, number];
+    const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b), m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b), s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+    return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s];
+  };
+  const safe = Object.entries(PALETTES).filter(([, p]) => p.colourSafe);
+  assert.ok(safe.length >= 2);
+  for (const [id, p] of safe) for (const [name, kind] of Object.entries(kinds)) for (const side of ['bid', 'ask'] as const) {
+    const a = seen(plusTone(p), kind), b = seen(p[side], kind), apart = Math.hypot(...a.map((v, i) => v - b[i]!));
+    assert.ok(apart >= 0.09, `${id}: ${plusTone(p)} against the ${side} colour to ${name}: ${apart.toFixed(3)}`);
+  }
+});
+
 test(`the browser's own bars take the page's colour, and in the bevel frame the grey of the top bar`, () => {
   for (const [id, p] of Object.entries(PALETTES)) assert.equal(themeColorOf(p), p.frame === 'bevel' ? chromeFor(p).face : p.bg, id);
   assert.equal(themeColorOf(PALETTES.classic!), '#c0c0c0');
@@ -233,7 +263,7 @@ test('revision 9: a phone\'s saved Terminal reads as Dark and its Light as Colou
     return { theme: state.theme, themePicked: state.themePicked, slots: state.themeSlots };
   };
   try {
-    assert.equal(DEFAULTS_REV, 9);
+    assert.ok(DEFAULTS_REV >= 9);
     // Karl's phone: Terminal, reached with the light-or-dark key (a pick), the slots every save wrote down.
     const karl = load({ theme: 'terminal', themePicked: true, themeSlots: { light: 'light', dark: 'terminal' }, defaultsRev: 8 }, true, true);
     assert.deepEqual(karl, { theme: 'dark', themePicked: true, slots: { light: 'daylight', dark: 'dark' } });
