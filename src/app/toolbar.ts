@@ -313,6 +313,12 @@ export class Toolbar {
   onPriceSimulation: (anchor: HTMLElement) => void = () => {};
   #mapSimulation = el('button', { type: 'button', class: 'map-simulation', ariaLabel: t('Price simulation'), tip: t('If price gets here'),
     onclick: () => this.onPriceSimulation(this.#mapSimulation) }, el('i', { ariaHidden: 'true', textContent: '±' }), t('Price simulation'));
+  onCohortSummary: (anchor: HTMLElement) => void = () => {};
+  #cohortSummary = button(t('Trader groups'), () => {
+    const anchor = this.#sheet ? this.#more : this.#cohortSummary;
+    this.#sheet?.close();
+    this.onCohortSummary(anchor);
+  }, t('Opened in the last 24 hours'), 'cohort-summary');
   /** Go to a date and time (the map's corner, beside Select; G). */
   #goto = el('button', { type: 'button', class: 'map-goto', textContent: t('Go to'), tip: t('Go to a date and time (keyboard: G)'), onclick: () => this.openGoTo() });
   /** What Go to moves and reads (set by main). */
@@ -467,7 +473,7 @@ export class Toolbar {
     this.#scripts.dataset.tip = note === 'error' ? `${HELP.script.tip} ${t('“{name}” stopped with an error: open Scripts to see it.', { name })}` : note === 'running' ? `${HELP.script.tip} ${t('running…')}` : HELP.script.tip;
   }
 
-  constructor(private store: Store, private venueControl: VenueControl, cohortAvailable = false) {
+  constructor(private store: Store, private venueControl: VenueControl, private readonly cohortAvailable = false) {
     // Whether a press is under way, for a refresh of the open panel that waits for one to end (`refreshOpenPanel`).
     window.addEventListener('pointerdown', () => { this.#pressing = true; }, true);
     for (const end of ['pointerup', 'pointercancel'] as const) window.addEventListener(end, () => { this.#pressing = false; }, true);
@@ -984,7 +990,7 @@ export class Toolbar {
         deck('heat', t('Heatmap'), [this.#source, ...(LAYER_CHOICE ? [this.#layer] : []), this.#heat.style], [this.#heatSplit]),
         deck('panels', t('Panels'), [this.#toggles]),
         // The Range tool is the map corner's Select when the map holds its tools (Karl, 2026-10-27: the deck's Range was the same button twice).
-        deck('chart', t('Chart'), [sp.footprint, sp.trades, sp.liquidations, ...(liqLevelsUrl() ? [sp.liqLevels] : []), ...(this.#positions ? [this.#positions] : []), sp.absorption], [sp.traded, sp.tpo, sp.keyLevels, sp.vwap, sp.exhaustion, this.#scriptsSplit, ...(inCorner ? [] : [this.#range])]),
+        deck('chart', t('Chart'), [sp.footprint, sp.trades, sp.liquidations, ...(liqLevelsUrl() ? [sp.liqLevels] : []), ...(this.#positions ? [this.#positions] : []), sp.absorption], [sp.traded, sp.tpo, sp.keyLevels, sp.vwap, sp.exhaustion, ...(this.cohortAvailable ? [this.#cohortSummary] : []), this.#scriptsSplit, ...(inCorner ? [] : [this.#range])]),
         // Waves beside Sounds (Karl, 2026-10-30, from the status bar's corner): with Highlights, the three ways the page says that something large
         // happened, marked, heard and seen across the screen.
         deck('alerts', t('Alerts'), [this.#alertSplits!.highlights, this.#notifyBell], [this.#alertSplits!.sound, this.#alertSplits!.waves]),
@@ -1137,7 +1143,7 @@ export class Toolbar {
         ...(isPhone() ? [] : [section(t('Layouts'), [el('div', { class: 'sheet-tiles' }, button(t('Layouts'), () => { this.#sheet?.close(); this.#openLayouts(this.#more); }, t('Layouts: choose a ready-made arrangement of the panels, or save your own')), backup)])]),
         // The +PnL positions (under the tiers alone) after Liq levels, as in the Chart deck, where the panes keep the desktop's arrangement: a
         // touch-first wide screen has this sheet and not the deck, and the layer is drawn there (a phone leaves it out).
-        section(t('Chart'), [el('div', { class: 'sheet-tiles' }, ...(['footprint', 'trades', 'liquidations', ...(liqLevelsUrl() ? ['liqLevels'] as const : [])] as const).map(f => this.#splits![f]), ...(this.#positions && !isPhone() ? [this.#positions] : []), ...(['absorption', 'traded', 'tpo', 'keyLevels', 'vwap', 'exhaustion'] as const).map(f => this.#splits![f]), this.#scriptsSplit)]),
+        section(t('Chart'), [el('div', { class: 'sheet-tiles' }, ...(['footprint', 'trades', 'liquidations', ...(liqLevelsUrl() ? ['liqLevels'] as const : [])] as const).map(f => this.#splits![f]), ...(this.#positions && !isPhone() ? [this.#positions] : []), ...(['absorption', 'traded', 'tpo', 'keyLevels', 'vwap', 'exhaustion'] as const).map(f => this.#splits![f]), ...(this.cohortAvailable ? [this.#cohortSummary] : []), this.#scriptsSplit)]),
         // Only a phone has the Tape tab; a touch tablet keeps the desktop's panes and gets this sheet without it.
         ...(this.tapeFields && isPhone() ? [section(t('Tape'), this.tapeFields().map(([label, control]) => field(label, control)), helpButton('candlePane'))] : []),
         section(t('Heatmap'), [

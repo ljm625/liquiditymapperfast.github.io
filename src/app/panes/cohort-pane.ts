@@ -12,7 +12,7 @@ import { t } from '../i18n.ts';
 import { pageNow } from '../replay/clock.ts';
 import type { Store } from '../store.ts';
 import type { Palette } from '../theme.ts';
-import { togglePanel, type Panel } from '../ui.ts';
+import { note, togglePanel, type Panel } from '../ui.ts';
 import type { View } from '../view.ts';
 import { chartFromWindow, cohortKey, knownCohorts, netWindow, pointAt, type CohortChart } from '../positions/cohort-net.ts';
 import { cohortOpenView, cohortValue } from '../positions/cohort-net-view.ts';
@@ -21,6 +21,7 @@ import { setText, TimePane } from './lower-panes.ts';
 
 const REFRESH_MS = 60_000;
 const NO_ROWS: readonly CohortNetRow[] = [];
+type Summary = { snapshot: CohortOpen | null; message: string | null };
 const colorOf = (id: CohortId, p: Palette): string =>
   id === 8 ? p.bid : id === 15 ? p.ask : id === 9 ? (p.dark ? '#76b6fe' : '#2467a8') : (p.dark ? '#d3a2ff' : '#723f9a');
 
@@ -35,13 +36,15 @@ export class CohortPane extends TimePane {
   #status = el('div', { class: 'cohort-status', role: 'status', hidden: true });
   #unit = el('span');
   #labels = COHORT_CURVE_IDS.map(id => ({ id, root: el('span'), key: el('span', { class: 'key' }), text: el('span'), ink: '' }));
-  #openButton = el('button', { type: 'button', textContent: '24h', ariaLabel: t('Opened in the last 24 hours'), tip: t('Opened in the last 24 hours'), onclick: () => this.#openSummary() });
+  #openButton = el('button', { type: 'button', textContent: t('Details'), ariaLabel: t('Opened in the last 24 hours'), tip: t('Opened in the last 24 hours'), onclick: () => this.openSummary(this.#openButton) });
   #historyButton = el('button', { type: 'button', textContent: t('History'), tip: t('Show all recorded BTC cohort history.'), onclick: () => {
     const now = pageNow(), rows = this.#rowsAt(now), [, end] = netWindow(rows, 0, now, now);
     if (end > 0) this.onHistory(rows[0]!.fromAsOf, rows[end - 1]!.asOf);
   } });
   #summary: Panel | null = null;
-  #shownSummary: CohortOpen | null = null;
+  #shownSummary: Summary | null = null;
+  #summaryTimer: ReturnType<typeof setInterval> | undefined;
+  #drawn = false;
   onHistory: (from: number, to: number) => void = () => {};
 
   constructor(host: HTMLElement, store: Store, view: View, private readonly mapFirst: () => boolean) {
@@ -54,7 +57,7 @@ export class CohortPane extends TimePane {
   }
 
   #ensure(now: number): void {
-    if (this.#attempt || now < this.#nextRead || this.mapFirst()) return;
+    if (this.#attempt || now < this.#nextRead) return;
     const attempt = this.#attempt = new AbortController();
     this.#nextRead = now + REFRESH_MS;
     void readLocalCohorts(AbortSignal.any([attempt.signal, AbortSignal.timeout(8_000)])).then(answer => {
@@ -68,7 +71,7 @@ export class CohortPane extends TimePane {
       }
     }, () => { if (!attempt.signal.aborted) this.#problem = 'route'; }).finally(() => {
       if (this.#attempt === attempt) this.#attempt = null;
-      if (!attempt.signal.aborted) this.invalidate();
+      if (!attempt.signal.aborted) { this.#syncSummary(); this.invalidate(); }
     });
   }
 
@@ -83,31 +86,64 @@ export class CohortPane extends TimePane {
     return this.#known!.visible.rows;
   }
 
-  #openSummary(): void {
-    this.#shownSummary = this.#snapshot();
-    this.#summary = togglePanel(this.#openButton, { title: t('Opened in the last 24 hours'), width: 640, align: 'right',
-      onClose: () => { this.#summary = null; } }, (_tools, body) => body.append(cohortOpenView(this.#shownSummary, null, false)));
+  /** The Chart shortcut opens these cards even when the history pane is hidden. Both readers share one fetch. */
+  openSummary(anchor: HTMLElement): void {
+    const state = this.#summaryContent();
+    const panel = togglePanel(anchor, { title: t('Trader groups · last 24 hours'), width: 640, align: 'right', stays: true,
+      onClose: () => {
+        clearInterval(this.#summaryTimer);
+        this.#summary = null;
+        this.#shownSummary = null;
+        this.#stopReadIfIdle();
+      } }, (_tools, body) => this.#buildSummary(body, state));
+    if (!panel) return;
+    this.#summary = panel;
+    this.#shownSummary = state;
+    this.#ensure(Date.now());
+    this.#summaryTimer = setInterval(() => this.#ensure(Date.now()), REFRESH_MS);
+  }
+
+  #summaryContent(): Summary { return { snapshot: this.#snapshot(), message: this.#sourceMessage() }; }
+
+  #buildSummary(body: HTMLElement, { snapshot, message }: Summary): void {
+    if (message) body.append(note(message));
+    if (snapshot || !message) body.append(cohortOpenView(snapshot, null));
+  }
+
+  #syncSummary(): void {
+    if (!this.#summary) return;
+    const state = this.#summaryContent();
+    if (state.snapshot === this.#shownSummary?.snapshot && state.message === this.#shownSummary?.message) return;
+    this.#shownSummary = state;
+    this.#summary.render((_tools, body) => this.#buildSummary(body, state));
+  }
+
+  replayChanged(): void { this.#syncSummary(); this.invalidate(); }
+
+  closePaneSummary(): void {
+    if (this.#summary?.anchor === this.#openButton) this.#summary.close();
+  }
+
+  #stopReadIfIdle(): void {
+    if (this.#drawn || this.#summary || !this.#attempt) return;
+    this.#attempt.abort(); this.#attempt = null; this.#nextRead = 0;
   }
 
   protected override undrawn(): void {
-    if (this.#attempt) { this.#attempt.abort(); this.#attempt = null; this.#nextRead = 0; }
-    this.#summary?.close();
+    this.#drawn = false;
+    this.closePaneSummary();
+    this.#stopReadIfIdle();
   }
 
   protected override draw(): void {
-    this.#ensure(Date.now());
+    this.#drawn = true;
+    if (!this.mapFirst()) this.#ensure(Date.now());
     const now = pageNow(), rows = this.#rowsAt(now), view = this.view;
-    const snapshot = this.#snapshot();
-    if (this.#summary && snapshot !== this.#shownSummary) {
-      this.#shownSummary = snapshot;
-      this.#summary.render((_tools, body) => body.append(cohortOpenView(snapshot, null, false)));
-    }
     const [first, end] = netWindow(rows, view.t0, view.t1, now);
     if (!this.#memo || this.#memo.rows !== rows || this.#memo.first !== first || this.#memo.end !== end) {
       this.#memo = { rows, first, end, chart: chartFromWindow(rows, first, end) };
     }
     if (this.#historyButton.disabled !== !rows.length) this.#historyButton.disabled = !rows.length;
-    if (this.#openButton.disabled !== (snapshot === null)) this.#openButton.disabled = snapshot === null;
     const chart = this.#memo.chart;
     if (this.#readout.hidden !== (chart === null)) this.#readout.hidden = chart === null;
     if (this.#status.hidden !== (chart !== null)) this.#status.hidden = chart !== null;
@@ -131,16 +167,19 @@ export class CohortPane extends TimePane {
     });
   }
 
-  #message(): void {
+  #sourceMessage(): string | null {
     const p = this.#problem;
-    const text = p === 'host' ? t('Add this host to HYPERTRACKER_COHORT_WEB_HOSTS on the server and restart it.')
+    return p === 'host' ? t('Add this host to HYPERTRACKER_COHORT_WEB_HOSTS on the server and restart it.')
       : p === 'disabled' ? t('Enable HyperTracker collection on your local server and restart it.')
       : p === 'route' ? t('Cannot reach {path} on Node. Check the reverse proxy and the running server version.', { path: COHORT_LOCAL_PATH })
       : !this.#data ? t('Loading…')
       : this.#data.failed ? t('The latest HyperTracker snapshot could not be read. Check your key and API usage.')
-      : !this.#data.rows.length ? t('Waiting for two local BTC position snapshots to start the net flow chart.')
-      : t('No BTC cohort flows in this time window.');
-    setText(this.#status, text);
+      : null;
+  }
+
+  #message(): void {
+    setText(this.#status, this.#sourceMessage() ?? (!this.#data?.rows.length
+      ? t('Waiting for two local BTC position snapshots to start the net flow chart.') : t('No BTC cohort flows in this time window.')));
   }
 
   #paint(chart: CohortChart): void {

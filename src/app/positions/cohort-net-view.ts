@@ -35,10 +35,10 @@ export function netFlowView(chart: CohortChart | null, snapshot: CohortOpen | nu
 }
 
 /** The snapshot cards are also read from the history pane's header. */
-export function cohortOpenView(snapshot: CohortOpen | null, all: HlRow | null, heading = true): HTMLElement {
+export function cohortOpenView(snapshot: CohortOpen | null, all: HlRow | null): HTMLElement {
   const view = el('div', { class: 'gf-cohort-open' });
   const time = snapshot?.fetchedAt;
-  if (heading) view.append(el('h4', { textContent: t('Opened in the last 24 hours') }));
+  view.append(el('h4', { textContent: t('Opened in the last 24 hours') }));
   if (snapshot && time !== undefined) {
     view.append(el('p', { class: 'gf-cohort-note', textContent: `${clock(time, true)} ${zoneName(timeZone(), time)}` }));
     const cards = el('div', { class: 'gf-cohort-cards' });

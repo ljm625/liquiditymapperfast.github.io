@@ -300,7 +300,10 @@ async function main(): Promise<void> {
   heat.divergences = () => delta.divergences; delta.onDivergences = () => heat.invalidate();
   const ls = new LsPane(chart, store, heat.view, hub);
   const cohort = cohortAvailable ? new CohortPane(chart, store, heat.view, () => hub.mapFirst()) : null;
-  if (cohort) cohort.onHistory = (t0, t1) => heat.focusOn({ t0, t1, p0: NaN, p1: NaN });
+  if (cohort) {
+    cohort.onHistory = (t0, t1) => heat.focusOn({ t0, t1, p0: NaN, p1: NaN });
+    toolbar.onCohortSummary = anchor => cohort.openSummary(anchor);
+  }
   onNicknames(() => { ls.invalidate(); cohort?.invalidate(); positionsPane?.invalidate(); });
   // A venue's funding and premium, read by the page itself, and on Hyperliquid who opened each hour (NL/NS).
   const funding = new FundingPane(chart, store, heat.view, nlns);
@@ -936,6 +939,7 @@ async function main(): Promise<void> {
     if (changed.has('show') && state.show.cohort !== cohortOn) {
       cohortOn = state.show.cohort;
       if (cohortOn && cohort && isPhone()) dock.show('cohort');
+      if (!cohortOn) cohort?.closePaneSummary();
     }
     if (changed.has('keepAwake')) wake.set(state.keepAwake);
     // Every time on the page is written from the one setting: say it changed, and have what shows times draw again.
@@ -1062,7 +1066,7 @@ async function main(): Promise<void> {
       oi.invalidate(); for (const d of depthAll()) d.invalidate(); lt.invalidate(); bars.invalidate(); script.invalidate(); cvd.invalidate(); sizes.invalidate(); cohort?.invalidate(); positionsPane?.invalidate();
     }
     if (changed.has('hover')) { heat.invalidateHover(); oi.invalidate(); delta.invalidate(); ls.invalidate(); funding.invalidate(); for (const d of depthAll()) d.invalidate(); lt.invalidate(); bars.invalidate(); sizes.invalidate(); script.invalidate(); cohort?.invalidate(); positionsPane?.invalidate(); cvd.syncHover(); }
-    if (changed.has('replay')) cohort?.invalidate();
+    if (changed.has('replay')) cohort?.replayChanged();
     if (changed.has('fundingVenue') || changed.has('fundingTable')) funding.settingsChanged();
     if (['show', 'timeframe', 'oiFine', 'range', 'replay'].some(k => changed.has(k as never))) funding.invalidate();
     // The order book's row under the pointer: the map and the flow column's price strip draw its price.
